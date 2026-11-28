@@ -9,6 +9,38 @@ plugins {
 
 val nativeOut = layout.projectDirectory.dir("native/out")
 
+// protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため)。
+// 正は JSON(手で編集しない。README の再生成手順に従う)。
+val vectorNames = listOf("e_wrap", "admin_sign_wrap", "item_aead", "seal", "request_signature", "enroll_signature")
+val generateVectorSources = tasks.register("generateVectorSources") {
+    val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
+    val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
+    inputs.files(vectorNames.map { srcDir.file("$it.json") })
+    outputs.dir(outDir)
+    doLast {
+        fun esc(s: String) = buildString {
+            for (c in s) when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '$' -> append("\\$")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(c)
+            }
+        }
+        fun ident(n: String) = n.split('_').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
+        val dir = outDir.get().asFile.resolve("gkx/crypto").also { it.mkdirs() }
+        val body = vectorNames.joinToString("\n") { n ->
+            "    const val ${ident(n)}: String = \"${esc(srcDir.file("$n.json").asFile.readText())}\""
+        }
+        dir.resolve("VectorFiles.kt").writeText(
+            "package gkx.crypto\n\n// 自動生成(shared/crypto/build.gradle.kts の generateVectorSources)。protocol/vectors/*.json の内容。\n" +
+                "internal object VectorFiles {\n$body\n}\n",
+        )
+    }
+}
+
 kotlin {
     jvmToolchain(21)
     jvm()
@@ -31,6 +63,10 @@ kotlin {
     }
 
     sourceSets {
+        // protocol/vectors/*.json を Kotlin の文字列定数にした生成物(下の generateVectorSources)。JVM / iOS 共通で読める
+        commonTest {
+            kotlin.srcDir(generateVectorSources)
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation(project(":shared:testvectors"))
@@ -53,3 +89,49 @@ val hostLib: String = (findProperty("gkx.sodium.path") as String?)
 tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
 }
+
+// 静的検査(T30): shared/crypto 以外に暗号プリミティブの実装・直接呼び出しがないこと。
+// 対象は shared/*(crypto 以外)と apps/ の Kotlin / Swift ソースのコード行(コメント行は除く)。
+// Secure Enclave 用の Security.framework(SecKey 等)は端末鍵の保護で必要なので禁止しない(ARCH A.6)。
+val checkNoPrimitivesOutsideCrypto = tasks.register("checkNoPrimitivesOutsideCrypto") {
+    group = "verification"
+    description = "shared/crypto 以外に暗号プリミティブの実装・直接呼び出しがないことを検査する(T30)"
+    val root = rootProject.layout.projectDirectory.asFile
+    inputs.files(fileTree(root) {
+        include("shared/*/src/**/*.kt", "apps/**/*.swift", "apps/**/*.kt")
+        exclude("shared/crypto/**", "**/build/**", "**/.build/**", "**/DerivedData/**")
+    })
+    doLast {
+        val forbidden = listOf(
+            Regex("""\b(import\s+)?(javax\.crypto|java\.security\.(MessageDigest|Signature|KeyPairGenerator|KeyFactory|SecureRandom))"""),
+            Regex("""\bimport\s+(CryptoKit|CommonCrypto|Crypto|CryptoSwift)\b"""),
+            Regex("""\bCC_(SHA|MD5)\w*\("""),
+            Regex("""\bcom\.sun\.jna\b"""),
+            Regex("""\blibsodium\b"""),
+            Regex("""\b(crypto|sodium|randombytes)_[a-z0-9_]+\s*\("""),
+            Regex("""(?i)chacha|poly1305|argon2|blake2|salsa20|curve25519"""),
+        )
+        val violations = mutableListOf<String>()
+        fileTree(root) {
+            include("shared/*/src/**/*.kt", "apps/**/*.swift", "apps/**/*.kt")
+            exclude("shared/crypto/**", "**/build/**", "**/.build/**", "**/DerivedData/**")
+        }.forEach { f ->
+            var inBlock = false
+            f.readLines().forEachIndexed { i, raw ->
+                val line = raw.trim()
+                if (inBlock) { if ("*/" in line) inBlock = false; return@forEachIndexed }
+                if (line.startsWith("/*")) { if ("*/" !in line) inBlock = true; return@forEachIndexed }
+                if (line.startsWith("//") || line.startsWith("*")) return@forEachIndexed
+                val code = line.substringBefore("//")
+                forbidden.firstOrNull { it.containsMatchIn(code) }?.let {
+                    violations += "${f.relativeTo(root)}:${i + 1}: ${line.take(100)}"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException("checkNoPrimitivesOutsideCrypto: NG\n" + violations.joinToString("\n"))
+        }
+        println("checkNoPrimitivesOutsideCrypto: OK")
+    }
+}
+tasks.matching { it.name == "allTests" || it.name == "check" }.configureEach { dependsOn(checkNoPrimitivesOutsideCrypto) }
