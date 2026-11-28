@@ -17,6 +17,12 @@ internal expect fun platformDeviceKeyVault(): DeviceKeyVault
 /** `StateFlow` の購読の口([Watch])がコールバックを呼ぶ先。iOS はメインスレッド、JVM は呼び出し元のスレッド。 */
 internal expect val callbackDispatcher: CoroutineDispatcher
 
+/**
+ * 解錠中の自動同期([AutoSync])を走らせる先。1 本のスレッドで順に処理できる dispatcher が要る(端末の DB を複数のスレッドから触らない)。
+ * iOS はメインスレッド。JVM(開発・テスト用)はメインスレッドが無いので null(自動同期しない。テストは仮想時間の dispatcher を渡す)。
+ */
+internal expect val autoSyncDispatcher: CoroutineDispatcher?
+
 /** アプリのディレクトリ内の小さなテキストファイル(接続情報 [AccountRecord])を読む。無ければ null。 */
 internal expect fun readAppFile(path: String): String?
 

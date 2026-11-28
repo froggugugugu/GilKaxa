@@ -175,19 +175,18 @@ final class LoopbackUITests: XCTestCase {
         items.row(named: "オフラインで追加").wait()
         XCTAssertEqual(app.count(prefix: "items.badge.pending."), 1, "未送信の印が付く")
 
-        var sync = items.openSync()
-        sync.syncNow()
+        // 「今すぐ同期」は押さない: 保存の後の自動同期がオフラインを見つける
+        let sync = items.openSync()
         sync.barLabel.waitForLabel("BEGINSWITH", "オフライン", timeout: UIWait.slow)
         sync.title.waitForLabel("==", "オフライン")
         app.element("sync.offlineNote").wait()
         sync.back()
 
-        // 復帰 → 同期で送られる
+        // 復帰 → 押さずに自動で送られる(接続の復帰の知らせ。本物の端末では NWPathMonitor、Loopback は操作パネルが知らせる)
         panel.with { $0.setOnline(true) }
-        sync = items.openSync()
-        sync.syncNow()
-        sync.barLabel.waitForLabel("==", "同期済み", timeout: UIWait.slow)
-        sync.back()
+        let synced = items.openSync()
+        synced.barLabel.waitForLabel("==", "同期済み", timeout: UIWait.slow)
+        synced.back()
         XCTAssertEqual(app.count(prefix: "items.badge.pending."), 0, "送信後は未送信の印が消える")
         panel.with { XCTAssertEqual($0.itemWrites, writesBefore + 1, "復帰後にアイテムが 1 件送られた") }
     }
@@ -217,7 +216,7 @@ final class LoopbackUITests: XCTestCase {
         // 無効化された 2 台目は同期できなくなる
         var secondSync = ""
         panel.with { secondSync = $0.syncSecondDevice() }
-        // 今の文言は「認証に失敗しました」(401 device_revoked)。専用の「無効化されています」に変わっても通す
-        XCTAssertTrue(["認証に失敗しました", "無効化されています"].contains(secondSync), "無効化した端末の同期は止まる(今: \(secondSync))")
+        // 401 device_revoked は専用の案内(時刻のずれを疑わせる「認証に失敗しました」ではない)
+        XCTAssertEqual(secondSync, "この端末は無効化されました", "無効化した端末には専用の文言が出る")
     }
 }

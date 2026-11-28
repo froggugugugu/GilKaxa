@@ -122,6 +122,11 @@ class SwiftBridgeApiTest {
             assertEquals(SyncStatusKind.AUTH_FAILED, it.kind)
             assertEquals("bad_signature", it.detail)
         }
+        // 無効化された端末(401 device_revoked)だけは専用の種類にする(再試行しても直らず、案内が違う)
+        of(SyncStatus.AuthFailed("device_revoked")).let {
+            assertEquals(SyncStatusKind.DEVICE_REVOKED, it.kind)
+            assertEquals("device_revoked", it.detail)
+        }
         for (r in RestoreRejectReason.entries) {
             val info = of(SyncStatus.RollbackSuspected("説明, カンマ入り", r))
             assertEquals(SyncStatusKind.ROLLBACK_SUSPECTED, info.kind)
@@ -139,7 +144,7 @@ class SwiftBridgeApiTest {
             assertNull(it.lastSyncedAtMillis); assertNull(it.rollbackReason); assertNull(it.updateTarget); assertNull(it.detail)
             assertEquals(0, it.rejected + it.deferred + it.serverProto + it.minProto)
         }
-        assertEquals(SyncStatusKind.entries.size, 13, "SyncStatus の case と 1 対 1")
+        assertEquals(SyncStatusKind.entries.size, 14, "SyncStatus の case と 1 対 1(AuthFailed の device_revoked だけ分ける)")
     }
 
     // ---- 書き込みの失敗は例外でなく結果で返る ----
@@ -315,7 +320,7 @@ class SwiftBridgeApiTest {
         assertEquals(listOf(true, false), listed.map { it.device.active })
 
         runSync { member.syncNow() }
-        assertEquals(SyncStatusKind.AUTH_FAILED, member.currentSyncStatus.kind)
+        assertEquals(SyncStatusKind.DEVICE_REVOKED, member.currentSyncStatus.kind)
         assertEquals("device_revoked", member.currentSyncStatus.detail)
 
         assertEquals(

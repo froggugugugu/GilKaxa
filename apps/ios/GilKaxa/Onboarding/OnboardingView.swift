@@ -375,9 +375,13 @@ struct KitStep: View {
             Text(title).font(.caption).foregroundStyle(Theme.Palette.secondaryText)
             Text(value).font(.system(.body, design: .monospaced)).foregroundStyle(Theme.Palette.primaryText)
                 .textSelection(.disabled).privacySensitive()
-                .accessibilityIdentifier(id)
         }
-        .accessibilityElement(children: .combine)
+        // 見出しと値を 1 つの要素として読み上げる(見出し → 値)。識別子はまとめた要素に付け、値は accessibilityValue で読める
+        // (子に付けた識別子は `.combine` で消え、XCUITest から見えなかった)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityIdentifier(id)
     }
 
     private var warning: some View {

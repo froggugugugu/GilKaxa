@@ -234,9 +234,13 @@ class AppRuntime internal constructor(
             record.memberId, record.deviceId, if (role == InviteRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER,
             session, items, engine, admin, seed, w.dispatcher,
         )
+        vault.autoSync = w.autoSync?.let { timing ->
+            AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { engine.syncOnce().status }
+        }
         session.onLocked = { onVaultLocked(vault, record) }
         unlocked = vault
         _state.value = AppState.Unlocked(vault)
+        vault.autoSync?.requestNow() // 解錠・導入の直後に同期する
         return AppResult.Ok(vault)
     }
 
@@ -245,7 +249,21 @@ class AppRuntime internal constructor(
         unlocked?.takeUnless { it.isLocked }?.session?.autoLockAfterMillis = millis
     }
 
+    /**
+     * アプリが前面に戻った(iOS の scenePhase `.active`)。解錠中なら同期する。ロック中・未導入なら何もしない。
+     * 自動ロックの期限を過ぎていれば、ここでロックされる(同期はしない)。
+     */
+    fun onForeground() {
+        unlocked?.takeUnless { it.isLocked }?.autoSync?.requestNow()
+    }
+
+    /** 接続が戻った(iOS の `NWPathMonitor` が使える経路を見つけた)。解錠中なら同期する。 */
+    fun onNetworkAvailable() {
+        unlocked?.takeUnless { it.isLocked }?.autoSync?.requestNow()
+    }
+
     private fun onVaultLocked(vault: UnlockedVault, record: AccountRecord) {
+        vault.autoSync?.stop()
         vault.wipeAdminSeed()
         if (unlocked === vault) unlocked = null
         if (!isClosed) _state.value = AppState.Locked(UnlockGate(this, record))
@@ -373,6 +391,9 @@ class UnlockedVault internal constructor(
 ) {
     val isAdmin: Boolean get() = admin != null
 
+    /** 自動同期(解錠の直後・書き込みの後・前面への復帰・接続の復帰・失敗の再試行)。ロックで止まる。 */
+    internal var autoSync: AutoSync? = null
+
     /** 鍵をゼロ化して破棄したか(自動ロックの期限切れもここで判定する)。 */
     val isLocked: Boolean get() = session.isLocked
 
@@ -409,21 +430,21 @@ class UnlockedVault internal constructor(
     fun createItem(form: ItemForm): AppResult<String> = write(form) {
         val vaultId = items.personalVaultId()
         items.create(form.toContent(), vaultId)
-    }
+    }.afterWrite()
 
     /** 新しい版として保存する。削除済み・存在しなければ [AppError.NotFound]。 */
     fun updateItem(vaultId: String, itemId: String, form: ItemForm): AppResult<Unit> = write(form) {
         items.update(vaultId, itemId, form.toContent())
-    }
+    }.afterWrite()
 
     /** 削除する(削除の版を積む。履歴は残る)。 */
-    fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }
+    fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }.afterWrite()
 
     /** 恒久的に拒否されて送れなかった変更(古い順)。ロック中は空。 */
     fun rejectedChanges(): List<RejectedChange> = readOr(emptyList()) { items.rejectedChanges() }
 
     /** 拒否された変更を送信待ちに戻す。拒否された変更でなければ `Ok(false)`。 */
-    fun retryRejected(id: Long): AppResult<Boolean> = guarded { items.retryRejected(id) }
+    fun retryRejected(id: Long): AppResult<Boolean> = guarded { items.retryRejected(id) }.afterWrite()
 
     /** 拒否された変更を破棄する(利用者が明示的に選んだときだけ)。拒否された変更でなければ `Ok(false)`。 */
     fun discardRejected(id: Long): AppResult<Boolean> = guarded { items.discardRejected(id) }
@@ -436,10 +457,16 @@ class UnlockedVault internal constructor(
         readOr(emptyList()) { items.preRestoreVersions(vaultId, itemId) }
 
     /** 「現在の版のままにする」。消した件数。 */
-    fun keepCurrentVersion(vaultId: String, itemId: String): AppResult<Int> = guarded { items.keepCurrentVersion(vaultId, itemId) }
+    fun keepCurrentVersion(vaultId: String, itemId: String): AppResult<Int> = guarded { items.keepCurrentVersion(vaultId, itemId) }.afterWrite()
 
     /** 「復元前の版を新しい版として送る」。印の付いた版でなければ [AppError.NotFound]、開けなければ [AppError.Unreadable]。 */
-    fun restorePreRestoreVersion(orphanId: Long): AppResult<Unit> = guarded { items.restorePreRestoreVersion(orphanId) }
+    fun restorePreRestoreVersion(orphanId: Long): AppResult<Unit> = guarded { items.restorePreRestoreVersion(orphanId) }.afterWrite()
+
+    /** 書き込みに成功したら、少し待って同期する(続けて書けば 1 回にまとまる)。 */
+    private fun <T> AppResult<T>.afterWrite(): AppResult<T> {
+        if (this is AppResult.Ok) autoSync?.requestSoon()
+        return this
+    }
 
     private inline fun <T> readOr(fallback: T, block: () -> T): T = if (isLocked) fallback else try {
         block()

@@ -15,6 +15,7 @@ import gkx.sync.Json
 import gkx.sync.Transport
 import gkx.sync.obj
 import gkx.sync.str
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 
 /** 正規形(小文字 16 進 32 文字)の server_id。同期の hello と復元の検証が要求する。 */
@@ -27,6 +28,12 @@ const val WIRING_SID = "f64490f05c6453fac7cc2d8e76b77683"
 class WiringServer : Transport {
     val auth = FakeServer(serverId = WIRING_SID)
     var online = true
+
+    /** true なら同期に 401 `device_revoked` を返す(管理者が端末を無効化した後)。 */
+    var revoked = false
+
+    /** `/v1/sync` を受けた回数(自動同期が走った回数の確認に使う)。 */
+    var syncCalls = 0
     var linksOpened = 0
     var linksClosed = 0
 
@@ -67,6 +74,8 @@ class WiringServer : Transport {
         val item = Regex("^/v1/vaults/([^/]+)/items/([^/]+)$").find(path)
         return when {
             path == "/v1/sync" -> {
+                syncCalls++
+                if (revoked) return err(401, "device_revoked")
                 val member = caller(request) ?: return err(401, "bad_signature")
                 val since = request.pathAndQuery.substringAfter("since=").substringBefore('&').toLong()
                 val page = log.filter { it.seq > since && it.memberId == member }
@@ -124,14 +133,20 @@ class WiringServer : Transport {
 }
 
 /** テスト用の組み立て(模擬サーバー・軽い KDF・コールバックは呼び出し元のスレッド)。 */
-fun testFactory(
+internal fun testFactory(
     dir: String,
     server: WiringServer,
     deviceKeys: DeviceKeyVault,
     clock: ManualClock = ManualClock(1_800_000_000_000),
     biometrics: BiometricUnlock = NoBiometricUnlock,
+    /** 自動同期を見るテストだけが渡す(既定は自動同期なし。同期は各テストが `syncNow` で明示的に走らせる)。 */
+    autoSync: AutoSyncTiming? = null,
+    autoSyncDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
 ): AppFactory = AppFactory(
-    Wiring(dir, deviceKeys, server.links(), biometrics, clock, SystemRandom, FastKdf, TestKdfPolicy, Dispatchers.Unconfined, 5 * 60 * 1000L),
+    Wiring(
+        dir, deviceKeys, server.links(), biometrics, clock, SystemRandom, FastKdf, TestKdfPolicy, Dispatchers.Unconfined, 5 * 60 * 1000L,
+        autoSync, autoSyncDispatcher,
+    ),
 )
 
 /** 鍵の写しをメモリに預かる生体の口(T52 の実体の代わり)。 */

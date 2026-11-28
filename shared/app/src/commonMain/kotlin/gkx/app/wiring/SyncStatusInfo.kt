@@ -3,7 +3,10 @@ package gkx.app.wiring
 import gkx.sync.SyncStatus
 import gkx.sync.UpdateKind
 
-/** 同期の状態の種類(`gkx.sync.SyncStatus` の各 case と 1 対 1)。 */
+/**
+ * 同期の状態の種類(`gkx.sync.SyncStatus` の各 case と 1 対 1。ただし `AuthFailed` のうち 401 `device_revoked` だけは
+ * [DEVICE_REVOKED] に分ける: 管理者が端末を無効化したので、再試行しても直らず、利用者には別の案内が要る)。
+ */
 enum class SyncStatusKind {
     NEVER_SYNCED,
     SYNCING,
@@ -15,6 +18,9 @@ enum class SyncStatusKind {
     UPDATE_REQUIRED,
     TLS_PIN_MISMATCH,
     AUTH_FAILED,
+
+    /** この端末が管理者に無効化された(401 `device_revoked`)。自動の同期は止める。再度招待を受けて導入し直す。 */
+    DEVICE_REVOKED,
     ROLLBACK_SUSPECTED,
     RESTORE_PENDING,
     FAILED,
@@ -37,7 +43,7 @@ enum class UpdateTarget {
  * - [rejected] / [deferred]: [SyncStatusKind.INCOMPLETE] の件数
  * - [rollbackReason]: [SyncStatusKind.ROLLBACK_SUSPECTED] の理由(`RestoreRejectReason.wire`。例 `head_seq_regress`)
  * - [updateTarget] / [serverProto] / [minProto]: [SyncStatusKind.UPDATE_REQUIRED]
- * - [detail]: 表示・ログ用の説明(秘密を含まない)。OFFLINE の理由、AUTH_FAILED のコード、ROLLBACK_SUSPECTED の説明、FAILED の文言
+ * - [detail]: 表示・ログ用の説明(秘密を含まない)。OFFLINE の理由、AUTH_FAILED / DEVICE_REVOKED のコード、ROLLBACK_SUSPECTED の説明、FAILED の文言
  */
 class SyncStatusInfo(
     val kind: SyncStatusKind,
@@ -60,6 +66,9 @@ class SyncStatusInfo(
     override fun toString(): String = "SyncStatusInfo($kind)"
 
     companion object {
+        /** サーバーが無効化された端末に返す 401 のコード(`protocol/openapi.yaml`)。 */
+        internal const val CODE_DEVICE_REVOKED = "device_revoked"
+
         internal fun of(s: SyncStatus): SyncStatusInfo {
             fun info(
                 kind: SyncStatusKind,
@@ -86,7 +95,8 @@ class SyncStatusInfo(
                     serverProto = s.serverProto, minProto = s.minProto,
                 )
                 SyncStatus.TlsPinMismatch -> info(SyncStatusKind.TLS_PIN_MISMATCH)
-                is SyncStatus.AuthFailed -> info(SyncStatusKind.AUTH_FAILED, detail = s.code)
+                is SyncStatus.AuthFailed ->
+                    info(if (s.code == CODE_DEVICE_REVOKED) SyncStatusKind.DEVICE_REVOKED else SyncStatusKind.AUTH_FAILED, detail = s.code)
                 is SyncStatus.RollbackSuspected -> info(SyncStatusKind.ROLLBACK_SUSPECTED, rollback = s.kind.wire, detail = s.reason)
                 SyncStatus.RestorePending -> info(SyncStatusKind.RESTORE_PENDING)
                 is SyncStatus.Failed -> info(SyncStatusKind.FAILED, detail = s.message)

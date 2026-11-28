@@ -17,6 +17,9 @@ internal actual fun platformDeviceKeyVault(): DeviceKeyVault = KeychainDeviceKey
 /** SwiftUI の状態を書き換えられるよう、メインスレッドで呼ぶ。 */
 internal actual val callbackDispatcher: CoroutineDispatcher = Dispatchers.Main
 
+/** 自動同期もメインスレッドで順に処理する(同期の通信の待ちは中断なのでメインスレッドを塞がない)。 */
+internal actual val autoSyncDispatcher: CoroutineDispatcher? = Dispatchers.Main
+
 internal actual fun readAppFile(path: String): String? = NSString.stringWithContentsOfFile(path, NSUTF8StringEncoding, null)
 
 internal actual fun writeAppFileAtomically(path: String, text: String) {

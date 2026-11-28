@@ -12,6 +12,8 @@ internal actual fun platformDeviceKeyVault(): DeviceKeyVault = InMemoryDeviceKey
 
 internal actual val callbackDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
 
+internal actual val autoSyncDispatcher: CoroutineDispatcher? = null
+
 internal actual fun readAppFile(path: String): String? = File(path).takeIf { it.isFile }?.readText(Charsets.UTF_8)
 
 internal actual fun writeAppFileAtomically(path: String, text: String) {

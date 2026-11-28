@@ -36,12 +36,10 @@ struct OnboardingScreen {
     }
 
     private func kitValue(id: String, title: String) -> String {
-        // 見出しと値が 1 つの要素にまとめて読み上げられる(`children: .combine`)ので、ラベルは
-        // 「シークレットキー、XXXX」(英語環境では「, 」区切り)になる。見出しを外して値を取り出す
-        let direct = app.staticTexts.matching(identifier: id).firstMatch
-        let label = (direct.waitForExistence(timeout: 3) ? direct : app.element(containing: title).wait()).label
-        guard label.hasPrefix(title) else { return label }
-        return String(label.dropFirst(title.count)).trimmingCharacters(in: CharacterSet(charactersIn: "、, "))
+        // 見出しと値は 1 つの要素(ラベル = 見出し、値 = キットの値)
+        let element = app.element(id).wait()
+        XCTAssertEqual(element.label, title)
+        return element.value as? String ?? ""
     }
 
     func claimSavedByOtherMeans() { app.buttons["onboarding.kit.savedOther"].tapVisible(in: app) }

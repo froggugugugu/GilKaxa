@@ -84,6 +84,8 @@ final class AppContainer: ObservableObject, SessionLocker {
     /// バックグラウンドから設定時間が過ぎたらロックする(T52)。
     private(set) lazy var autoLock = AutoLockController(locker: self)
     private var stateWatch: Watch?
+    /// 接続の復帰を Kotlin の自動同期に知らせる(`AppRuntime.onNetworkAvailable`)。
+    private var network: NetworkMonitor?
 
     init(factory: StageFactory = .live, router: AppRouter? = nil) {
         self.router = router ?? AppRouter()
@@ -98,6 +100,23 @@ final class AppContainer: ObservableObject, SessionLocker {
             bootState = .failed(stage: failed, message: String(describing: error))
         }
         startRouting()
+        startNetworkMonitor()
+    }
+
+    /// 接続が戻ったら Kotlin 側に知らせる(解錠中なら自動で同期する。判断は Kotlin の `AutoSync`)。
+    private func startNetworkMonitor() {
+        guard app?.runtime != nil else { return }
+        let monitor = NetworkMonitor { [weak self] in self?.networkDidBecomeAvailable() }
+        monitor.start()
+        network = monitor
+        #if DEBUG
+        // Loopback の「オンラインに戻す」は経路の変化を伴わないので、ここへ直接知らせる(DebugLaunch.swift)
+        DebugLaunch.loopback?.onOnline = { [weak self] in self?.networkDidBecomeAvailable() }
+        #endif
+    }
+
+    func networkDidBecomeAvailable() {
+        app?.runtime?.onNetworkAvailable()
     }
 
     /// 共有の状態(`AppRuntime.watchState`)を画面の状態(`AppRouter.phase`)に写す。最初に現在の値が届く。
@@ -122,7 +141,11 @@ final class AppContainer: ObservableObject, SessionLocker {
         switch phase {
         case .background: autoLock.didEnterBackground()
         case .active:
-            if !autoLock.didBecomeActive() { applyAutoLockSetting() }
+            if !autoLock.didBecomeActive() {
+                applyAutoLockSetting()
+                // 解錠中なら同期する(ロック中・自動ロックの期限切れなら Kotlin 側が何もしない)
+                app?.runtime?.onForeground()
+            }
         default: break
         }
     }

@@ -66,8 +66,16 @@ final class LoopbackHarness: ObservableObject {
 
     func issueInvite(role: String) { lastInvite = server.issueInvite(role: role); refresh() }
 
+    /// 主の端末(AppContainer)に接続の復帰を知らせる口。本物の端末では `NetworkMonitor`(経路の変化)が呼ぶ。
+    var onOnline: (() -> Void)?
+
     func setOnline(_ value: Bool) {
+        let restored = value && !server.online
         server.online = value
+        if restored {
+            onOnline?()
+            secondRuntime?.onNetworkAvailable()
+        }
         refresh()
     }
 

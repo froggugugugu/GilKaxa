@@ -13,7 +13,7 @@ protocol OnboardingBackend: AnyObject {
     func confirmKit(secretKey: String, recoveryCode: String)
     func restartKit()
     func back()
-    /// キットの保存確認が済んでいるときだけ導入を完了する(`next()` → `finishOnboarding()` → `syncNow()`)。
+    /// キットの保存確認が済んでいるときだけ導入を完了する(`next()` → `finishOnboarding()`。直後の同期は Kotlin の自動同期)。
     func finish() async -> FinishResult
 }
 
@@ -154,10 +154,7 @@ final class LiveOnboardingBackend: OnboardingBackend {
         if !(flow.state is OnboardingStateDone), !flow.next() { return .failed(.invalidState) }
         let result = setup.finishOnboarding()
         if let err = result as? AppResultErr { return .failed(OnboardingMapper.failure(err.error)) }
-        if let vault = (result as? AppResultOk<AnyObject>)?.value as? UnlockedVault {
-            // 直後に同期する(承認待ちなら Kotlin 側が AwaitingApproval にする。結果は同期状態の購読で見る)。
-            Task { _ = try? await vault.syncNow() }
-        }
+        // 直後の同期は Kotlin 側の自動同期が行う(解錠の直後。承認待ちなら AwaitingApproval になる。結果は同期状態の購読で見る)。
         return lastStatus == "active" ? .unlocked : .awaitingApproval
     }
 }

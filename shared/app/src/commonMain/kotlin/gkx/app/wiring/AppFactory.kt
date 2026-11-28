@@ -40,6 +40,10 @@ internal class Wiring(
     val dispatcher: CoroutineDispatcher,
     /** 解錠中の無操作で自動ロックするまでの時間(次の解錠から使う。[AppFactory.autoLockAfterMillis] で変える)。 */
     var autoLockAfterMillis: Long,
+    /** 解錠中の自動同期の間隔。null なら自動同期しない(JVM の既定と、きっかけごとの動作を見ない既存のテスト)。 */
+    val autoSync: AutoSyncTiming? = autoSyncDispatcher?.let { AutoSyncTiming() },
+    /** 自動同期を走らせる dispatcher(iOS はメインスレッド。テストは仮想時間の dispatcher)。 */
+    val autoSyncOn: CoroutineDispatcher = autoSyncDispatcher ?: dispatcher,
 ) {
     val accountPath: String get() = "$dataDirectory/${AccountRecord.FILE_NAME}"
 }

@@ -53,7 +53,7 @@ final class LoopbackRevokeBridgeTests: XCTestCase {
 
         _ = try await member.syncNow()
         let state = SyncState(kotlin: member.currentSyncStatus)
-        XCTAssertEqual(state, .authFailed(code: "device_revoked"), "無効化された端末は同期が止まる(今: \(state))")
+        XCTAssertEqual(state, .deviceRevoked, "無効化された端末は専用の状態で同期が止まる(今: \(state))")
         _ = admin
     }
 }

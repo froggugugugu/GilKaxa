@@ -26,6 +26,7 @@ final class SyncStatusTests: XCTestCase {
         XCTAssertEqual(SyncState(kotlin: info(.updateRequired, target: .app, serverProto: 3, minProto: 2)), .updateRequired(serverIsTooOld: false, serverProto: 3, minProto: 2))
         XCTAssertEqual(SyncState(kotlin: info(.tlsPinMismatch)), .tlsPinMismatch)
         XCTAssertEqual(SyncState(kotlin: info(.authFailed, detail: "bad_sig")), .authFailed(code: "bad_sig"))
+        XCTAssertEqual(SyncState(kotlin: info(.deviceRevoked, detail: "device_revoked")), .deviceRevoked)
         for k in RollbackKind.allCases {
             XCTAssertEqual(SyncState(kotlin: info(.rollbackSuspected, rollback: k.rawValue, detail: "a, b")), .rollbackSuspected(kind: k, reason: "a, b"))
         }
@@ -52,11 +53,36 @@ final class SyncStatusTests: XCTestCase {
         XCTAssertEqual(SyncPresentation.make(.updateRequired(serverIsTooOld: false, serverProto: 2, minProto: 2)).title, "アプリの更新が必要です")
         var titles = Set<String>()
         let states: [SyncState] = [.neverSynced, .syncing, .idle(lastSyncedAt: Date()), .incomplete(lastSyncedAt: Date(), rejected: 1, deferred: 0), .offline(reason: ""),
-            .awaitingApproval, .memberDisabled, .tlsPinMismatch, .authFailed(code: "c"), .restorePending, .failed(message: "")]
+            .awaitingApproval, .memberDisabled, .tlsPinMismatch, .authFailed(code: "c"), .deviceRevoked, .restorePending, .failed(message: "")]
         for s in states { titles.insert(SyncPresentation.make(s).title) }
         XCTAssertEqual(titles.count, states.count, "状態ごとに文言が違う")
         let reasons = Set(RollbackKind.allCases.map { SyncPresentation.rollbackMessage($0) })
         XCTAssertEqual(reasons.count, RollbackKind.allCases.count, "理由の種類ごとに文言が違う")
         XCTAssertFalse(SyncPresentation.make(.tlsPinMismatch).canSyncNow)
+    }
+
+    /// 無効化された端末は専用の案内を出し、「今すぐ同期」(再試行)を出さない。時刻のずれの案内(認証の失敗)と取り違えない。
+    func testDeviceRevokedHasDedicatedGuidanceWithoutRetry() {
+        let p = SyncPresentation.make(.deviceRevoked)
+        XCTAssertEqual(p.tone, .error)
+        XCTAssertEqual(p.barText, "この端末は無効化されました")
+        XCTAssertTrue(p.message.contains("管理者によって無効化されました"))
+        XCTAssertTrue(p.message.contains("再度招待を受けてください"))
+        XCTAssertFalse(p.message.contains("時刻"))
+        XCTAssertFalse(p.canSyncNow, "再試行しても直らないので出さない")
+    }
+
+    /// ViewModel: Kotlin から無効化が届くと、バーと詳細が専用の表示に変わる。
+    @MainActor
+    func testViewModelShowsDeviceRevoked() {
+        let src = ManualSyncSource(.idle(lastSyncedAt: Date()))
+        let m = SyncStatusViewModel(source: src, gateway: InMemoryItemsGateway())
+        m.start()
+        src.emit(.deviceRevoked)
+        XCTAssertEqual(m.state, .deviceRevoked)
+        XCTAssertEqual(m.presentation.title, "この端末は無効化されました")
+        XCTAssertFalse(m.presentation.canSyncNow)
+        XCTAssertFalse(m.isSyncing)
+        m.stop()
     }
 }

@@ -34,6 +34,7 @@ extension SyncState {
             self = .updateRequired(serverIsTooOld: i.updateTarget == .server, serverProto: Int(i.serverProto), minProto: Int(i.minProto))
         case .tlsPinMismatch: self = .tlsPinMismatch
         case .authFailed: self = .authFailed(code: i.detail ?? "")
+        case .deviceRevoked: self = .deviceRevoked
         case .rollbackSuspected:
             // 理由の既定は HEAD_SEQ_REGRESS(Kotlin 側の既定値と同じ)
             self = .rollbackSuspected(kind: i.rollbackReason.flatMap(RollbackKind.init(rawValue:)) ?? .headSeqRegress, reason: i.detail ?? "")

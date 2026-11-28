@@ -24,6 +24,8 @@ enum SyncState: Equatable {
     case updateRequired(serverIsTooOld: Bool, serverProto: Int, minProto: Int)
     case tlsPinMismatch
     case authFailed(code: String)
+    /// この端末が管理者に無効化された(401 `device_revoked`)。自動の同期は止まり、再試行しても直らない。
+    case deviceRevoked
     case rollbackSuspected(kind: RollbackKind, reason: String)
     case restorePending
     case failed(message: String)
@@ -99,6 +101,9 @@ struct SyncPresentation: Equatable {
         case .authFailed(let code):
             return .init(tone: .error, symbol: "key.slash", barText: "認証に失敗しました", title: "認証に失敗しました",
                          message: "サーバーがこの端末の署名を受け付けませんでした(\(code))。端末の時刻が大きくずれていないか確認し、直らなければ管理者に連絡してください。", canSyncNow: true)
+        case .deviceRevoked:
+            return .init(tone: .error, symbol: "iphone.slash", barText: "この端末は無効化されました", title: "この端末は無効化されました",
+                         message: "この端末は管理者によって無効化されました。管理者に連絡して、再度招待を受けてください。端末に保存した内容は閲覧できますが、変更はサーバーに送られません。", canSyncNow: false)
         case .rollbackSuspected(let kind, _):
             return .init(tone: .error, symbol: "arrow.uturn.backward.circle", barText: "巻き戻しの疑い", title: "サーバーの巻き戻しの疑い",
                          message: rollbackMessage(kind) + " 同期は止めています(何も適用・送信していません)。端末内の閲覧・編集は続けられます。", canSyncNow: false)
