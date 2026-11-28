@@ -1,0 +1,54 @@
+# GilKaxa 開発用 Makefile(雛形。ARCH §13.2)
+# Go はホストに導入せず Docker の golang イメージで動かす。
+# ソースが無いターゲットは「未実装」を出して非ゼロ終了する(空のまま緑になる誤認を防ぐ)。
+# 実装タスクで該当ターゲットの本体を埋めること。
+
+# Go ツールチェーンの固定タグ(M1 着手時に確定。ここは暫定)
+GO_IMAGE   ?= golang:1.24-bookworm
+SERVER_DIR := server
+DOCKER_GO  := docker run --rm -v "$(CURDIR)/$(SERVER_DIR)":/src -w /src $(GO_IMAGE)
+
+.PHONY: help check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz
+
+help:
+	@echo "ターゲット: check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz"
+
+# --- 動作するターゲット ---
+check-layers:
+	@tools/check-layers.sh
+
+test-tools:
+	@tools/tests/check-layers_test.sh
+
+# --- 雛形(server/ が出来るまで未実装) ---
+define require_server
+	@if [ ! -f $(SERVER_DIR)/go.mod ]; then \
+	  echo "未実装: $(1) ($(SERVER_DIR)/go.mod がまだありません)" >&2; exit 1; \
+	fi
+endef
+
+server-test:
+	$(call require_server,server-test)
+	$(DOCKER_GO) go test ./...
+
+server-vet:
+	$(call require_server,server-vet)
+	$(DOCKER_GO) sh -c 'go vet ./... && go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...'
+
+server-build:
+	$(call require_server,server-build)
+	@for arch in amd64 arm64; do \
+	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /src/dist/gilkaxa-linux-$$arch ./cmd/gilkaxa" || exit 1; \
+	done
+
+server-image:
+	$(call require_server,server-image)
+	docker buildx build --platform linux/amd64,linux/arm64 -t gilkaxa-server:dev $(SERVER_DIR)
+
+server-up:
+	$(call require_server,server-up)
+	docker compose -f $(SERVER_DIR)/compose.yaml up -d
+
+server-fuzz:
+	$(call require_server,server-fuzz)
+	$(DOCKER_GO) go test -run '^$$' -fuzz . -fuzztime 30s ./...
