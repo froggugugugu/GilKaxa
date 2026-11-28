@@ -109,7 +109,9 @@ gilkaxad restore --identity <age の秘密鍵ファイル> --in <暗号化バッ
 - 秘密鍵は、この呼び出しの間だけ読まれる(サーバーの設定・DB には置かない)。
 - 復号結果が SQLite の DB でなければ中止する。改ざん・切り詰めがあれば失敗する。
 - 復元後は通常起動で、マイグレーション(前進のみ)が適用される。
-- 【T76 で確定】設計(付録 B.3a)では、`gilkaxad restore` が系統の識別子(`restore_id` など)の更新と確認コードの出力も行う。現行の実装(`restore.go`)は DB の配置だけで、これらは T70〜T76 で追加される。出力と手順は T76 で更新する。
+- DB を配置するとき、系統の識別子を 1 トランザクションで更新する(`restore_id` の作り直し、`restore_epoch` + 1 など。付録 B.3a)。成功すると、`復元しました: <復元先>` に続けて `restore_epoch` / `restore_id` / `head_seq` / `確認コード` を標準出力に出す。**確認コードは復元の宣言(`ops/recovery-server.md` §5)で使うので控える。**
+- 途中で失敗したら、何も置かず、`restore_id` も残さない。同じバックアップを 2 回復元すると、確認コードは別の値になる。
+- `gilkaxad restore` を使わずに DB を戻した場合は `gilkaxad mark-restored --data-dir <ディレクトリ>`(`ops/recovery-server.md` §5.5)。
 
 ### 5.1 手順(compose で動かす場合)
 
