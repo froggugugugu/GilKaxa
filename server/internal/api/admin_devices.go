@@ -29,7 +29,9 @@ func AdminDevicesModule(svc *service.DeviceService, a *auth.Authenticator) Modul
 	}
 }
 
-// adminGate は署名認証済みの呼び出し元が管理者のときだけ next を呼ぶ(403 not_admin)。
+type adminFunc func(w http.ResponseWriter, r *http.Request, admin store.Member)
+
+// adminGate は署名認証済みの呼び出し元が管理者のときだけ next を呼ぶ(403 not_admin。admin_members / admin_devices / admin_status で共用)。
 func adminGate(next adminFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := auth.FromContext(r.Context())

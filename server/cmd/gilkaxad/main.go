@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -22,6 +23,15 @@ import (
 	"gilkaxa/server/internal/ops"
 	"gilkaxa/server/internal/service"
 	"gilkaxa/server/internal/store"
+)
+
+// HTTP サーバーの時間の上限。本文の読み込み(遅い送信での接続占有)と応答の書き込みを打ち切る。
+// 本文は最大でも数 MB なので、実利用の端末からは余裕のある値。
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	writeTimeout      = 60 * time.Second
+	idleTimeout       = 120 * time.Second
 )
 
 // purgeInterval は削除ジョブの実行間隔(起動直後にも 1 回実行する)。
@@ -89,7 +99,7 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 	log.Info("TLS 証明書を用意しました", "created", created, "spki_sha256_base64", fp)
 
 	// 4. 管理者が居なくて未使用の admin 招待も無い時だけ、初回の接続 QR を標準出力に表示
-	token, issued, err := ops.IssueBootstrapInvite(ctx, st, clock.Now(), ops.NewRand())
+	token, issued, err := ops.IssueBootstrapInvite(ctx, st, clock.Now(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -111,7 +121,7 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 	a := auth.New(auth.Config{Store: st, Clock: clock, Logger: log})
 	od := api.OnboardingDeps{
 		Members: service.NewMemberService(st, clock),
-		Invites: service.NewInviteService(st, clock, nil),
+		Invites: service.NewInviteService(st, clock, rand.Reader),
 		Auth:    a, Clock: clock,
 	}
 	// 偽ソルト・偽 recovery_wrap の鍵(初回起動で作り DATA_DIR/server_secret に 0600 で置く)
@@ -160,11 +170,7 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 		return fmt.Errorf("待受に失敗: %w", err)
 	}
 	ln := tls.NewListener(rawLn, ops.ServerTLSConfig(cert))
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
+	srv := newHTTPServer(handler)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("待受を開始しました", "addr", ln.Addr().String(), "tls", "1.3+")
@@ -224,5 +230,16 @@ func purgeLoop(ctx context.Context, st *store.Store, clock store.Clock, log *slo
 			return
 		case <-t.C:
 		}
+	}
+}
+
+// newHTTPServer は時間の上限を付けた http.Server を作る。
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 }

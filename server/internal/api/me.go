@@ -116,9 +116,16 @@ func (h *enrollHandler) updateCredentials(w http.ResponseWriter, r *http.Request
 		return
 	}
 	key := p.Member.ID
-	if ok, wait := h.credFail.Check(key); limited(w, ok, wait) {
+	res, ok, wait := h.credFail.Reserve(key)
+	if limited(w, ok, wait) {
 		return
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			res.Release()
+		}
+	}()
 	m, err := h.Enroll.UpdateCredentials(r.Context(), key, pc.creds, pc.rec, func(m store.Member) bool {
 		return auth.VerifyCredChange(m.AccountAuthPK, m.ID, p.Device.ID, pc.credsCanon, pc.recCan, pc.sig)
 	})
@@ -127,7 +134,7 @@ func (h *enrollHandler) updateCredentials(w http.ResponseWriter, r *http.Request
 	case err == nil:
 		WriteJSON(w, http.StatusOK, memberPublicT15(m))
 	case errors.Is(err, service.ErrCurrentAuthInvalid):
-		h.credFail.Fail(key)
+		failed = true
 		WriteError(w, http.StatusForbidden, "current_auth_invalid", "current password proof is invalid")
 	case errors.As(err, &ie):
 		WriteError(w, http.StatusBadRequest, "bad_request", ie.Msg)

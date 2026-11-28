@@ -3,7 +3,6 @@ package ops
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -54,7 +53,7 @@ func IssueBootstrapInvite(ctx context.Context, st *store.Store, now time.Time, r
 			return err
 		}
 		return q.InsertInvite(ctx, store.Invite{
-			TokenHash: HashInviteToken(token),
+			TokenHash: store.HashInviteToken(token),
 			Role:      "admin",
 			ExpiresAt: now.Add(BootstrapInviteTTL).Unix(),
 		})
@@ -67,15 +66,6 @@ func IssueBootstrapInvite(ctx context.Context, st *store.Store, now time.Time, r
 	}
 	return token, true, nil
 }
-
-// HashInviteToken は招待トークン文字列(パスの値そのまま)の SHA-256 を返す。invite.token_hash と照合する形式。
-func HashInviteToken(token string) []byte {
-	h := sha256.Sum256([]byte(token))
-	return h[:]
-}
-
-// NewRand は暗号論的乱数源。
-func NewRand() io.Reader { return rand.Reader }
 
 func randomHex(n int) (string, error) {
 	b := make([]byte, n)

@@ -348,9 +348,17 @@ func (h *enrollHandler) enrollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := p.in.MemberID
-	if ok, wait := h.enrollFail.Check(key); limited(w, ok, wait) {
+	// 判定と枠の確保を 1 回で行う(同時要求で上限をすり抜けさせない)。認証失敗以外は枠を返す。
+	res, ok, wait := h.enrollFail.Reserve(key)
+	if limited(w, ok, wait) {
 		return
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			res.Release()
+		}
+	}()
 	m, err := h.Enroll.Enroll(r.Context(), p.in, func(m store.Member) bool {
 		return auth.VerifyEnroll(m.AccountAuthPK, p.in.MemberID, p.challengeB64, p.in.DeviceID, p.deviceSignPKB64, p.sig)
 	})
@@ -364,7 +372,7 @@ func (h *enrollHandler) enrollDevice(w http.ResponseWriter, r *http.Request) {
 			"device_id": p.in.DeviceID, "e_wrap_personal_sk": b64(m.EWrapPersonalSK), "admin_sign_wrap": admin, "member": memberPublicT15(m),
 		})
 	case errors.Is(err, service.ErrAuthFailed):
-		h.enrollFail.Fail(key)
+		failed = true
 		authFail(w)
 	default:
 		h.failCommon(w, "enroll-device", err)
@@ -386,9 +394,16 @@ func (h *enrollHandler) recover(w http.ResponseWriter, r *http.Request) {
 	}
 	key := p.in.MemberID
 	// 失敗が上限に達したメンバーは、正しい署名でも 429(未知のメンバーも同じ表で数えるので区別できない)。
-	if ok, wait := h.recoverFail.Check(key); limited(w, ok, wait) {
+	res, ok, wait := h.recoverFail.Reserve(key)
+	if limited(w, ok, wait) {
 		return
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			res.Release()
+		}
+	}()
 	m, err := h.Enroll.Recover(r.Context(), service.RecoverInput{EnrollInput: p.in, Credentials: p.creds}, func(m store.Member) bool {
 		return auth.VerifyRecover(m.RecoveryAuthPK, p.in.MemberID, p.challengeB64, p.in.DeviceID, p.deviceSignPKB64, p.credsCanonical, p.sig)
 	})
@@ -396,7 +411,7 @@ func (h *enrollHandler) recover(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		WriteJSON(w, http.StatusOK, map[string]any{"device_id": p.in.DeviceID, "member": memberPublicT15(m)})
 	case errors.Is(err, service.ErrAuthFailed):
-		h.recoverFail.Fail(key)
+		failed = true
 		authFail(w)
 	default:
 		h.failCommon(w, "recover", err)

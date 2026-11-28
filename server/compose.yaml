@@ -31,8 +31,21 @@ services:
       GILKAXA_LISTEN_ADDR: ":443"
       GILKAXA_DATA_DIR: /data
       GILKAXA_LOG_LEVEL: ${GILKAXA_LOG_LEVEL:-info}
+      # 以下は config.Load が読む任意の値。空文字は「未指定」と同じ扱い(既定値が使われる)。
+      # 値を足したら internal/config の環境変数と一致していることを compose_env_test.go が検査する。
+      GILKAXA_SHUTDOWN_TIMEOUT: ${GILKAXA_SHUTDOWN_TIMEOUT:-}
+      GILKAXA_AGE_RECIPIENT: ${GILKAXA_AGE_RECIPIENT:-}
+      GILKAXA_BACKUP_DIR: ${GILKAXA_BACKUP_DIR:-}
+      GILKAXA_BACKUP_COPY_DIR: ${GILKAXA_BACKUP_COPY_DIR:-}
+      GILKAXA_BACKUP_COPY_CMD: ${GILKAXA_BACKUP_COPY_CMD:-}
+      GILKAXA_BACKUP_DAILY: ${GILKAXA_BACKUP_DAILY:-}
+      GILKAXA_BACKUP_WEEKLY: ${GILKAXA_BACKUP_WEEKLY:-}
     volumes:
       - gilkaxad-data:/data
+      # GILKAXA_BACKUP_COPY_DIR を使う場合は、コピー先をここでマウントし、同じパス(コンテナ内の絶対パス)を
+      # .env に書く。コンテナは nonroot(65532)で動くので、ホスト側のディレクトリはこのユーザーが書ける権限にする。
+      #   例(ホストの /mnt/backup をコピー先にする): 下の 1 行を有効にし、.env に GILKAXA_BACKUP_COPY_DIR=/backup-copy
+      # - /mnt/backup:/backup-copy
     read_only: true
     cap_drop:
       - ALL

@@ -5,6 +5,8 @@
 
 # Go ツールチェーンの固定タグ(S-5 で確定。Dockerfile は同じイメージを digest 固定)
 GO_IMAGE   ?= golang:1.26.11-bookworm
+# govulncheck の版固定(再現性のため @latest を使わない)
+GOVULNCHECK_VERSION ?= v1.1.4
 SERVER_DIR := server
 # リポジトリ全体を読み取り専用で /repo に、server/ だけを書き込み可で /repo/server に重ねる。
 # テストが ../../../protocol/vectors/ の原本を読むため。go のビルド / モジュールキャッシュはコンテナ内(書込可)に置かれる。
@@ -39,7 +41,7 @@ server-test:
 
 server-vet:
 	$(call require_server,server-vet)
-	$(DOCKER_GO) sh -c 'go vet ./... && go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...'
+	$(DOCKER_GO) sh -c 'go vet ./... && go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) && govulncheck ./...'
 
 server-build:
 	$(call require_server,server-build)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"gilkaxa/server/internal/ops"
 	"gilkaxa/server/internal/store"
 )
 
@@ -79,7 +78,7 @@ func (s *MemberService) Redeem(ctx context.Context, in RedeemInput) (RedeemResul
 	}
 	var res RedeemResult
 	err = s.st.Update(ctx, func(q *store.Queries) error {
-		inv, err := q.RedeemInvite(ctx, ops.HashInviteToken(in.Token))
+		inv, err := q.RedeemInvite(ctx, store.HashInviteToken(in.Token))
 		if err != nil {
 			return err
 		}

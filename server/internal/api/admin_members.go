@@ -17,8 +17,8 @@ import (
 func AdminMembersModule(od OnboardingDeps) Module {
 	return func(mux *http.ServeMux, d Deps) {
 		h := &adminHandler{OnboardingDeps: od, d: d}
-		mux.Handle("POST /v1/admin/invites", od.Auth.Require()(h.adminOnly(h.createInvite)))
-		mux.Handle("POST /v1/admin/members/{member_id}/approve", od.Auth.Require()(h.adminOnly(h.approve)))
+		mux.Handle("POST /v1/admin/invites", od.Auth.Require()(adminGate(h.createInvite)))
+		mux.Handle("POST /v1/admin/members/{member_id}/approve", od.Auth.Require()(adminGate(h.approve)))
 	}
 }
 
@@ -27,9 +27,6 @@ type adminHandler struct {
 	d Deps
 }
 
-type adminFunc func(w http.ResponseWriter, r *http.Request, admin store.Member)
-
-// adminOnly は署名認証済みの呼び出し元が管理者のときだけ next を呼ぶ(FR-011)。
 func (h *adminHandler) adminOnly(next adminFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := auth.FromContext(r.Context())
@@ -79,7 +76,7 @@ func (h *adminHandler) createInvite(w http.ResponseWriter, r *http.Request, admi
 }
 
 func (h *adminHandler) approve(w http.ResponseWriter, r *http.Request, admin store.Member) {
-	id := pathSegment(r, "/v1/admin/members/", "/approve")
+	id := r.PathValue("member_id")
 	if !validUUID(id) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid id")
 		return

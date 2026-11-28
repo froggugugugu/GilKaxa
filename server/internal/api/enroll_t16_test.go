@@ -36,7 +36,7 @@ func newT16Env(t *testing.T, lim AuthLimits) *t16Env {
 	t.Cleanup(func() { st.Close() })
 	a := auth.New(auth.Config{Store: st, Clock: clock})
 	od := OnboardingDeps{
-		Members: service.NewMemberService(st, clock), Invites: service.NewInviteService(st, clock, nil),
+		Members: service.NewMemberService(st, clock), Invites: service.NewInviteService(st, clock, rand.Reader),
 		Auth: a, Clock: clock, RedeemLimiter: auth.NewRateLimiter(1000, time.Minute, clock),
 	}
 	secret := bytes.Repeat([]byte{7}, 32)
@@ -74,7 +74,7 @@ func (e *t16Env) keyedActor(admin bool) *t16Member {
 
 func (e *t16Env) newAdmin() *t16Member {
 	e.t.Helper()
-	tok, issued, err := ops.IssueBootstrapInvite(context.Background(), e.st, e.clock.Now(), ops.NewRand())
+	tok, issued, err := ops.IssueBootstrapInvite(context.Background(), e.st, e.clock.Now(), rand.Reader)
 	if err != nil || !issued {
 		e.t.Fatalf("bootstrap: %v %v", issued, err)
 	}

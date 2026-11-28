@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,20 +181,53 @@ func TestFailureLimiter(t *testing.T) {
 	now := time.Unix(1000, 0)
 	clock := clockFn(func() time.Time { return now })
 	f := NewFailureLimiter(2, time.Minute, clock)
-	if ok, _ := f.Check("a"); !ok {
+	r1, ok, _ := f.Reserve("a")
+	if !ok {
 		t.Fatal("最初は通る")
 	}
-	f.Fail("a")
-	f.Fail("a")
-	if ok, wait := f.Check("a"); ok || wait != time.Minute {
+	r1.Release() // 失敗でなかったので返す
+	r1.Release() // 二重 Release は無害
+	if _, ok, _ := f.Reserve("a"); !ok {
+		t.Fatal("返した枠は再び使える")
+	}
+	if _, ok, _ := f.Reserve("a"); !ok { // 失敗として消費したまま
+		t.Fatal("2 枠目は通る")
+	}
+	if _, ok, wait := f.Reserve("a"); ok || wait != time.Minute {
 		t.Fatalf("上限後は拒否: %v %v", ok, wait)
 	}
-	if ok, _ := f.Check("b"); !ok {
+	if _, ok, _ := f.Reserve("b"); !ok {
 		t.Fatal("他のキーは通る")
 	}
 	now = now.Add(61 * time.Second)
-	if ok, _ := f.Check("a"); !ok {
+	r, ok, _ := f.Reserve("a")
+	if !ok {
 		t.Fatal("窓の後は復帰")
+	}
+	r.Release()
+}
+
+// 同時に N 件の要求が来ても、失敗として消費できる枠は limit までで超えない。
+func TestFailureLimiterConcurrent(t *testing.T) {
+	const limit, n = 5, 200
+	f := NewFailureLimiter(limit, time.Minute, nil)
+	var granted atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, ok, _ := f.Reserve("k"); ok {
+				granted.Add(1) // Release しない = 失敗
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if g := granted.Load(); g != limit {
+		t.Fatalf("取れた枠 = %d, want %d", g, limit)
 	}
 }
 

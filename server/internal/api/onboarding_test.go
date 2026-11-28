@@ -46,7 +46,7 @@ func newOnbEnv(t *testing.T, redeemLimit int) *onbEnv {
 	t.Cleanup(func() { st.Close() })
 	od := OnboardingDeps{
 		Members: service.NewMemberService(st, clock),
-		Invites: service.NewInviteService(st, clock, nil),
+		Invites: service.NewInviteService(st, clock, rand.Reader),
 		Auth:    auth.New(auth.Config{Store: st, Clock: clock}),
 		Clock:   clock,
 	}
@@ -182,7 +182,7 @@ func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, code s
 // bootstrapAdmin は初回招待で管理者を登録して返す。
 func (e *onbEnv) bootstrapAdmin() *onbActor {
 	e.t.Helper()
-	tok, issued, err := ops.IssueBootstrapInvite(context.Background(), e.st, e.clock.Now(), ops.NewRand())
+	tok, issued, err := ops.IssueBootstrapInvite(context.Background(), e.st, e.clock.Now(), rand.Reader)
 	if err != nil || !issued {
 		e.t.Fatalf("bootstrap: %v %v", issued, err)
 	}
@@ -202,7 +202,7 @@ func (e *onbEnv) memberInvite(admin *onbActor) string {
 func TestRedeemAdminRegistersEncryptedBundle(t *testing.T) {
 	e := newOnbEnv(t, 0)
 	ctx := context.Background()
-	tok, _, _ := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), ops.NewRand())
+	tok, _, _ := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), rand.Reader)
 	a := e.newActor(true)
 	rec := e.redeem(a, tok, onbReq{})
 	wantStatus(t, rec, 201, "")
@@ -247,7 +247,7 @@ func TestRedeemAdminRegistersEncryptedBundle(t *testing.T) {
 		t.Fatalf("key wrap(包みはそのまま保存): %+v %v", wraps, err)
 	}
 	// 平文トークンは保存されず、招待は使用済みになる。
-	inv, err := e.st.R.GetInvite(ctx, ops.HashInviteToken(tok))
+	inv, err := e.st.R.GetInvite(ctx, store.HashInviteToken(tok))
 	if err != nil || inv.UsedAt == nil {
 		t.Fatalf("invite: %+v %v", inv, err)
 	}
@@ -258,7 +258,7 @@ func TestInviteFlowMemberRedeemAndApprove(t *testing.T) {
 	ctx := context.Background()
 	admin := e.bootstrapAdmin()
 	tok := e.memberInvite(admin)
-	inv, _ := e.st.R.GetInvite(ctx, ops.HashInviteToken(tok))
+	inv, _ := e.st.R.GetInvite(ctx, store.HashInviteToken(tok))
 	if inv.Role != "member" || inv.CreatedBy == nil || *inv.CreatedBy != admin.memberID || inv.ExpiresAt != e.clock.Now().Add(24*time.Hour).Unix() {
 		t.Fatalf("発行した招待: %+v", inv)
 	}
@@ -357,7 +357,7 @@ func TestSecondAdminIsRejected(t *testing.T) {
 	// 万一 admin 招待が残っていても 2 人目は作れない(A-01)。DB 直書きで状況を作る。
 	tok := "second-admin-invite-token-0123456789abcdef"
 	if err := e.st.Update(ctx, func(q *store.Queries) error {
-		return q.InsertInvite(ctx, store.Invite{TokenHash: ops.HashInviteToken(tok), Role: "admin", ExpiresAt: e.clock.Now().Add(time.Hour).Unix()})
+		return q.InsertInvite(ctx, store.Invite{TokenHash: store.HashInviteToken(tok), Role: "admin", ExpiresAt: e.clock.Now().Add(time.Hour).Unix()})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestSecondAdminIsRejected(t *testing.T) {
 	if _, err := e.st.R.GetMember(ctx, a2.memberID); err == nil {
 		t.Fatal("2 人目の管理者が登録された")
 	}
-	inv, _ := e.st.R.GetInvite(ctx, ops.HashInviteToken(tok))
+	inv, _ := e.st.R.GetInvite(ctx, store.HashInviteToken(tok))
 	if inv.UsedAt != nil {
 		t.Fatal("失敗した redeem が招待を消費した")
 	}
@@ -387,11 +387,11 @@ func TestRedeemAdminSignWrapRules(t *testing.T) {
 	e := newOnbEnv(t, 0)
 	ctx := context.Background()
 	// admin 招待 + admin_sign_wrap なし → 400(招待は消費されない)。
-	adminTok, _, _ := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), ops.NewRand())
+	adminTok, _, _ := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), rand.Reader)
 	noWrap := e.newActor(false)
 	noWrap.body["recovery_wrap"] = rb64(104) // recovery_wrap の長さは admin 向けにそろえ、admin_sign_wrap の欠落だけを確かめる
 	wantStatus(t, e.redeem(noWrap, adminTok, onbReq{}), 400, "bad_request")
-	inv, _ := e.st.R.GetInvite(ctx, ops.HashInviteToken(adminTok))
+	inv, _ := e.st.R.GetInvite(ctx, store.HashInviteToken(adminTok))
 	if inv.UsedAt != nil {
 		t.Fatal("400 で招待が消費された")
 	}

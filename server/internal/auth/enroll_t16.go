@@ -89,7 +89,7 @@ func FakeRecoveryWrap(secret []byte, memberID string) []byte {
 func ConstantTimeEqual(a, b []byte) bool { return subtle.ConstantTimeCompare(a, b) == 1 }
 
 // FailureLimiter は「失敗した回数」だけを数える固定窓の制限(メモリ内。再起動で消える)。
-// Check で上限に達していれば拒否し(正しい署名でも通さない)、失敗のたびに Fail で数える。時計は注入。
+// Reserve で枠を取り(上限なら正しい署名でも通さない)、失敗でなければ Release で返す。時計は注入。
 type FailureLimiter struct {
 	limit  int
 	window time.Duration
@@ -119,25 +119,18 @@ func (f *FailureLimiter) gc(now time.Time) {
 	}
 }
 
-// Check は key が上限に達していなければ ok=true。達していれば再試行までの秒数(最小 1)を返す。数えは増やさない。
-func (f *FailureLimiter) Check(key string) (ok bool, retryAfter time.Duration) {
-	now := f.clock.Now()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.gc(now)
-	b := f.buckets[key]
-	if b == nil || now.Sub(b.start) >= f.window || b.n < f.limit {
-		return true, 0
-	}
-	wait := b.start.Add(f.window).Sub(now)
-	if wait < time.Second {
-		wait = time.Second
-	}
-	return false, wait.Truncate(time.Second) + ceilSecond(wait)
+// Reservation は Reserve で取った 1 枠。失敗でなかった(成功した・署名が正しかった)ときに Release で返す。
+// Release しなければ枠は消費されたまま(= 失敗 1 回として数えられる)。
+type Reservation struct {
+	f   *FailureLimiter
+	key string
+	b   *bucket
 }
 
-// Fail は key の失敗を 1 回数える。
-func (f *FailureLimiter) Fail(key string) {
+// Reserve は key の枠を 1 つ取る(判定と数えを 1 回の排他区間で行うので、同時要求でも上限を超えない)。
+// 上限に達していれば ok=false と再試行までの秒数(最小 1)を返し、数えは増やさない。
+// 枠は「失敗するもの」として先に数える。失敗でなければ呼び出し側が Release で返す。
+func (f *FailureLimiter) Reserve(key string) (r *Reservation, ok bool, retryAfter time.Duration) {
 	now := f.clock.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -147,5 +140,27 @@ func (f *FailureLimiter) Fail(key string) {
 		b = &bucket{start: now}
 		f.buckets[key] = b
 	}
+	if b.n >= f.limit {
+		wait := b.start.Add(f.window).Sub(now)
+		if wait < time.Second {
+			wait = time.Second
+		}
+		return nil, false, wait.Truncate(time.Second) + ceilSecond(wait)
+	}
 	b.n++
+	return &Reservation{f: f, key: key, b: b}, true, 0
+}
+
+// Release は枠を返す(1 度だけ有効)。窓が入れ替わって別の bucket になっていれば何もしない。
+func (r *Reservation) Release() {
+	if r == nil || r.f == nil {
+		return
+	}
+	f := r.f
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.b.n > 0 && f.buckets[r.key] == r.b {
+		r.b.n--
+	}
+	r.f = nil
 }

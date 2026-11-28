@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -112,7 +111,7 @@ func (h *redeemHandler) redeem(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
 		return
 	}
-	token := pathSegment(r, "/v1/invites/", "/redeem")
+	token := r.PathValue("token")
 	if len(token) < 16 || len(token) > 128 {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid token")
 		return
@@ -261,15 +260,4 @@ func requestURI(r *http.Request) string {
 		return r.RequestURI
 	}
 	return r.URL.RequestURI()
-}
-
-// pathSegment は r.URL.Path から prefix と suffix の間の 1 区間を返す(区間に "/" を含むなら空)。
-// NewRouter は mux.Handler で選んだハンドラを直接呼ぶため r.PathValue が空になる。パターンが
-// "METHOD <prefix>{x}<suffix>" なので prefix / suffix は必ず付いている。
-func pathSegment(r *http.Request, prefix, suffix string) string {
-	p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), suffix)
-	if strings.Contains(p, "/") {
-		return ""
-	}
-	return p
 }
