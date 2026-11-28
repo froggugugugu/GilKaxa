@@ -362,6 +362,18 @@ for v in docs["proto_negotiation"]["vectors"]:
     if got != e:
         fail(f"{v['id']}: {got} != {e}")
 
+# approve_signature(メンバー承認。管理者署名)
+for v in docs["approve_signature"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    msg = b"GKX-APPROVE-v1\n" + i["member_id"].encode() + b"\n" + H(i["personal_pk_hex"])
+    pk = ed_pk(H(i["admin_sign_seed_hex"]))
+    if msg.hex() != e["message_hex"] or pk.hex() != e["admin_sign_pk_hex"]:
+        fail(f"{v['id']}: 承認の署名対象")
+    if sign_verify(H(e["signature_hex"]), msg, pk) != e["signature_verifies"]:
+        fail(f"{v['id']}: 承認の署名検証の結果が期待と違う")
+    if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+        fail(f"{v['id']}: signature_b64")
+
 # restore_declaration(復元の宣言。管理者署名)
 _CROCK = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 for v in docs["restore_declaration"]["vectors"]:

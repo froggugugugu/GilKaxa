@@ -55,6 +55,12 @@ kotlin {
             // テスト専用: SHA-256 は crypto の Hashes を使う(main は crypto に依存しない。sync は復号しない)
             implementation(project(":shared:crypto"))
         }
+        // 相互運用テスト(T39。Kotlin ↔ Go の署名交換と Docker 上の実サーバーとの結合)。テスト専用の依存なので checkLayers の対象外。
+        // 循環は無い: app の main は sync の main に依存し、sync の jvmTest だけが app に依存する。
+        jvmTest.dependencies {
+            implementation(project(":shared:app"))
+            implementation(project(":shared:storage"))
+        }
     }
 }
 
@@ -70,4 +76,11 @@ val hostLib: String = (findProperty("gkx.sodium.path") as String?)
     }
 tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
+}
+
+// make interop-test が渡す環境変数(GKX_INTEROP_DIR / GKX_INTEROP_IMAGE)を入力にして、値が変わったらテストを再実行する。
+tasks.withType<Test>().configureEach {
+    listOf("GKX_INTEROP_DIR", "GKX_INTEROP_IMAGE", "GKX_INTEROP_NONCE").forEach {
+        inputs.property(it, providers.environmentVariable(it).orElse(""))
+    }
 }

@@ -1167,6 +1167,80 @@ def gen_restore_declaration(out):
           " Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切ったもの(declared_at は含めない)。")
 
 
+# ---------------------------------------------------------------- approve_signature
+
+
+def approve_message(member_id, personal_pk: bytes) -> bytes:
+    return b"GKX-APPROVE-v1\n" + member_id.encode("ascii") + b"\n" + personal_pk
+
+
+def approve_expected(i, sig: bytes, verifies: bool):
+    msg = approve_message(i["member_id"], bytes.fromhex(i["personal_pk_hex"]))
+    pk, _ = ed_keypair(bytes.fromhex(i["admin_sign_seed_hex"]))
+    return {"message_hex": msg.hex(), "admin_sign_pk_hex": pk.hex(), "signature_hex": sig.hex(),
+            "signature_b64": b64(sig), "signature_verifies": verifies}
+
+
+def gen_approve_signature(out):
+    vs = []
+    src = "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)"
+    admin_seed = det("approve:admin-sign-seed", 32)
+    apk, ask = ed_keypair(admin_seed)
+    for n in ["approve-1", "approve-2", "approve-3"]:
+        member_id = uuid(n + ":member")
+        ppk, _ = box_keypair(det(n + ":personal-seed", 32))
+        i = {"member_id": member_id, "personal_pk_hex": ppk.hex(), "admin_sign_seed_hex": admin_seed.hex()}
+        msg = approve_message(member_id, ppk)
+        sig = ed_sign(msg, ask)
+        assert ed_verify(sig, msg, apk)
+        vs.append({"id": n, "description": "メンバーの承認署名(管理者署名鍵が member_id と personal_pk を束縛する)", "source": src, "input": i,
+                   "expected": approve_expected(i, sig, True)})
+    base = vs[0]["input"]
+    msg0 = bytes.fromhex(vs[0]["expected"]["message_hex"])
+    sig0 = bytes.fromhex(vs[0]["expected"]["signature_hex"])
+    ppk0 = bytes.fromhex(base["personal_pk_hex"])
+
+    def mut(**kw):
+        i = dict(base)
+        i.update(kw)
+        return i
+    flipped = bytes([ppk0[0] ^ 1]) + ppk0[1:]
+    negs = [
+        ("neg-approve-other-member", "別のメンバー ID に差し替えた(承認を他人に使い回す)", mut(member_id=uuid("approve-other:member"))),
+        ("neg-approve-other-pk", "personal_pk を差し替えた(承認後に公開鍵をすり替える)", mut(personal_pk_hex=ppk_other_hex(ppk0))),
+        ("neg-approve-pk-bitflip", "personal_pk の 1 ビットだけを変えた", mut(personal_pk_hex=flipped.hex())),
+    ]
+    for vid, desc, i in negs:
+        assert not ed_verify(sig0, approve_message(i["member_id"], bytes.fromhex(i["personal_pk_hex"])), apk)
+        vs.append({"id": vid, "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+                   "source": src + "。負例", "input": i, "expected": approve_expected(i, sig0, False)})
+    bad = bytes([sig0[0] ^ 1]) + sig0[1:]
+    assert not ed_verify(bad, msg0, apk)
+    vs.append({"id": "neg-approve-sig-bitflip", "description": "署名の 1 ビットだけを変えた", "source": src + "。負例", "input": base,
+               "expected": approve_expected(base, bad, False)})
+    _, sk_x = ed_keypair(det("approve:not-admin-seed", 32))
+    sig_x = ed_sign(msg0, sk_x)
+    assert not ed_verify(sig_x, msg0, apk)
+    vs.append({"id": "neg-approve-wrong-key", "description": "管理者署名鍵ではない鍵(サーバーが作った鍵・一般メンバーの鍵)で署名した",
+               "source": src + "。負例", "input": base, "expected": approve_expected(base, sig_x, False)})
+    for vid, prefix, desc in [("neg-approve-signed-as-restore", b"GKX-RESTORE-v1", "復元の宣言の接頭辞"),
+                              ("neg-approve-signed-as-enroll", b"GKX-ENROLL-v1", "端末登録の接頭辞")]:
+        other = prefix + msg0[len(b"GKX-APPROVE-v1"):]
+        sig_o = ed_sign(other, ask)
+        assert not ed_verify(sig_o, msg0, apk)
+        vs.append({"id": vid, "description": f"管理者鍵で、接頭辞だけが違う署名対象({desc})に署名した値は承認としては検証に失敗する(署名の用途分離)",
+                   "source": src + "。負例", "input": base, "expected": approve_expected(base, sig_o, False)})
+    write(out, "approve_signature.json", "approve_signature",
+          "メンバー承認(approve)の署名対象。管理者署名鍵が member_id と personal_pk を束縛し、端末は共有時に招待 QR の鍵で検証する。",
+          ["protocol/openapi.yaml approveMember", "ARCH 付録 A.5"], vs,
+          ENC_COMMON + " 署名対象は `\"GKX-APPROVE-v1\\n\" ‖ member_id(ASCII) ‖ \"\\n\" ‖ personal_pk(生 32 バイト)`。"
+          "生バイトを含むため UTF-8 文字列ではなく `message_hex` で持つ。末尾改行なし。")
+
+
+def ppk_other_hex(ppk0: bytes) -> str:
+    return box_keypair(det("approve-other:personal-seed", 32))[0].hex()
+
+
 RESTORE_FUTURE_SKEW = 86400
 
 
@@ -1258,6 +1332,7 @@ def main():
     gen_version_sequence(out)
     gen_rollback(out)
     gen_proto(out)
+    gen_approve_signature(out)
     gen_restore_declaration(out)
     gen_restore_acceptance(out)
 

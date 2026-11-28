@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "format_version": { "const": 1 },
-    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "restore_declaration", "restore_acceptance"] },
+    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "approve_signature", "restore_declaration", "restore_acceptance"] },
     "description": { "type": "string", "minLength": 1 },
     "encoding": { "type": "string", "minLength": 1 },
     "source": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -34,6 +34,7 @@
     { "if": { "properties": { "kind": { "const": "version_sequence" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/version_sequence" } } } } },
     { "if": { "properties": { "kind": { "const": "rollback_detection" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/rollback_detection" } } } } },
     { "if": { "properties": { "kind": { "const": "proto_negotiation" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/proto_negotiation" } } } } },
+    { "if": { "properties": { "kind": { "const": "approve_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/approve_signature" } } } } },
     { "if": { "properties": { "kind": { "const": "restore_declaration" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/restore_declaration" } } } } },
     { "if": { "properties": { "kind": { "const": "restore_acceptance" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/restore_acceptance" } } } } }
   ],
@@ -627,6 +628,33 @@
       }
     },
     "hex16": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "approve_signature": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["member_id", "personal_pk_hex", "admin_sign_seed_hex"],
+          "additionalProperties": false,
+          "properties": {
+            "member_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+            "personal_pk_hex": { "$ref": "#/$defs/hex32" },
+            "admin_sign_seed_hex": { "$ref": "#/$defs/hex32" }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["message_hex", "admin_sign_pk_hex", "signature_hex", "signature_b64", "signature_verifies"],
+          "additionalProperties": false,
+          "properties": {
+            "message_hex": { "$ref": "#/$defs/hex" },
+            "admin_sign_pk_hex": { "$ref": "#/$defs/hex32" },
+            "signature_hex": { "$ref": "#/$defs/hex64" },
+            "signature_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" },
+            "signature_verifies": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "restore_declaration": {
       "allOf": [{ "$ref": "#/$defs/vector_base" }],
       "properties": {

@@ -144,3 +144,29 @@ ci-lock-gradle:
 ci-lock-go:
 	$(call require_server,ci-lock-go)
 	$(CI_GO_TIDY)
+
+# --- 相互運用テスト(T39。Kotlin ↔ Go)。Docker が使えない環境(CI の macOS ジョブなど)では理由を出して Skip する ---
+# 1. Go が固定鍵で署名を作る(emit)→ 2. Kotlin が検証し、Kotlin の署名を作る → 3. Go が検証する(verify)
+# 4. Kotlin のクライアントを Docker 上の実 gilkaxad(一時ポート・一時ボリューム。tailscale なし)に通す。コンテナとボリュームはテストが片付ける
+INTEROP_DIR   := $(CURDIR)/shared/sync/build/interop
+INTEROP_IMAGE ?= gilkaxa-server:interop
+INTEROP_GO    := docker run --rm -v "$(CURDIR)":/repo:ro -v "$(CURDIR)/$(SERVER_DIR)":/repo/$(SERVER_DIR) -v "$(INTEROP_DIR)":/interop -e GKX_INTEROP_DIR=/interop -w /repo/$(SERVER_DIR)
+INTEROP_REAL_XML := shared/sync/build/test-results/jvmTest/TEST-gkx.sync.interop.RealServerInteropTest.xml
+
+.PHONY: interop-test
+
+interop-test:
+	$(call require_server,interop-test)
+	@if ! docker info >/dev/null 2>&1; then echo "interop-test: Docker が使えないので Skip(署名の相互確認も実サーバーとの結合も Docker が要る)"; exit 0; fi; \
+	set -e; \
+	mkdir -p $(INTEROP_DIR); \
+	echo "== 1/4 Go が署名を作る"; \
+	$(INTEROP_GO) -e GKX_INTEROP_PHASE=emit $(GO_IMAGE) go test ./internal/auth -run 'TestInteropEmit|TestApproveSignatureVectors' -count=1; \
+	echo "== 2/4 サーバーのイメージを作る($(INTEROP_IMAGE))"; \
+	docker buildx build --load -t $(INTEROP_IMAGE) $(SERVER_DIR); \
+	echo "== 3/4 Kotlin が Go の署名を検証し、Kotlin の署名を作る + 実サーバーとの結合"; \
+	GKX_INTEROP_DIR=$(INTEROP_DIR) GKX_INTEROP_IMAGE=$(INTEROP_IMAGE) GKX_INTEROP_NONCE=$$(date +%s) \
+	  ./gradlew :shared:sync:jvmTest --tests 'gkx.sync.interop.*'; \
+	if grep -q '<skipped' $(INTEROP_REAL_XML) 2>/dev/null; then echo "interop-test: 実サーバーとの結合が Skip された"; exit 1; fi; \
+	echo "== 4/4 Go が Kotlin の署名を検証する"; \
+	$(INTEROP_GO) -e GKX_INTEROP_PHASE=verify $(GO_IMAGE) go test ./internal/auth -run 'TestInteropVerify' -count=1 -v
