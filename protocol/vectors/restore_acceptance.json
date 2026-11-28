@@ -1,0 +1,552 @@
+{
+  "format_version": 1,
+  "kind": "restore_acceptance",
+  "description": "サーバーの restore_id と復元の宣言に対する端末の判定(通常の同期 / 確認待ち / 拒否 / 受け入れて巻き戻す)。検査の順序も固定する。",
+  "encoding": "ID は小文字 16 進 32 文字。時刻は Unix 秒。`local` は端末の保存値(`now` は端末の時計)、`server` は hello / sync の応答、`declaration` は GET /v1/restore-declaration の応答(404 は null)。`signature_valid` は restore_declaration.json の方法で検証した結果。`reason` は拒否・確認待ちの理由。`cut_seq` より大きい seq のローカル確定版を「復元前の版」として退避する。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 B.3a"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "ra-same-proceed",
+      "description": "restore_id が同じで head_seq がカーソル以上 → 通常の同期",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 450
+        },
+        "declaration": null
+      },
+      "expected": {
+        "action": "proceed"
+      }
+    },
+    {
+      "id": "ra-same-head-regress",
+      "description": "restore_id が同じなのに head_seq がカーソルより小さい(宣言のない巻き戻し)→ 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 300
+        },
+        "declaration": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "head_seq_regress"
+      }
+    },
+    {
+      "id": "ra-same-declaration-ignored",
+      "description": "restore_id が同じなら宣言が添えられていても巻き戻さない(受け入れ済みの宣言の使い回し)",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "restore_head_seq": 100,
+          "declared_at_floor": 1795000000,
+          "cursor": 500,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 300
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "head_seq_regress"
+      }
+    },
+    {
+      "id": "ra-same-below-restore-head",
+      "description": "受け入れた復元点(restore_head_seq)より小さい head_seq(カーソルが復元点より手前の端末でも検出する)",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "restore_head_seq": 100,
+          "declared_at_floor": 1795000000,
+          "cursor": 40,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 80
+        },
+        "declaration": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "head_seq_regress"
+      }
+    },
+    {
+      "id": "ra-pending",
+      "description": "restore_id が変わったが宣言が無い → 管理者の確認待ち(同期しない)",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": null
+      },
+      "expected": {
+        "action": "pending",
+        "reason": "declaration_missing"
+      }
+    },
+    {
+      "id": "ra-pending-device-behind",
+      "description": "カーソルが復元点より手前の端末でも、宣言が無ければ同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 60,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": null
+      },
+      "expected": {
+        "action": "pending",
+        "reason": "declaration_missing"
+      }
+    },
+    {
+      "id": "ra-accept-base-current",
+      "description": "宣言が有効で、バックアップが自分の系統で取られた → 復元点まで巻き戻す",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "accept",
+        "cut_seq": 100,
+        "new_cursor": 100,
+        "new_restore_head_seq": 100,
+        "new_declared_at_floor": 1795000000
+      }
+    },
+    {
+      "id": "ra-accept-device-behind",
+      "description": "カーソルが復元点より手前 → カーソルは変えない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 60,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "accept",
+        "cut_seq": 100,
+        "new_cursor": 60,
+        "new_restore_head_seq": 100,
+        "new_declared_at_floor": 1795000000
+      }
+    },
+    {
+      "id": "ra-accept-lineage-advanced",
+      "description": "復元後に他の端末が書いて head_seq が進んでいる → 受け入れる",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 500
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "accept",
+        "cut_seq": 100,
+        "new_cursor": 100,
+        "new_restore_head_seq": 100,
+        "new_declared_at_floor": 1795000000
+      }
+    },
+    {
+      "id": "ra-accept-base-other",
+      "description": "バックアップが自分の系統ではない(別の系統に戻した)→ カーソル 0 から取り直す",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "restore_head_seq": 100,
+          "declared_at_floor": 1795000000,
+          "cursor": 700,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+          "head_seq": 150
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 150,
+          "declared_at": 1795000500,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "accept",
+        "cut_seq": 0,
+        "new_cursor": 0,
+        "new_restore_head_seq": 150,
+        "new_declared_at_floor": 1795000500
+      }
+    },
+    {
+      "id": "ra-bad-signature",
+      "description": "宣言の署名が管理者署名公開鍵で検証できない → 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": false
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "bad_signature"
+      }
+    },
+    {
+      "id": "ra-server-id-mismatch",
+      "description": "宣言の server_id が端末の固定値と違う → 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f1ddb90a1cce44917d558e2634f55e5f",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "server_id_mismatch"
+      }
+    },
+    {
+      "id": "ra-restore-id-mismatch",
+      "description": "宣言の restore_id がサーバーの提示と違う(別の復元の宣言)→ 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "restore_id_mismatch"
+      }
+    },
+    {
+      "id": "ra-replayed-older",
+      "description": "宣言時刻が、受け入れ済みの宣言より古い(過去の宣言の再利用)→ 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+          "restore_head_seq": 4321,
+          "declared_at_floor": 1795086400,
+          "cursor": 5000,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "declaration_replayed"
+      }
+    },
+    {
+      "id": "ra-replayed-equal",
+      "description": "宣言時刻が下限と等しい → 同期しない(必ず大きいこと)",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1795000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "declaration_replayed"
+      }
+    },
+    {
+      "id": "ra-declared-in-future",
+      "description": "宣言時刻が端末の時計より 1 日を超えて未来 → 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795087001,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "declared_at_in_future"
+      }
+    },
+    {
+      "id": "ra-declared-future-within-skew",
+      "description": "宣言時刻が未来でも 1 日以内なら時計のずれとして受け入れる",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 100
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795087000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "accept",
+        "cut_seq": 100,
+        "new_cursor": 100,
+        "new_restore_head_seq": 100,
+        "new_declared_at_floor": 1795087000
+      }
+    },
+    {
+      "id": "ra-older-than-declared",
+      "description": "サーバーの head_seq が宣言の head_seq より小さい(宣言より古い状態)→ 同期しない",
+      "source": "ARCH 付録 B.3a(端末の受け入れ条件)",
+      "input": {
+        "local": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "02a042af0c45928a2d88232371451b7d",
+          "restore_head_seq": 0,
+          "declared_at_floor": 1790000000,
+          "cursor": 400,
+          "now": 1795000600
+        },
+        "server": {
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "head_seq": 90
+        },
+        "declaration": {
+          "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+          "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+          "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+          "head_seq": 100,
+          "declared_at": 1795000000,
+          "signature_valid": true
+        }
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "older_than_declared"
+      }
+    }
+  ]
+}

@@ -20,6 +20,8 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `version_sequence.json` | 版管理: `base_version` / `version` / `seq` / 409 / 403 / tombstone の操作列(5 シナリオ) | Go: サーバーの結合テスト |
 | `rollback_detection.json` | クライアント受信側の版・seq の逆行検出 | Kotlin(同期エンジン) |
 | `proto_negotiation.json` | `X-GK-Proto` の受理判定(200 / 426)とクライアントの表示判定 | Go + Kotlin |
+| `restore_declaration.json` | サーバー復元の宣言(管理者署名)の署名対象と確認コード(正例 5 + 負例 8: 別の server_id / restore_id / base_restore_id、head_seq・declared_at の改ざん、別の鍵、別の接頭辞) | Kotlin: 署名・検証 / Go: 確認コード |
+| `restore_acceptance.json` | `restore_id` と宣言に対する端末の判定(通常 / 確認待ち / 拒否 / 受け入れ。18 件) | Kotlin(同期エンジン) |
 | `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
 
 ## 形式
@@ -48,6 +50,8 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 - **seal**: `recipient_seed_hex` から `crypto_box_seed_keypair` で受信者の鍵を作り、`sealed_hex` を `crypto_box_seal_open` で開くと `message_hex` に戻ること。
 - **version_sequence**: 空のサーバー(1 保管庫)に `steps` を順に適用し、各 `expected`(`status` / `version` / `seq` / `error_code` / `latest`)と最終の `histories`(`GET .../versions` と同じ version 降順)が一致すること。`seq` は全アイテム通しで 1 から増える。403 と 404 と 409 では版も seq も進まない。
 - **rollback_detection**: `received_version < known_item_version` または `received_seq < known_cursor` なら `warn_rollback`、それ以外は `apply`。
+- **restore_declaration**: 署名対象は `"GKX-RESTORE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq ‖ "\n" ‖ declared_at`(UTF-8、ID は 16 進 32 文字の文字列のまま、整数は 10 進、末尾改行なし)で、`message_utf8` と一致すること。`admin_sign_seed_hex` の Ed25519 鍵で署名して `signature_hex` と一致し(正例)、`signature_verifies` どおりに検証が通る / 失敗すること。`confirm_code` は `SHA-256("GKX-RESTORE-CODE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq)` の先頭 10 バイトを Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切った値(サーバーの `gilkaxad restore` と管理者の端末が同じ値を出す)。
+- **restore_acceptance**: `server.restore_id == local.restore_id` なら、`head_seq >= max(cursor, restore_head_seq)` で `proceed`、小さければ `reject`(`head_seq_regress`。宣言があっても同じ)。違うとき、宣言が無ければ `pending`。宣言があれば次の順に検査し、最初に外れた理由で `reject`: `server_id_mismatch` → `restore_id_mismatch`(宣言とサーバーの提示)→ `bad_signature` → `declaration_replayed`(`declared_at <= declared_at_floor`)→ `declared_at_in_future`(`declared_at > now + 86400`)→ `older_than_declared`(`server.head_seq < declaration.head_seq`)。すべて通れば `accept` で、`cut_seq` は `base_restore_id == local.restore_id` なら宣言の `head_seq`、違えば 0、`new_cursor = min(cursor, cut_seq)`。
 - **proto_negotiation**: `x_gk_proto` がない・非整数・空は 426 `invalid_proto`、`[server_min_proto, server_proto]` 外は 426 `unsupported_proto`、内は 200。
 
 ## 設計に書かれていない形式(【仮定】。変えるときは設計とベクタを同時に更新)
@@ -65,6 +69,8 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 7. **canonical の `nonce`** はヘッダの Base64 文字列そのまま(デコードしない)。`ts` / `proto` は 10 進整数の文字列。
 8. **tombstone** は `deleted=true` かつ空の blob。
 9. **`min_proto`**: M1 は現行(1)のみなので `min_proto = 1`。受理判定は `min_proto <= X-GK-Proto <= proto`。
+
+10. **復元の宣言**(ARCH 付録 B.3a): 上の `restore_declaration` と `restore_acceptance`。`restore_id` は 16 バイト乱数の小文字 16 進。時計のずれの許容は 1 日(86400 秒)。
 
 ## crypto_box_seal を決定論的に作る方法
 

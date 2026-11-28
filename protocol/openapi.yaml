@@ -19,6 +19,9 @@ info:
       canonical は `method ‖ "\n" ‖ path+query ‖ "\n" ‖ sha256(body) の小文字 hex ‖ "\n" ‖ ts ‖ "\n" ‖ nonce ‖ "\n" ‖ proto`
       (`ts` / `proto` は 10 進整数の文字列、`nonce` はヘッダの Base64 文字列そのまま、末尾に改行なし、本文なしは空列の sha256)。
       検証順: 端末が有効 → ±300 秒の時刻窓 → 署名検証 → ノンスの再利用拒否(2026-11-28 改訂。署名が通った要求だけがノンスの表に載るため、未認証の要求にノンスの表を埋めさせない)。ベクタは `protocol/vectors/`。
+    - **サーバーの復元**(付録 B.3a、2026-11-28 改訂): hello と sync の応答は `restore_epoch` / `restore_id` / `restore_declared` を返す。
+      端末は `restore_id` が変わったら同期を止め、管理者署名付きの宣言(`GET /v1/restore-declaration`)を検証できたときだけ巻き戻す。
+      サーバーとクライアントの実装は `output/tasks/TASK_BUNDLE_RESTORE_declaration.md`(それまでは未実装)。
     - サイズ上限: リクエスト本文は 1 MiB(`blob` は Base64 前で 512 KiB)。超過は `413`。【仮定】
     - レート制限: `429` + `Retry-After`(秒)。M1 では `/v1/auth/*` と `/v1/invites/*/redeem` に適用。【仮定】
       `/v1/auth/recovery-challenge` と `/v1/auth/recover` は IP 単位とメンバー単位の両方で、他より厳しく制限する(各操作の説明参照)。
@@ -330,6 +333,7 @@ paths:
         呼び出し元がメンバーである保管庫の変更を `seq` 昇順で返す(付録 B.3)。`since` より大きい `seq` のみ。
         `has_more` が true の間、`cursor` を次の `since` にして繰り返す。メンバーディレクトリ(`members`)は毎回全員分を返す
         (家族規模のため。管理者署名の検証に使う)。【仮定】
+        `restore_id` が端末の保存値と違うとき、端末はこの応答の変更を適用せず、`GET /v1/restore-declaration` の宣言を検証する(付録 B.3a)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -352,6 +356,33 @@ paths:
               schema: { $ref: "#/components/schemas/SyncResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/restore-declaration:
+    get:
+      tags: [sync]
+      operationId: getRestoreDeclaration
+      summary: 現在の復元(`restore_id`)に対する管理者の宣言を取得する(付録 B.3a)
+      description: |
+        サーバーを `gilkaxad restore` で復元すると `restore_id` が変わる。端末は hello / sync の `restore_id` が保存値と違うとき、
+        同期(pull / push)をせずにこれを取得し、管理者署名(端末が固定している管理者署名公開鍵)を検証してから巻き戻す。
+        宣言がまだ無ければ `404`(`not_found`。端末は「管理者の確認待ち」を表示して同期しない)。
+        サーバーは署名を検証せずに保存した値をそのまま返す(検証は端末。サーバーは信頼しない)。
+        署名対象と端末の受け入れ条件のベクタは `protocol/vectors/restore_declaration.json` / `restore_acceptance.json`。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 現在の `restore_id` に対する宣言
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /v1/vaults/{vault_id}/items/{item_id}:
@@ -538,6 +569,46 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ForbiddenError" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/restore-declaration:
+    post:
+      tags: [admin]
+      operationId: postRestoreDeclaration
+      summary: サーバーを復元したことを管理者が宣言する(付録 B.3a)
+      description: |
+        管理者の端末が、`GET /v1/admin/status` の `restore`(`restore_id` / `base_restore_id` / `head_seq`)から確認コードを計算して
+        `gilkaxad restore` の出力と人間が見比べたあと、管理者署名鍵(Ed25519)で署名して登録する。署名対象は
+        `"GKX-RESTORE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq ‖ "\n" ‖ declared_at`
+        (UTF-8、`head_seq` / `declared_at` は 10 進整数の文字列、末尾改行なし)。
+        サーバーは `server_id` / `restore_id` / `base_restore_id` / `head_seq` が自分の `meta` と一致することだけを確かめて保存する
+        (不一致は `409` `restore_mismatch`、一度も復元していないサーバーは `409` `not_restored`)。署名は検証しない(検証は端末)。
+        同じ `restore_id` への再登録は置き換える(誤った値を登録した場合のやり直し)。成功を `ops_event`(`restore_declared`)に記録する。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+      responses:
+        "200":
+          description: 宣言を保存した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: 宣言の内容がサーバーの現在の復元と一致しない(`restore_mismatch`)、または一度も復元していない(`not_restored`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /v1/admin/status:
@@ -753,12 +824,58 @@ components:
         min_proto: { type: integer, description: サーバーが受理する最小の版 }
     Hello:
       type: object
-      required: [proto, min_proto, server_id, server_version]
+      required: [proto, min_proto, server_id, server_version, restore_epoch, restore_id, restore_declared]
       properties:
         proto: { type: integer, examples: [1] }
         min_proto: { type: integer, description: 現行の一つ前(M1 は現行と同じ 1 になりうる), examples: [1] }
         server_id: { type: string, description: サーバー識別子(`meta.server_id`) }
         server_version: { type: string, examples: ["0.1.0"] }
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        restore_declared: { $ref: "#/components/schemas/RestoreDeclared" }
+    RestoreEpoch:
+      type: integer
+      minimum: 0
+      description: |
+        この DB が `gilkaxad restore` で復元された回数(復元していなければ 0。バックアップの中の値 + 1)。表示とログのための値で、
+        同じバックアップを 2 回復元すると同じ値になるため、端末の判定には使わない(判定は `restore_id`)。付録 B.3a
+    RestoreId:
+      type: string
+      pattern: "^[0-9a-f]{32}$"
+      description: |
+        サーバーの系統の識別子(16 バイト乱数の小文字 16 進。`meta.restore_id`)。DB の初期化時と `gilkaxad restore` のたびに新しく作る。
+        端末は保存値と違う値を見たら同期を止め、管理者の宣言(`GET /v1/restore-declaration`)を検証する。付録 B.3a
+    RestoreDeclared:
+      type: boolean
+      description: 現在の `restore_id` に対する管理者の宣言が登録済みか(`restore_epoch` が 0 なら常に false)
+    RestoreDeclaration:
+      description: |
+        サーバー復元の宣言(管理者署名)。端末は `sig` を固定済みの管理者署名公開鍵で検証し、`server_id` が固定値と一致、
+        `restore_id` が hello / sync の値と一致、`declared_at` が受け入れ済みの宣言より新しい、サーバーの `head_seq` が宣言の
+        `head_seq` 以上、のすべてを満たすときだけ巻き戻す(付録 B.3a。順序は `protocol/vectors/restore_acceptance.json`)
+      type: object
+      required: [server_id, restore_id, base_restore_id, head_seq, declared_at, sig]
+      properties:
+        server_id: { type: string, pattern: "^[0-9a-f]{32}$", description: "`meta.server_id`" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        base_restore_id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+          description: 復元に使ったバックアップが取られた時点の `restore_id`(そのバックアップの系統)。端末は自分の `restore_id` と一致するときだけ `head_seq` まで巻き戻し、違えば 0 から取り直す
+        head_seq: { type: integer, format: int64, minimum: 0, description: 復元直後のサーバーの最大 seq(バックアップに含まれていた最後の変更) }
+        declared_at: { type: integer, format: int64, minimum: 0, description: 宣言時刻(管理者の端末の時計、Unix 秒)。端末は受け入れ済みの宣言より大きい値だけを受け入れる(再利用の防止) }
+        sig: { type: string, description: 管理者署名鍵による Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+    RestoreStatus:
+      description: 直近の復元の状態(管理者の端末が確認コードを計算し、宣言に署名するための値)。一度も復元していなければ `restore_epoch` は 0 で、`base_restore_id` / `head_seq` / `restored_at` は null
+      type: object
+      required: [restore_epoch, restore_id, base_restore_id, head_seq, restored_at, declared]
+      properties:
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        base_restore_id: { type: [string, "null"], pattern: "^[0-9a-f]{32}$" }
+        head_seq: { type: [integer, "null"], format: int64, minimum: 0, description: 復元直後の最大 seq(`meta.restore_head_seq`) }
+        restored_at: { type: [integer, "null"], format: int64, description: "`gilkaxad restore` を実行した時刻(サーバーの時計)" }
+        declared: { $ref: "#/components/schemas/RestoreDeclared" }
     Role:
       type: string
       enum: [admin, member]
@@ -1011,7 +1128,7 @@ components:
         item: { $ref: "#/components/schemas/ItemVersion" }
     SyncResponse:
       type: object
-      required: [changes, cursor, has_more, head_seq, members]
+      required: [changes, cursor, has_more, head_seq, members, restore_epoch, restore_id, restore_declared]
       properties:
         changes:
           type: array
@@ -1022,6 +1139,9 @@ components:
         members:
           type: array
           items: { $ref: "#/components/schemas/MemberPublic" }
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        restore_declared: { $ref: "#/components/schemas/RestoreDeclared" }
     PutItemRequest:
       type: object
       required: [base_version, blob]
@@ -1059,7 +1179,7 @@ components:
         approval_sig: { type: string, description: Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
     AdminStatus:
       type: object
-      required: [server_id, server_version, schema_version, proto, checks, last_recovery, members, devices]
+      required: [server_id, server_version, schema_version, proto, checks, last_recovery, restore, members, devices]
       properties:
         server_id: { type: string }
         server_version: { type: string }
@@ -1088,6 +1208,7 @@ components:
             member_id: { $ref: "#/components/schemas/Uuid" }
             device_id: { $ref: "#/components/schemas/Uuid" }
             ts: { type: integer, format: int64 }
+        restore: { $ref: "#/components/schemas/RestoreStatus" }
         members:
           type: array
           items: { $ref: "#/components/schemas/MemberPublic" }

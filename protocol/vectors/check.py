@@ -5,7 +5,7 @@
 2. ベクタの期待値を、生成に使った PyNaCl とは別経路の libsodium(Debian の libsodium23 を ctypes で直接呼ぶ)で再検証する。
    - 署名の検証、鍵導出(crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key)、E_wrap・アイテム AEAD の復号、
      crypto_box_seal_open、sodium_unpad。負例は「失敗すること」を確認する。
-3. version_sequence / rollback_detection / proto_negotiation を、生成器とは別に書いた小さなモデルで再生する。
+3. version_sequence / rollback_detection / proto_negotiation / restore_acceptance を、生成器とは別に書いた小さなモデルで再生する。
 """
 import base64
 import ctypes
@@ -361,6 +361,50 @@ for v in docs["proto_negotiation"]["vectors"]:
                    "client_action": "app_update_required" if c < i["server_min_proto"] else "server_update_required"}
     if got != e:
         fail(f"{v['id']}: {got} != {e}")
+
+# restore_declaration(復元の宣言。管理者署名)
+_CROCK = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+for v in docs["restore_declaration"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    msg = "\n".join(["GKX-RESTORE-v1", i["server_id"], i["restore_id"], i["base_restore_id"], str(i["head_seq"]), str(i["declared_at"])]).encode()
+    pk = ed_pk(H(i["admin_sign_seed_hex"]))
+    if msg.hex() != e["message_hex"] or msg.decode() != e["message_utf8"] or pk.hex() != e["admin_sign_pk_hex"]:
+        fail(f"{v['id']}: 宣言の署名対象")
+    if sign_verify(H(e["signature_hex"]), msg, pk) != e["signature_verifies"]:
+        fail(f"{v['id']}: 宣言の署名検証の結果が期待と違う")
+    if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+        fail(f"{v['id']}: signature_b64")
+    dg = hashlib.sha256("\n".join(["GKX-RESTORE-CODE-v1", i["server_id"], i["restore_id"], i["base_restore_id"], str(i["head_seq"])]).encode()).digest()[:10]
+    bits = "".join(f"{b:08b}" for b in dg)
+    code = "".join(_CROCK[int(bits[k:k + 5], 2)] for k in range(0, 80, 5))
+    if "-".join([code[0:4], code[4:8], code[8:12], code[12:16]]) != e["confirm_code"]:
+        fail(f"{v['id']}: confirm_code")
+
+# restore_acceptance(端末の受け入れ判定。生成器とは別に書いたモデル)
+for v in docs["restore_acceptance"]["vectors"]:
+    L, Sv, D = v["input"]["local"], v["input"]["server"], v["input"]["declaration"]
+    if Sv["restore_id"] == L["restore_id"]:
+        got = {"action": "proceed"} if Sv["head_seq"] >= max(L["cursor"], L["restore_head_seq"]) else {"action": "reject", "reason": "head_seq_regress"}
+    elif D is None:
+        got = {"action": "pending", "reason": "declaration_missing"}
+    else:
+        checks = [
+            ("server_id_mismatch", D["server_id"] == L["server_id"]),
+            ("restore_id_mismatch", D["restore_id"] == Sv["restore_id"]),
+            ("bad_signature", D["signature_valid"]),
+            ("declaration_replayed", D["declared_at"] > L["declared_at_floor"]),
+            ("declared_at_in_future", D["declared_at"] - L["now"] <= 86400),
+            ("older_than_declared", Sv["head_seq"] >= D["head_seq"]),
+        ]
+        bad = [name for name, ok in checks if not ok]
+        if bad:
+            got = {"action": "reject", "reason": bad[0]}
+        else:
+            cut = D["head_seq"] if D["base_restore_id"] == L["restore_id"] else 0
+            got = {"action": "accept", "cut_seq": cut, "new_cursor": L["cursor"] if L["cursor"] < cut else cut,
+                   "new_restore_head_seq": D["head_seq"], "new_declared_at_floor": D["declared_at"]}
+    if got != v["expected"]:
+        fail(f"{v['id']}: {got} != {v['expected']}")
 
 print("FAILED" if errors else "ALL OK", len(errors))
 sys.exit(1 if errors else 0)

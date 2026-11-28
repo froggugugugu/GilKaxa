@@ -1065,6 +1065,183 @@ def gen_proto(out):
           "`x_gk_proto` はヘッダの生文字列(null はヘッダなし)。`client_action` は 426 を受けたクライアントの表示(自分の版 < min_proto → app_update_required、自分の版 > proto → server_update_required)。ヘッダ不正は null。")
 
 
+# ---------------------------------------------------------------- restore_declaration / restore_acceptance
+
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def crockford(b: bytes) -> str:
+    """Crockford Base32(大文字、パディングなし)。ビット数は 5 の倍数であること。"""
+    bits = len(b) * 8
+    assert bits % 5 == 0
+    n = int.from_bytes(b, "big")
+    return "".join(CROCKFORD[(n >> s) & 31] for s in range(bits - 5, -1, -5))
+
+
+def restore_message(i) -> str:
+    return f"GKX-RESTORE-v1\n{i['server_id']}\n{i['restore_id']}\n{i['base_restore_id']}\n{i['head_seq']}\n{i['declared_at']}"
+
+
+def restore_code(i) -> str:
+    m = f"GKX-RESTORE-CODE-v1\n{i['server_id']}\n{i['restore_id']}\n{i['base_restore_id']}\n{i['head_seq']}"
+    c = crockford(hashlib.sha256(m.encode("utf-8")).digest()[:10])
+    return "-".join(c[k:k + 4] for k in range(0, 16, 4))
+
+
+def restore_expected(i, sig: bytes, verifies: bool):
+    msg = restore_message(i)
+    pk, _ = ed_keypair(bytes.fromhex(i["admin_sign_seed_hex"]))
+    return {
+        "message_utf8": msg,
+        "message_hex": msg.encode("utf-8").hex(),
+        "admin_sign_pk_hex": pk.hex(),
+        "confirm_code": restore_code(i),
+        "signature_hex": sig.hex(),
+        "signature_b64": b64(sig),
+        "signature_verifies": verifies,
+    }
+
+
+def gen_restore_declaration(out):
+    vs = []
+    src = "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)"
+    admin_seed = det("restore:admin-sign-seed", 32)
+    server_id = det("restore:server-id", 16).hex()
+    initial = det("restore:lineage-0", 16).hex()
+    r1 = det("restore:lineage-1", 16).hex()
+    r2 = det("restore:lineage-2", 16).hex()
+    pos = [
+        ("restore-first", "初回の復元(初期の系統 → 1 回目の復元)", initial, r1, 100, 1795000000),
+        ("restore-second", "2 回目の復元(1 回目の復元の系統で取ったバックアップから)", r1, r2, 4321, 1795086400),
+        ("restore-same-backup-again", "同じバックアップをもう一度復元した(base と head_seq は初回と同じ、restore_id だけが違う)", initial, r2, 100, 1795090000),
+        ("restore-empty-backup", "変更が 1 件もないバックアップ(head_seq = 0)", initial, r1, 0, 1795000001),
+        ("restore-large-seq", "大きい head_seq(2^53 - 1。10 進の文字列にする)", r1, r2, 9007199254740991, 1795100000),
+    ]
+    for vid, desc, base_id, rid, head, at in pos:
+        i = {"server_id": server_id, "restore_id": rid, "base_restore_id": base_id, "head_seq": head, "declared_at": at,
+             "admin_sign_seed_hex": admin_seed.hex()}
+        pk, sk = ed_keypair(admin_seed)
+        msg = restore_message(i).encode("utf-8")
+        sig = ed_sign(msg, sk)
+        assert ed_verify(sig, msg, pk)
+        vs.append({"id": vid, "description": desc, "source": src, "input": i, "expected": restore_expected(i, sig, True)})
+    base = vs[0]["input"]
+    msg0 = restore_message(base).encode("utf-8")
+    pk0, sk0 = ed_keypair(admin_seed)
+    sig0 = ed_sign(msg0, sk0)
+
+    def mut(**kw):
+        i = json.loads(json.dumps(base))
+        i.update(kw)
+        return i
+    negs = [
+        ("neg-restore-other-server", "別のサーバー(server_id)に差し替えた", mut(server_id=det("restore:other-server", 16).hex())),
+        ("neg-restore-other-restore-id", "別の復元(restore_id)に差し替えた(過去の宣言を別の巻き戻しに使い回す)", mut(restore_id=r2)),
+        ("neg-restore-other-base", "base_restore_id を差し替えた(端末に誤った切り戻し点を選ばせる)", mut(base_restore_id=r2)),
+        ("neg-restore-head-seq-lowered", "head_seq を小さくした(宣言より古い状態を通す)", mut(head_seq=99)),
+        ("neg-restore-head-seq-raised", "head_seq を大きくした", mut(head_seq=101)),
+        ("neg-restore-declared-at-raised", "declared_at を新しくした(古い宣言を新しく見せる再利用)", mut(declared_at=1795999999)),
+    ]
+    for vid, desc, i in negs:
+        assert not ed_verify(sig0, restore_message(i).encode("utf-8"), pk0)
+        vs.append({"id": vid, "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+                   "source": src + "。負例", "input": i, "expected": restore_expected(i, sig0, False)})
+    # 管理者ではない鍵(侵害されたサーバーが作った鍵・一般メンバーの鍵)による署名
+    _, sk_x = ed_keypair(det("restore:not-admin-seed", 32))
+    sig_x = ed_sign(msg0, sk_x)
+    assert not ed_verify(sig_x, msg0, pk0)
+    vs.append({"id": "neg-restore-wrong-key", "description": "管理者署名鍵ではない鍵で署名した(偽の宣言)。端末が固定している管理者署名公開鍵では検証に失敗する",
+               "source": src + "。負例", "input": base, "expected": restore_expected(base, sig_x, False)})
+    # 用途の分離: 同じ管理者鍵でも、別の接頭辞の署名対象に対する署名は宣言として通らない
+    other = ("GKX-APPROVE-v1\n" + restore_message(base).split("\n", 1)[1]).encode("utf-8")
+    sig_o = ed_sign(other, sk0)
+    assert not ed_verify(sig_o, msg0, pk0)
+    vs.append({"id": "neg-restore-signed-as-approve", "description": "管理者鍵で、接頭辞だけが違う署名対象(GKX-APPROVE-v1)に署名した値は宣言としては検証に失敗する(署名の用途分離)",
+               "source": src + "。負例", "input": base, "expected": restore_expected(base, sig_o, False)})
+    write(out, "restore_declaration.json", "restore_declaration",
+          "サーバー復元の宣言(管理者署名)の署名対象と確認コード。署名が server_id・restore_id・base_restore_id・head_seq・declared_at を束縛する。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.3a", "protocol/openapi.yaml postRestoreDeclaration / getRestoreDeclaration"], vs,
+          ENC_COMMON + " `server_id` / `restore_id` / `base_restore_id` は 16 バイト乱数の小文字 16 進 32 文字(文字列のまま署名対象に入れる)。"
+          "`head_seq` / `declared_at`(Unix 秒)は 10 進整数の文字列にする。署名対象は 6 要素を LF で連結(末尾改行なし)。"
+          "`confirm_code` は SHA-256(\"GKX-RESTORE-CODE-v1\\n\" ‖ server_id ‖ \"\\n\" ‖ restore_id ‖ \"\\n\" ‖ base_restore_id ‖ \"\\n\" ‖ head_seq)の先頭 10 バイトを"
+          " Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切ったもの(declared_at は含めない)。")
+
+
+RESTORE_FUTURE_SKEW = 86400
+
+
+def restore_decide(i):
+    """端末の受け入れ判定(付録 B.3a)。検査の順序も仕様。"""
+    loc, srv, d = i["local"], i["server"], i["declaration"]
+    if srv["restore_id"] == loc["restore_id"]:
+        if srv["head_seq"] < loc["cursor"] or srv["head_seq"] < loc["restore_head_seq"]:
+            return {"action": "reject", "reason": "head_seq_regress"}
+        return {"action": "proceed"}
+    if d is None:
+        return {"action": "pending", "reason": "declaration_missing"}
+    if d["server_id"] != loc["server_id"]:
+        return {"action": "reject", "reason": "server_id_mismatch"}
+    if d["restore_id"] != srv["restore_id"]:
+        return {"action": "reject", "reason": "restore_id_mismatch"}
+    if not d["signature_valid"]:
+        return {"action": "reject", "reason": "bad_signature"}
+    if d["declared_at"] <= loc["declared_at_floor"]:
+        return {"action": "reject", "reason": "declaration_replayed"}
+    if d["declared_at"] > loc["now"] + RESTORE_FUTURE_SKEW:
+        return {"action": "reject", "reason": "declared_at_in_future"}
+    if srv["head_seq"] < d["head_seq"]:
+        return {"action": "reject", "reason": "older_than_declared"}
+    cut = d["head_seq"] if d["base_restore_id"] == loc["restore_id"] else 0
+    return {"action": "accept", "cut_seq": cut, "new_cursor": min(loc["cursor"], cut),
+            "new_restore_head_seq": d["head_seq"], "new_declared_at_floor": d["declared_at"]}
+
+
+def gen_restore_acceptance(out):
+    sid = det("restore:server-id", 16).hex()
+    r0 = det("restore:lineage-0", 16).hex()
+    r1 = det("restore:lineage-1", 16).hex()
+    r2 = det("restore:lineage-2", 16).hex()
+    now = 1795000600
+
+    def loc(restore_id=r0, head=0, floor=1790000000, cursor=400):
+        return {"server_id": sid, "restore_id": restore_id, "restore_head_seq": head, "declared_at_floor": floor, "cursor": cursor, "now": now}
+
+    def decl(restore_id=r1, base=r0, head=100, at=1795000000, ok=True, server_id=sid):
+        return {"server_id": server_id, "restore_id": restore_id, "base_restore_id": base, "head_seq": head, "declared_at": at, "signature_valid": ok}
+    cases = [
+        ("ra-same-proceed", "restore_id が同じで head_seq がカーソル以上 → 通常の同期", loc(), {"restore_id": r0, "head_seq": 450}, None, "proceed"),
+        ("ra-same-head-regress", "restore_id が同じなのに head_seq がカーソルより小さい(宣言のない巻き戻し)→ 同期しない", loc(), {"restore_id": r0, "head_seq": 300}, None, "reject"),
+        ("ra-same-declaration-ignored", "restore_id が同じなら宣言が添えられていても巻き戻さない(受け入れ済みの宣言の使い回し)", loc(restore_id=r1, head=100, floor=1795000000, cursor=500), {"restore_id": r1, "head_seq": 300}, decl(), "reject"),
+        ("ra-same-below-restore-head", "受け入れた復元点(restore_head_seq)より小さい head_seq(カーソルが復元点より手前の端末でも検出する)", loc(restore_id=r1, head=100, floor=1795000000, cursor=40), {"restore_id": r1, "head_seq": 80}, None, "reject"),
+        ("ra-pending", "restore_id が変わったが宣言が無い → 管理者の確認待ち(同期しない)", loc(), {"restore_id": r1, "head_seq": 100}, None, "pending"),
+        ("ra-pending-device-behind", "カーソルが復元点より手前の端末でも、宣言が無ければ同期しない", loc(cursor=60), {"restore_id": r1, "head_seq": 100}, None, "pending"),
+        ("ra-accept-base-current", "宣言が有効で、バックアップが自分の系統で取られた → 復元点まで巻き戻す", loc(), {"restore_id": r1, "head_seq": 100}, decl(), "accept"),
+        ("ra-accept-device-behind", "カーソルが復元点より手前 → カーソルは変えない", loc(cursor=60), {"restore_id": r1, "head_seq": 100}, decl(), "accept"),
+        ("ra-accept-lineage-advanced", "復元後に他の端末が書いて head_seq が進んでいる → 受け入れる", loc(), {"restore_id": r1, "head_seq": 500}, decl(), "accept"),
+        ("ra-accept-base-other", "バックアップが自分の系統ではない(別の系統に戻した)→ カーソル 0 から取り直す", loc(restore_id=r1, head=100, floor=1795000000, cursor=700), {"restore_id": r2, "head_seq": 150}, decl(restore_id=r2, base=r0, head=150, at=1795000500), "accept"),
+        ("ra-bad-signature", "宣言の署名が管理者署名公開鍵で検証できない → 同期しない", loc(), {"restore_id": r1, "head_seq": 100}, decl(ok=False), "reject"),
+        ("ra-server-id-mismatch", "宣言の server_id が端末の固定値と違う → 同期しない", loc(), {"restore_id": r1, "head_seq": 100}, decl(server_id=det("restore:other-server", 16).hex()), "reject"),
+        ("ra-restore-id-mismatch", "宣言の restore_id がサーバーの提示と違う(別の復元の宣言)→ 同期しない", loc(), {"restore_id": r2, "head_seq": 100}, decl(restore_id=r1), "reject"),
+        ("ra-replayed-older", "宣言時刻が、受け入れ済みの宣言より古い(過去の宣言の再利用)→ 同期しない", loc(restore_id=r2, head=4321, floor=1795086400, cursor=5000), {"restore_id": r1, "head_seq": 100}, decl(base=r0, at=1795000000), "reject"),
+        ("ra-replayed-equal", "宣言時刻が下限と等しい → 同期しない(必ず大きいこと)", loc(floor=1795000000), {"restore_id": r1, "head_seq": 100}, decl(), "reject"),
+        ("ra-declared-in-future", "宣言時刻が端末の時計より 1 日を超えて未来 → 同期しない", loc(), {"restore_id": r1, "head_seq": 100}, decl(at=now + 86401), "reject"),
+        ("ra-declared-future-within-skew", "宣言時刻が未来でも 1 日以内なら時計のずれとして受け入れる", loc(), {"restore_id": r1, "head_seq": 100}, decl(at=now + 86400), "accept"),
+        ("ra-older-than-declared", "サーバーの head_seq が宣言の head_seq より小さい(宣言より古い状態)→ 同期しない", loc(), {"restore_id": r1, "head_seq": 90}, decl(), "reject"),
+    ]
+    vs = []
+    for vid, desc, l, s, d, action in cases:
+        i = {"local": l, "server": s, "declaration": d}
+        e = restore_decide(i)
+        assert e["action"] == action, (vid, e)
+        vs.append({"id": vid, "description": desc, "source": "ARCH 付録 B.3a(端末の受け入れ条件)", "input": i, "expected": e})
+    write(out, "restore_acceptance.json", "restore_acceptance",
+          "サーバーの restore_id と復元の宣言に対する端末の判定(通常の同期 / 確認待ち / 拒否 / 受け入れて巻き戻す)。検査の順序も固定する。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.3a"], vs,
+          "ID は小文字 16 進 32 文字。時刻は Unix 秒。`local` は端末の保存値(`now` は端末の時計)、`server` は hello / sync の応答、`declaration` は"
+          " GET /v1/restore-declaration の応答(404 は null)。`signature_valid` は restore_declaration.json の方法で検証した結果。"
+          "`reason` は拒否・確認待ちの理由。`cut_seq` より大きい seq のローカル確定版を「復元前の版」として退避する。")
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
@@ -1081,6 +1258,8 @@ def main():
     gen_version_sequence(out)
     gen_rollback(out)
     gen_proto(out)
+    gen_restore_declaration(out)
+    gen_restore_acceptance(out)
 
 
 if __name__ == "__main__":
