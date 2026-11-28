@@ -1,8 +1,208 @@
 import SwiftUI
 
-/// T54: 家族と端末 / 招待 / 承認 / 無効化。管理者のみに表示する。
+/// T54: 家族と端末 / 招待 / 承認 / 無効化 / 復元の宣言。管理者のみに表示する(`vault.admin` が null でないとき)。
 struct AdminView: View {
+    @EnvironmentObject private var container: AppContainer
+
     var body: some View {
-        PlaceholderScreen(title: "Admin", note: "T54 が実装する(管理者のみ)").navigationTitle("管理")
+        if let gateway = AdminAccess.gateway(for: container) {
+            AdminHomeView(gateway: gateway)
+        } else {
+            ContentUnavailableView(
+                "管理者だけが使えます",
+                systemImage: "lock.shield",
+                description: Text("この画面は管理者の端末にだけ表示されます。")
+            )
+            .accessibilityIdentifier(AdminID.notAdmin)
+            .navigationTitle("管理")
+        }
+    }
+}
+
+/// 管理者向けのホーム。承認待ちを先頭に強調し、端末の一覧・招待・復元の宣言へ進める。
+struct AdminHomeView: View {
+    let gateway: AdminGateway
+    @StateObject private var model: AdminViewModel
+
+    init(gateway: AdminGateway) {
+        self.gateway = gateway
+        _model = StateObject(wrappedValue: AdminViewModel(gateway: gateway))
+    }
+
+    var body: some View {
+        List {
+            if case .failed(let e) = model.loadState {
+                Section {
+                    Label(e.message, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.Palette.danger)
+                        .accessibilityIdentifier(AdminID.loadError)
+                    Button("再読み込み") { Task { await model.reload() } }
+                }
+            }
+            pendingSection
+            devicesSection
+            Section("家族を招待") {
+                NavigationLink {
+                    InviteView(model: model)
+                } label: {
+                    Label("メンバーを招待(QR)", systemImage: "qrcode")
+                }
+                .accessibilityIdentifier(AdminID.inviteLink)
+            }
+            Section {
+                NavigationLink {
+                    RestoreDeclarationView(gateway: gateway)
+                } label: {
+                    Label("復元の宣言", systemImage: "externaldrive.badge.checkmark")
+                }
+                .accessibilityIdentifier(AdminID.restoreLink)
+            } header: {
+                Text("サーバーの復元")
+            } footer: {
+                Text("サーバーをバックアップから復元したあとに、管理者が1回だけ行います。")
+            }
+        }
+        .navigationTitle("管理")
+        .accessibilityIdentifier(AdminID.root)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("更新", systemImage: "arrow.clockwise") { Task { await model.reload() } }
+                    .disabled(model.loadState == .loading)
+                    .accessibilityIdentifier(AdminID.refresh)
+            }
+        }
+        .overlay { if model.loadState == .loading && model.devices.isEmpty && model.pending.isEmpty { ProgressView() } }
+        .task { await model.reload() }
+        .refreshable { await model.reload() }
+        .confirmationDialog(
+            revokeTitle,
+            isPresented: Binding(get: { model.revokeCandidate != nil }, set: { if !$0 { model.cancelRevoke() } }),
+            titleVisibility: .visible,
+            presenting: model.revokeCandidate
+        ) { device in
+            Button("無効化する", role: .destructive) { Task { await model.confirmRevoke() } }
+                .accessibilityIdentifier(AdminID.revokeConfirm)
+            Button("やめる", role: .cancel) {}
+                .accessibilityIdentifier(AdminID.revokeCancel)
+        } message: { device in
+            Text("「\(device.name)」はサーバーとの同期を止められ、以後の変更が届かなくなります。元に戻すには端末を登録し直します。")
+        }
+        .alert(
+            "無効化できませんでした",
+            isPresented: Binding(get: { model.revokeError != nil }, set: { if !$0 { model.dismissRevokeError() } }),
+            presenting: model.revokeError
+        ) { _ in
+            Button("閉じる", role: .cancel) {}
+        } message: { e in
+            Text(e.message)
+        }
+        .sheet(item: $model.guidance.asIdentifiable) { wrapper in
+            RevocationGuidanceView(info: wrapper.info) { model.guidance = nil }
+        }
+    }
+
+    private var revokeTitle: String {
+        model.revokeCandidate.map { "「\($0.name)」を無効化しますか?" } ?? "端末を無効化しますか?"
+    }
+
+    @ViewBuilder private var pendingSection: some View {
+        if !model.pending.isEmpty {
+            Section {
+                ForEach(model.pending) { m in
+                    NavigationLink {
+                        ApprovalView(model: ApprovalViewModel(member: m, gateway: gateway)) {
+                            Task { await model.reload() }
+                        }
+                    } label: {
+                        HStack(spacing: Theme.Spacing.s) {
+                            Image(systemName: "person.badge.clock")
+                                .foregroundStyle(Theme.Palette.accent)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                                Text(m.displayName).font(.headline)
+                                Text("承認待ち。本人と指紋を確かめてください").font(.footnote)
+                                    .foregroundStyle(Theme.Palette.secondaryText)
+                            }
+                        }
+                    }
+                    .listRowBackground(Theme.Palette.accent.opacity(0.12))
+                    .accessibilityIdentifier(AdminID.pendingRow(m.id))
+                }
+            } header: {
+                Label("承認待ち \(model.pending.count) 人", systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.Palette.accent)
+                    .accessibilityIdentifier(AdminID.pendingSection)
+            }
+        }
+    }
+
+    private var devicesSection: some View {
+        Section {
+            if model.devices.isEmpty && model.loadState == .loaded {
+                Text("端末はありません").foregroundStyle(Theme.Palette.secondaryText)
+            }
+            ForEach(model.devices) { d in
+                DeviceRow(device: d, revoking: model.revokingDeviceId == d.id) { model.requestRevoke(d) }
+            }
+        } header: {
+            Text("家族と端末").accessibilityIdentifier(AdminID.deviceSection)
+        } footer: {
+            Text("端末を無効化すると、その端末の同期は止まります。端末の中の暗号化データは消せません。")
+        }
+    }
+}
+
+private struct DeviceRow: View {
+    let device: DeviceInfo
+    let revoking: Bool
+    let onRevoke: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                HStack(spacing: Theme.Spacing.s) {
+                    Text(device.name).font(.headline)
+                    if device.isThisDevice { Text("この端末").font(.caption.bold()).foregroundStyle(Theme.Palette.accent) }
+                }
+                Text(subtitle).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                if !device.active {
+                    Label("無効化済み", systemImage: "nosign").font(.footnote).foregroundStyle(Theme.Palette.danger)
+                }
+            }
+            Spacer(minLength: Theme.Spacing.s)
+            if revoking {
+                ProgressView()
+            } else if device.active {
+                Button("無効化", role: .destructive, action: onRevoke)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier(AdminID.deviceRevoke(device.id))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AdminID.deviceRow(device.id))
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let name = device.memberDisplayName { parts.append(name + (device.memberRole == "admin" ? "(管理者)" : "")) }
+        if let seen = device.lastSeen {
+            parts.append("最終 " + seen.formatted(date: .abbreviated, time: .shortened))
+        }
+        return parts.joined(separator: " ・ ")
+    }
+}
+
+/// `sheet(item:)` 用の薄い包み。
+struct GuidanceBox: Identifiable {
+    let info: RevocationInfo
+    var id: String { info.deviceName + info.passwordChangePrompt }
+}
+
+extension Binding where Value == RevocationInfo? {
+    var asIdentifiable: Binding<GuidanceBox?> {
+        Binding<GuidanceBox?>(
+            get: { wrappedValue.map(GuidanceBox.init) },
+            set: { wrappedValue = $0?.info }
+        )
     }
 }

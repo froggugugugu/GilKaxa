@@ -1,0 +1,344 @@
+import GkxApp
+import UIKit
+import XCTest
+@testable import GilKaxa
+
+/// 模擬の管理操作の口。呼ばれた引数を記録し、結果は差し替えられる。
+@MainActor
+final class FakeAdminGateway: AdminGateway {
+    var thisDeviceId = "dev-self"
+    var pendingResult: Result<[PendingMemberInfo], AdminFailure> = .success([])
+    var devicesResult: Result<[DeviceInfo], AdminFailure> = .success([])
+    var inviteResult: Result<InviteInfo, AdminFailure> = .failure(.unexpected)
+    var approveResult: Result<Void, AdminFailure> = .success(())
+    var revokeResult: Result<RevocationInfo, AdminFailure> = .failure(.unexpected)
+    var prepareResult: Result<RestoreDraftInfo, AdminFailure> = .failure(.unexpected)
+    var declareResult: Result<RestoreOutcome, AdminFailure> = .failure(.unexpected)
+
+    private(set) var approveCalls: [(String, String)] = []
+    private(set) var revokeCalls: [String] = []
+    private(set) var declareCalls: [(code: String, ack: Bool)] = []
+    private(set) var prepareCount = 0
+
+    func inviteMember() async -> Result<InviteInfo, AdminFailure> { inviteResult }
+    func pendingMembers() async -> Result<[PendingMemberInfo], AdminFailure> { pendingResult }
+    func approve(memberId: String, confirmedFingerprint: String) async -> Result<Void, AdminFailure> {
+        approveCalls.append((memberId, confirmedFingerprint)); return approveResult
+    }
+    func devices() async -> Result<[DeviceInfo], AdminFailure> { devicesResult }
+    func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure> { revokeCalls.append(deviceId); return revokeResult }
+    func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure> { prepareCount += 1; return prepareResult }
+    func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure> {
+        declareCalls.append((confirmedCode, checklistAcknowledged)); return declareResult
+    }
+}
+
+private enum Fx {
+    static let member = PendingMemberInfo(id: "m-1", displayName: "はなこ", fingerprintWords: ["bomen", "dilar", "fuoy", "gany", "hepik", "lor", "mus", "nel", "pib", "rak"])
+    static func device(_ id: String, active: Bool = true, this: Bool = false) -> DeviceInfo {
+        DeviceInfo(id: id, name: "iPhone \(id)", memberDisplayName: "はなこ", memberRole: "member", active: active, lastSeen: nil, isThisDevice: this)
+    }
+    static let guidance = RevocationInfo(
+        deviceName: "iPhone d1", memberDisplayName: "はなこ",
+        passwordChangePrompt: "はなこさんの端末を無効化しました。パスワードの変更を伝えてください。",
+        dataNotErasableNotice: "端末内の暗号化データは消せません。"
+    )
+    static let items = (1...5).map { RestoreChecklistItem(id: "k\($0)", title: "項目\($0)", detail: "詳細\($0)") }
+    static func draft(code: String = "ANDB-B1MD-50M1-4AYP") -> RestoreDraftInfo {
+        RestoreDraftInfo(
+            confirmCode: code, restoreEpoch: 1, headSeq: 10, restoredAt: nil, alreadyDeclared: false,
+            loss: RestoreLossInfo(localCursor: 12, headSeq: 10, sameLineage: true, changesAfterRestorePoint: 2),
+            checklist: items, native: nil
+        )
+    }
+    static let outcome = RestoreOutcome(declaredAt: Date(timeIntervalSince1970: 1_800_000_000), syncedThisDevice: true)
+}
+
+// MARK: - 家族と端末・招待・無効化
+
+@MainActor
+final class AdminViewModelTests: XCTestCase {
+    func testReloadLoadsPendingMembersAndDevices() async {
+        let g = FakeAdminGateway()
+        g.pendingResult = .success([Fx.member])
+        g.devicesResult = .success([Fx.device("d1"), Fx.device("d2", active: false)])
+        let vm = AdminViewModel(gateway: g)
+        await vm.reload()
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertEqual(vm.pending.map(\.id), ["m-1"])
+        XCTAssertEqual(vm.devices.count, 2)
+    }
+
+    func testReloadFailureShowsError() async {
+        let g = FakeAdminGateway()
+        g.devicesResult = .failure(.communication)
+        let vm = AdminViewModel(gateway: g)
+        await vm.reload()
+        XCTAssertEqual(vm.loadState, .failed(.communication))
+    }
+
+    func testInviteShowsQrAndExpiry() async {
+        let g = FakeAdminGateway()
+        let info = InviteInfo(qr: "gkx://invite?v=1&t=abc", expiresAt: Date(timeIntervalSince1970: 1_800_000_000))
+        g.inviteResult = .success(info)
+        let vm = AdminViewModel(gateway: g)
+        await vm.createInvite()
+        XCTAssertEqual(vm.invite, info)
+        XCTAssertNil(vm.inviteError)
+        vm.clearInvite()
+        XCTAssertNil(vm.invite)
+    }
+
+    func testInviteFailureKeepsNoQr() async {
+        let g = FakeAdminGateway()
+        g.inviteResult = .failure(.adminKeyUnavailable)
+        let vm = AdminViewModel(gateway: g)
+        await vm.createInvite()
+        XCTAssertNil(vm.invite)
+        XCTAssertEqual(vm.inviteError, .adminKeyUnavailable)
+    }
+
+    func testRevokeRequiresConfirmationThenShowsGuidance() async {
+        let g = FakeAdminGateway()
+        g.devicesResult = .success([Fx.device("d1")])
+        g.revokeResult = .success(Fx.guidance)
+        let vm = AdminViewModel(gateway: g)
+        await vm.reload()
+        vm.requestRevoke(vm.devices[0])
+        XCTAssertEqual(vm.revokeCandidate?.id, "d1")
+        XCTAssertTrue(g.revokeCalls.isEmpty, "確認の前には無効化しない")
+        await vm.confirmRevoke()
+        XCTAssertEqual(g.revokeCalls, ["d1"])
+        XCTAssertNil(vm.revokeCandidate)
+        // FR-011: パスワード変更を促す案内と、端末内データは消せない案内
+        XCTAssertEqual(vm.guidance?.passwordChangePrompt, Fx.guidance.passwordChangePrompt)
+        XCTAssertEqual(vm.guidance?.dataNotErasableNotice, Fx.guidance.dataNotErasableNotice)
+    }
+
+    func testCancelRevokeDoesNothing() async {
+        let g = FakeAdminGateway()
+        let vm = AdminViewModel(gateway: g)
+        vm.requestRevoke(Fx.device("d1"))
+        vm.cancelRevoke()
+        await vm.confirmRevoke()
+        XCTAssertTrue(g.revokeCalls.isEmpty)
+        XCTAssertNil(vm.guidance)
+    }
+
+    func testAlreadyRevokedDeviceCannotBeRevokedAgain() {
+        let vm = AdminViewModel(gateway: FakeAdminGateway())
+        vm.requestRevoke(Fx.device("d1", active: false))
+        XCTAssertNil(vm.revokeCandidate)
+    }
+
+    func testLastActiveDeviceIsExplainedAndNoGuidance() async {
+        let g = FakeAdminGateway()
+        g.revokeResult = .failure(.lastActiveDevice)
+        let vm = AdminViewModel(gateway: g)
+        vm.requestRevoke(Fx.device("d1", this: true))
+        await vm.confirmRevoke()
+        XCTAssertEqual(vm.revokeError, .lastActiveDevice)
+        XCTAssertNil(vm.guidance)
+        XCTAssertTrue(AdminFailure.lastActiveDevice.message.contains("最後の有効な端末"))
+    }
+}
+
+// MARK: - 承認
+
+@MainActor
+final class ApprovalViewModelTests: XCTestCase {
+    func testCannotApproveUntilWordsAreConfirmed() async {
+        let g = FakeAdminGateway()
+        let vm = ApprovalViewModel(member: Fx.member, gateway: g)
+        XCTAssertFalse(vm.canApprove)
+        await vm.approve()
+        XCTAssertTrue(g.approveCalls.isEmpty, "確認する前には承認しない")
+        vm.confirmedMatch = true
+        XCTAssertTrue(vm.canApprove)
+    }
+
+    func testApprovePassesDisplayedWords() async {
+        let g = FakeAdminGateway()
+        let vm = ApprovalViewModel(member: Fx.member, gateway: g)
+        vm.confirmedMatch = true
+        await vm.approve()
+        XCTAssertTrue(vm.approved)
+        XCTAssertEqual(g.approveCalls.count, 1)
+        XCTAssertEqual(g.approveCalls[0].0, "m-1")
+        XCTAssertEqual(g.approveCalls[0].1, "bomen dilar fuoy gany hepik lor mus nel pib rak")
+        XCTAssertFalse(vm.canApprove, "承認後は再度押せない")
+    }
+
+    func testFingerprintMismatchWarnsAndBlocksFurtherApproval() async {
+        let g = FakeAdminGateway()
+        g.approveResult = .failure(.fingerprintMismatch)
+        let vm = ApprovalViewModel(member: Fx.member, gateway: g)
+        vm.confirmedMatch = true
+        await vm.approve()
+        XCTAssertFalse(vm.approved)
+        XCTAssertEqual(vm.error, .fingerprintMismatch)
+        XCTAssertTrue(vm.error?.isSecurityWarning == true)
+        XCTAssertTrue(vm.stale)
+        XCTAssertFalse(vm.confirmedMatch)
+        vm.confirmedMatch = true
+        XCTAssertFalse(vm.canApprove, "古い単語列では承認できない")
+    }
+
+    func testOtherFailureAllowsRetryAfterReconfirm() async {
+        let g = FakeAdminGateway()
+        g.approveResult = .failure(.communication)
+        let vm = ApprovalViewModel(member: Fx.member, gateway: g)
+        vm.confirmedMatch = true
+        await vm.approve()
+        XCTAssertEqual(vm.error, .communication)
+        XCTAssertFalse(vm.stale)
+        vm.confirmedMatch = true
+        XCTAssertTrue(vm.canApprove)
+    }
+}
+
+// MARK: - 復元の宣言
+
+@MainActor
+final class RestoreDeclarationViewModelTests: XCTestCase {
+    private func readyModel(_ g: FakeAdminGateway) async -> RestoreDeclarationViewModel {
+        g.prepareResult = .success(Fx.draft())
+        let vm = RestoreDeclarationViewModel(gateway: g)
+        await vm.prepare()
+        return vm
+    }
+
+    private func checkAll(_ vm: RestoreDeclarationViewModel) { Fx.items.forEach { vm.setChecked($0.id, true) } }
+
+    func testPrepareShowsConfirmCodeAndFiveItems() async {
+        let vm = await readyModel(FakeAdminGateway())
+        XCTAssertEqual(vm.phase, .ready)
+        XCTAssertEqual(vm.draft?.confirmCode, "ANDB-B1MD-50M1-4AYP")
+        XCTAssertEqual(vm.draft?.checklist.count, 5)
+    }
+
+    func testCannotDeclareWithoutCodeAndChecks() async {
+        let g = FakeAdminGateway()
+        let vm = await readyModel(g)
+        XCTAssertFalse(vm.canDeclare)
+        vm.setCodeInput("andbb1md50m14ayp")
+        XCTAssertFalse(vm.canDeclare, "確認項目が未チェック")
+        checkAll(vm)
+        XCTAssertTrue(vm.canDeclare)
+        vm.setChecked("k3", false)
+        XCTAssertFalse(vm.canDeclare, "1 件でも欠けたら宣言できない")
+        vm.setChecked("k3", true)
+        vm.setCodeInput("ANDB-B1MD")
+        XCTAssertFalse(vm.canDeclare, "確認コードが 16 文字そろっていない")
+        await vm.declare()
+        XCTAssertTrue(g.declareCalls.isEmpty)
+    }
+
+    func testCodeInputIsFormattedFourByFour() async {
+        let vm = await readyModel(FakeAdminGateway())
+        vm.setCodeInput("andbb1md 50m1-4ayp-extra")
+        XCTAssertEqual(vm.codeInput, "ANDB-B1MD-50M1-4AYP")
+        XCTAssertEqual(RestoreCodeFormat.format("ab"), "AB")
+        XCTAssertEqual(RestoreCodeFormat.format("abcde"), "ABCD-E")
+    }
+
+    func testDeclareSuccess() async {
+        let g = FakeAdminGateway()
+        g.declareResult = .success(Fx.outcome)
+        let vm = await readyModel(g)
+        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        checkAll(vm)
+        await vm.declare()
+        XCTAssertEqual(vm.phase, .declared(Fx.outcome))
+        XCTAssertEqual(g.declareCalls.count, 1)
+        XCTAssertEqual(g.declareCalls[0].code, "ANDB-B1MD-50M1-4AYP")
+        XCTAssertTrue(g.declareCalls[0].ack)
+    }
+
+    func testConfirmCodeMismatchStaysOnFormAndClearsOnEdit() async {
+        let g = FakeAdminGateway()
+        g.declareResult = .failure(.confirmCodeMismatch)
+        let vm = await readyModel(g)
+        vm.setCodeInput("ZZZZ-ZZZZ-ZZZZ-ZZZZ")
+        checkAll(vm)
+        await vm.declare()
+        XCTAssertEqual(vm.error, .confirmCodeMismatch)
+        XCTAssertEqual(vm.phase, .ready)
+        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        XCTAssertNil(vm.error)
+    }
+
+    func testRestoreMismatchStopsAndAllowsRestart() async {
+        let g = FakeAdminGateway()
+        g.declareResult = .failure(.restoreMismatch)
+        let vm = await readyModel(g)
+        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        checkAll(vm)
+        await vm.declare()
+        XCTAssertEqual(vm.error, .restoreMismatch)
+        XCTAssertEqual(vm.phase, .unavailable(.restoreMismatch))
+        XCTAssertFalse(vm.canDeclare)
+        // 取り直すと入力もチェックも空から
+        g.prepareResult = .success(Fx.draft(code: "WXYZ-1234-5678-9ABC"))
+        await vm.prepare()
+        XCTAssertEqual(vm.phase, .ready)
+        XCTAssertEqual(vm.codeInput, "")
+        XCTAssertTrue(vm.checkedItemIds.isEmpty)
+        XCTAssertEqual(g.prepareCount, 2)
+    }
+
+    func testPrepareErrorsAreDistinguished() async {
+        for e in [AdminFailure.notRestored, .adminKeyUnavailable, .notAdmin, .serverIdMismatch] {
+            let g = FakeAdminGateway()
+            g.prepareResult = .failure(e)
+            let vm = RestoreDeclarationViewModel(gateway: g)
+            await vm.prepare()
+            XCTAssertEqual(vm.phase, .unavailable(e))
+            XCTAssertFalse(vm.canDeclare)
+        }
+        let messages = Set([AdminFailure.notRestored, .adminKeyUnavailable, .confirmCodeMismatch, .restoreMismatch].map(\.message))
+        XCTAssertEqual(messages.count, 4, "4 つのエラーは別々の文言")
+    }
+
+    func testNotRestoredDuringDeclareStops() async {
+        let g = FakeAdminGateway()
+        g.declareResult = .failure(.notRestored)
+        let vm = await readyModel(g)
+        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        checkAll(vm)
+        await vm.declare()
+        XCTAssertEqual(vm.phase, .unavailable(.notRestored))
+    }
+}
+
+// MARK: - Kotlin の型の変換・QR
+
+@MainActor
+final class AdminBridgeTests: XCTestCase {
+    func testKotlinErrorsMapToFailures() {
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorLastActiveDevice.shared), .lastActiveDevice)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorFingerprintMismatch.shared), .fingerprintMismatch)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorConfirmCodeMismatch.shared), .confirmCodeMismatch)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorRestoreMismatch.shared), .restoreMismatch)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorNotRestored.shared), .notRestored)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorAdminKeyUnavailable.shared), .adminKeyUnavailable)
+        XCTAssertEqual(AdminFailure(kotlin: AdminErrorNotAdmin.shared), .notAdmin)
+    }
+
+    func testRevocationNoticesComeFromKotlin() {
+        let prompt = RevocationNotices.shared.passwordChangePrompt(memberDisplayName: "はなこ")
+        XCTAssertTrue(prompt.contains("はなこ"))
+        XCTAssertTrue(RevocationNotices.shared.DATA_NOT_ERASABLE.contains("消せません"))
+    }
+
+    func testNoGatewayWhenNotUnlocked() {
+        XCTAssertNil(KotlinAdminGateway.make(from: nil))
+    }
+
+    func testQrImageRoundTrips() throws {
+        let text = "gkx://invite?v=1&u=https%3A%2F%2F100.64.0.1%3A8443&t=abcDEF123&r=member&ak=AAAA"
+        let image = try XCTUnwrap(QRCodeImage.make(from: text, side: 280, scale: 2))
+        XCTAssertGreaterThan(image.size.width, 100)
+        XCTAssertEqual(QRCodeImage.decode(image), text)
+    }
+}
