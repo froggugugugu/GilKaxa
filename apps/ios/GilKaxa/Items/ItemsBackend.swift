@@ -13,8 +13,8 @@ extension AppContainer {
 /// `-gkxDemoSync idle|offline|serverUpdate|awaitingApproval|rejected` で同期状態の初期値を選べる。
 @MainActor
 enum ItemsBackend {
-    /// コピーの口。T52 の `Security/ClipboardGuard.swift` が出来たら、ここを差し替える(秘密の自動消去つき)。
-    static var copier: SecretCopying = FallbackClipboardCopier()
+    /// コピーの口(T52 の `ClipboardGuard` を通す。秘密は自動で消える)。
+    static var copier: SecretCopying = GuardedClipboardCopier()
 
     static func gateway(for container: AppContainer) -> ItemsGateway {
         #if DEBUG

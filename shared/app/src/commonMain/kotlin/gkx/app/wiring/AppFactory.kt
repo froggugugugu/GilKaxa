@@ -38,7 +38,8 @@ internal class Wiring(
     val kdfParams: KdfParams,
     val acceptKdf: (KdfParams) -> Boolean,
     val dispatcher: CoroutineDispatcher,
-    val autoLockAfterMillis: Long,
+    /** 解錠中の無操作で自動ロックするまでの時間(次の解錠から使う。[AppFactory.autoLockAfterMillis] で変える)。 */
+    var autoLockAfterMillis: Long,
 ) {
     val accountPath: String get() = "$dataDirectory/${AccountRecord.FILE_NAME}"
 }
@@ -65,6 +66,32 @@ class AppFactory internal constructor(private val w: Wiring) {
             callbackDispatcher, UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS,
         ),
     )
+
+    /**
+     * **DEBUG・テスト専用**: 通信の代わりにプロセス内の模擬サーバー [loopback] を使う(本番のアプリから使わない)。
+     * Swift のテストと XCUITest(T55)が、本物の組み立て(DB・鍵・同期・管理)を通信なしで動かすための口。
+     * 端末鍵はメモリ([InMemoryDeviceKeyVault])、生体の解錠は無し。KDF は Argon2id の下限(1 回・8 KiB)にして速くする
+     * (本番の方針上の下限より弱いので、この組み立てで作った鍵を本番に持ち込まない)。招待 QR は [LoopbackServer.issueInvite] で作る。
+     */
+    constructor(dataDirectory: String, loopback: LoopbackServer) : this(
+        Wiring(
+            dataDirectory, InMemoryDeviceKeyVault(), loopback.links(), NoBiometricUnlock, SystemClock, SystemRandom, LOOPBACK_KDF,
+            { !it.exceedsPolicyMaximum() }, callbackDispatcher, UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS,
+        ),
+    )
+
+    /**
+     * 解錠中の無操作で自動ロックするまでの時間(ミリ秒。既定 5 分)。iOS の設定(`gkx.autoLockSeconds`)を渡す。
+     * 次の解錠から使い、解錠中なら今のセッションにもすぐ反映する。0 以下は既定に戻す
+     * (iOS の 0 は「背面に移ったらすぐロック」で、前面の無操作の時間ではないため。背面のロックは iOS 側の `AutoLockController`)。
+     */
+    var autoLockAfterMillis: Long
+        get() = w.autoLockAfterMillis
+        set(value) {
+            val v = if (value > 0) value else UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS
+            w.autoLockAfterMillis = v
+            runtime?.takeUnless { it.isClosed }?.applyAutoLock(v)
+        }
 
     private var cryptoReady = false
     private var db: LocalDb? = null
@@ -123,5 +150,8 @@ class AppFactory internal constructor(private val w: Wiring) {
 
     companion object {
         const val DB_FILE_NAME: String = "gilkaxa.db"
+
+        /** [LoopbackServer] の組み立てで使う KDF(Argon2id の下限)。 */
+        private val LOOPBACK_KDF = KdfParams(1UL, 8192L)
     }
 }

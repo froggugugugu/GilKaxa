@@ -44,7 +44,7 @@ private enum Fx {
         dataNotErasableNotice: "端末内の暗号化データは消せません。"
     )
     static let items = (1...5).map { RestoreChecklistItem(id: "k\($0)", title: "項目\($0)", detail: "詳細\($0)") }
-    static func draft(code: String = "ANDB-B1MD-50M1-4AYP") -> RestoreDraftInfo {
+    static func draft(code: String = "ANDB-B1KD-50M1-4AYP") -> RestoreDraftInfo {
         RestoreDraftInfo(
             confirmCode: code, restoreEpoch: 1, headSeq: 10, restoredAt: nil, alreadyDeclared: false,
             loss: RestoreLossInfo(localCursor: 12, headSeq: 10, sameLineage: true, changesAfterRestorePoint: 2),
@@ -213,7 +213,7 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
     func testPrepareShowsConfirmCodeAndFiveItems() async {
         let vm = await readyModel(FakeAdminGateway())
         XCTAssertEqual(vm.phase, .ready)
-        XCTAssertEqual(vm.draft?.confirmCode, "ANDB-B1MD-50M1-4AYP")
+        XCTAssertEqual(vm.draft?.confirmCode, "ANDB-B1KD-50M1-4AYP")
         XCTAssertEqual(vm.draft?.checklist.count, 5)
     }
 
@@ -221,14 +221,14 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
         let g = FakeAdminGateway()
         let vm = await readyModel(g)
         XCTAssertFalse(vm.canDeclare)
-        vm.setCodeInput("andbb1md50m14ayp")
+        vm.setCodeInput("andbb1kd50m14ayp")
         XCTAssertFalse(vm.canDeclare, "確認項目が未チェック")
         checkAll(vm)
         XCTAssertTrue(vm.canDeclare)
         vm.setChecked("k3", false)
         XCTAssertFalse(vm.canDeclare, "1 件でも欠けたら宣言できない")
         vm.setChecked("k3", true)
-        vm.setCodeInput("ANDB-B1MD")
+        vm.setCodeInput("ANDB-B1KD")
         XCTAssertFalse(vm.canDeclare, "確認コードが 16 文字そろっていない")
         await vm.declare()
         XCTAssertTrue(g.declareCalls.isEmpty)
@@ -236,8 +236,8 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
 
     func testCodeInputIsFormattedFourByFour() async {
         let vm = await readyModel(FakeAdminGateway())
-        vm.setCodeInput("andbb1md 50m1-4ayp-extra")
-        XCTAssertEqual(vm.codeInput, "ANDB-B1MD-50M1-4AYP")
+        vm.setCodeInput("andbb1kd 50m1-4ayp-extra")
+        XCTAssertEqual(vm.codeInput, "ANDB-B1KD-50M1-4AYP")
         XCTAssertEqual(RestoreCodeFormat.format("ab"), "AB")
         XCTAssertEqual(RestoreCodeFormat.format("abcde"), "ABCD-E")
     }
@@ -246,12 +246,12 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
         let g = FakeAdminGateway()
         g.declareResult = .success(Fx.outcome)
         let vm = await readyModel(g)
-        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        vm.setCodeInput("ANDB-B1KD-50M1-4AYP")
         checkAll(vm)
         await vm.declare()
         XCTAssertEqual(vm.phase, .declared(Fx.outcome))
         XCTAssertEqual(g.declareCalls.count, 1)
-        XCTAssertEqual(g.declareCalls[0].code, "ANDB-B1MD-50M1-4AYP")
+        XCTAssertEqual(g.declareCalls[0].code, "ANDB-B1KD-50M1-4AYP")
         XCTAssertTrue(g.declareCalls[0].ack)
     }
 
@@ -264,7 +264,7 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
         await vm.declare()
         XCTAssertEqual(vm.error, .confirmCodeMismatch)
         XCTAssertEqual(vm.phase, .ready)
-        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        vm.setCodeInput("ANDB-B1KD-50M1-4AYP")
         XCTAssertNil(vm.error)
     }
 
@@ -272,7 +272,7 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
         let g = FakeAdminGateway()
         g.declareResult = .failure(.restoreMismatch)
         let vm = await readyModel(g)
-        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        vm.setCodeInput("ANDB-B1KD-50M1-4AYP")
         checkAll(vm)
         await vm.declare()
         XCTAssertEqual(vm.error, .restoreMismatch)
@@ -304,7 +304,7 @@ final class RestoreDeclarationViewModelTests: XCTestCase {
         let g = FakeAdminGateway()
         g.declareResult = .failure(.notRestored)
         let vm = await readyModel(g)
-        vm.setCodeInput("ANDB-B1MD-50M1-4AYP")
+        vm.setCodeInput("ANDB-B1KD-50M1-4AYP")
         checkAll(vm)
         await vm.declare()
         XCTAssertEqual(vm.phase, .unavailable(.notRestored))

@@ -17,13 +17,40 @@ protocol SyncStatusSource: AnyObject {
     func syncNow() async
 }
 
+extension SyncState {
+    /// Kotlin の平坦な形(`SyncStatusInfo`)から。知らない種類・欠けた値は `.failed` にする(誤って「同期済み」と出さない)。
+    init(kotlin i: SyncStatusInfo) {
+        let last = i.lastSyncedAtMillis.map { Date(timeIntervalSince1970: TimeInterval($0.int64Value) / 1000) }
+        switch i.kind {
+        case .neverSynced: self = .neverSynced
+        case .syncing: self = .syncing
+        case .idle: self = last.map { .idle(lastSyncedAt: $0) } ?? .failed(message: "missing_last_synced")
+        case .incomplete:
+            self = last.map { .incomplete(lastSyncedAt: $0, rejected: Int(i.rejected), deferred: Int(i.deferred)) } ?? .failed(message: "missing_last_synced")
+        case .awaitingApproval: self = .awaitingApproval
+        case .memberDisabled: self = .memberDisabled
+        case .offline: self = .offline(reason: i.detail ?? "")
+        case .updateRequired:
+            self = .updateRequired(serverIsTooOld: i.updateTarget == .server, serverProto: Int(i.serverProto), minProto: Int(i.minProto))
+        case .tlsPinMismatch: self = .tlsPinMismatch
+        case .authFailed: self = .authFailed(code: i.detail ?? "")
+        case .rollbackSuspected:
+            // 理由の既定は HEAD_SEQ_REGRESS(Kotlin 側の既定値と同じ)
+            self = .rollbackSuspected(kind: i.rollbackReason.flatMap(RollbackKind.init(rawValue:)) ?? .headSeqRegress, reason: i.detail ?? "")
+        case .restorePending: self = .restorePending
+        case .failed: self = .failed(message: i.detail ?? "")
+        default: self = .failed(message: "unknown_status")
+        }
+    }
+}
+
 @MainActor
 final class KotlinSyncStatusSource: SyncStatusSource {
     private let vault: UnlockedVault
 
     init(vault: UnlockedVault) { self.vault = vault }
 
-    var current: SyncState { SyncStatusParser.parse(String(describing: vault.currentSyncStatus)) }
+    var current: SyncState { SyncState(kotlin: vault.currentSyncStatus) }
 
     private final class Token: SyncWatchToken {
         let watch: Watch
@@ -33,7 +60,7 @@ final class KotlinSyncStatusSource: SyncStatusSource {
 
     func watch(_ onChange: @escaping @MainActor (SyncState) -> Void) -> SyncWatchToken {
         Token(vault.watchSyncStatus { status in
-            let state = SyncStatusParser.parse(String(describing: status))
+            let state = SyncState(kotlin: status)
             // Kotlin 側はメインスレッドで呼ぶ(`Watch` の契約)。
             MainActor.assumeIsolated { onChange(state) }
         })

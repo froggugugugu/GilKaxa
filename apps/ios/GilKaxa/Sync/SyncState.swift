@@ -1,17 +1,17 @@
 import Foundation
 
-/// 巻き戻しの疑いの理由(`RestoreRejectReason` の写し)。
+/// 巻き戻しの疑いの理由(`RestoreRejectReason` の写し。値は `RestoreRejectReason.wire`)。
 enum RollbackKind: String, Equatable, CaseIterable {
-    case headSeqRegress = "HEAD_SEQ_REGRESS"
-    case serverIdMismatch = "SERVER_ID_MISMATCH"
-    case restoreIdMismatch = "RESTORE_ID_MISMATCH"
-    case badSignature = "BAD_SIGNATURE"
-    case declarationReplayed = "DECLARATION_REPLAYED"
-    case declaredAtInFuture = "DECLARED_AT_IN_FUTURE"
-    case olderThanDeclared = "OLDER_THAN_DECLARED"
+    case headSeqRegress = "head_seq_regress"
+    case serverIdMismatch = "server_id_mismatch"
+    case restoreIdMismatch = "restore_id_mismatch"
+    case badSignature = "bad_signature"
+    case declarationReplayed = "declaration_replayed"
+    case declaredAtInFuture = "declared_at_in_future"
+    case olderThanDeclared = "older_than_declared"
 }
 
-/// 同期の状態(`gkx.sync.SyncStatus` の写し。Kotlin の各 case は Swift に出ないので `SyncStatusParser` が写す)。
+/// 同期の状態(Kotlin の `SyncStatusInfo` の写し。変換は `SyncStatusViewModel.swift` の `SyncState(kotlin:)`)。
 enum SyncState: Equatable {
     case neverSynced
     case syncing
@@ -27,72 +27,6 @@ enum SyncState: Equatable {
     case rollbackSuspected(kind: RollbackKind, reason: String)
     case restorePending
     case failed(message: String)
-}
-
-/// Kotlin の `SyncStatus` の文字列表現(`toString()`)から写す暫定の読み取り(case を Swift から見分ける口が無いため)。
-/// 例: `Idle(lastSyncedAtMillis=1700000000000)` / `NeverSynced` / `UpdateRequired(kind=SERVER, serverProto=3, minProto=1)`。
-/// 読めない形は `.failed` にする(誤って「同期済み」と出さない)。
-enum SyncStatusParser {
-    static func parse(_ text: String) -> SyncState {
-        let name: String
-        let args: String
-        if let open = text.firstIndex(of: "("), text.hasSuffix(")") {
-            name = String(text[..<open])
-            args = String(text[text.index(after: open)..<text.index(before: text.endIndex)])
-        } else {
-            name = text
-            args = ""
-        }
-        func int(_ key: String) -> Int? { value(key, in: args).flatMap { Int($0) } }
-        func date(_ key: String) -> Date? {
-            value(key, in: args).flatMap { Int64($0) }.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
-        }
-        switch name {
-        case "NeverSynced": return .neverSynced
-        case "Syncing": return .syncing
-        case "AwaitingApproval": return .awaitingApproval
-        case "MemberDisabled": return .memberDisabled
-        case "TlsPinMismatch": return .tlsPinMismatch
-        case "RestorePending": return .restorePending
-        case "Idle":
-            if let d = date("lastSyncedAtMillis") { return .idle(lastSyncedAt: d) }
-        case "Incomplete":
-            if let d = date("lastSyncedAtMillis"), let r = int("rejected"), let df = int("deferred") {
-                return .incomplete(lastSyncedAt: d, rejected: r, deferred: df)
-            }
-        case "Offline":
-            return .offline(reason: value("reason", in: args, last: true) ?? "")
-        case "UpdateRequired":
-            if let kind = value("kind", in: args), let sp = int("serverProto"), let mp = int("minProto") {
-                return .updateRequired(serverIsTooOld: kind == "SERVER", serverProto: sp, minProto: mp)
-            }
-        case "AuthFailed":
-            return .authFailed(code: value("code", in: args, last: true) ?? "")
-        case "RollbackSuspected":
-            // reason は自由な文字列(カンマを含みうる)なので、末尾の `, kind=` を区切りにする。
-            let kindText = args.range(of: ", kind=", options: .backwards).map { String(args[$0.upperBound...]) }
-            let reasonText: String = {
-                guard let r = args.range(of: ", kind=", options: .backwards) else { return value("reason", in: args, last: true) ?? "" }
-                let head = String(args[..<r.lowerBound])
-                return head.hasPrefix("reason=") ? String(head.dropFirst("reason=".count)) : head
-            }()
-            // kind の既定は HEAD_SEQ_REGRESS(Kotlin 側の既定値と同じ)。
-            return .rollbackSuspected(kind: kindText.flatMap(RollbackKind.init(rawValue:)) ?? .headSeqRegress, reason: reasonText)
-        case "Failed":
-            return .failed(message: value("message", in: args, last: true) ?? "")
-        default: break
-        }
-        return .failed(message: "unknown_status")
-    }
-
-    /// `key=value` の value(次の `, 英字=` まで)。`last` なら残り全部(自由な文字列用)。
-    private static func value(_ key: String, in args: String, last: Bool = false) -> String? {
-        guard let r = args.range(of: key + "=") else { return nil }
-        let rest = String(args[r.upperBound...])
-        if last { return rest }
-        if let comma = rest.range(of: ", ") { return String(rest[..<comma.lowerBound]) }
-        return rest
-    }
 }
 
 // MARK: - 表示(文言)

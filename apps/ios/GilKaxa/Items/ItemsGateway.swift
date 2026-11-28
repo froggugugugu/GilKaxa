@@ -30,23 +30,24 @@ protocol ItemsGateway: AnyObject {
     func restorePreRestoreVersion(orphanId: Int64) throws
 }
 
-/// コピーの口。T52 の `Security/ClipboardGuard.swift`(自動消去つき)が出来たら、`ItemsBackend.copier` をそれに差し替える。
+/// コピーの口(本番は `GuardedClipboardCopier`。テストは差し替える)。
 @MainActor
 protocol SecretCopying: AnyObject {
     func copy(_ value: String, isSecret: Bool)
 }
 
-/// 暫定のコピー(T52 の ClipboardGuard が無い間)。秘密は端末内だけ(Handoff 不可)・60 秒で消える期限つきで置く。
+/// T52 の `ClipboardGuard` を通すコピー。秘密(パスワード・メモ・本文)は端末内だけ・設定時間(既定 60 秒)後に自動で消える。
+/// 秘密でない項目(ユーザー名・URL)は消さずに置く(Universal Clipboard には流さない)。
 @MainActor
-final class FallbackClipboardCopier: SecretCopying {
-    static let secretLifetime: TimeInterval = 60
-
+final class GuardedClipboardCopier: SecretCopying {
     func copy(_ value: String, isSecret: Bool) {
-        #if canImport(UIKit)
-        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
-        if isSecret { options[.expirationDate] = Date().addingTimeInterval(Self.secretLifetime) }
-        UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: options)
-        #endif
+        if isSecret {
+            ClipboardGuard.copy(value)
+        } else {
+            #if canImport(UIKit)
+            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: value]], options: [.localOnly: true])
+            #endif
+        }
     }
 }
 

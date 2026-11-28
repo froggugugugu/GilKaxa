@@ -63,22 +63,32 @@ struct SyncStatusDetailView: View {
     @EnvironmentObject private var container: AppContainer
 
     var body: some View {
-        SyncStatusDetailContent(model: ItemsBackend.syncModel(for: container), gateway: ItemsBackend.gateway(for: container))
+        SyncStatusDetailContent(
+            model: ItemsBackend.syncModel(for: container), gateway: ItemsBackend.gateway(for: container),
+            isAdmin: AdminAccess.isAdmin(container)
+        )
             .navigationTitle("同期")
             .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct SyncStatusDetailContent: View {
+    @EnvironmentObject private var router: AppRouter
     @StateObject private var model: SyncStatusViewModel
     private let gateway: ItemsGateway
+    /// 管理者なら、復元の確認待ち(`RestorePending`)のときに宣言の画面(管理画面)へのリンクを出す。
+    private let isAdmin: Bool
     @State private var discarding: RejectedChangeModel?
     @State private var showRestore = false
 
-    init(model: SyncStatusViewModel, gateway: ItemsGateway) {
+    init(model: SyncStatusViewModel, gateway: ItemsGateway, isAdmin: Bool = false) {
         _model = StateObject(wrappedValue: model)
         self.gateway = gateway
+        self.isAdmin = isAdmin
     }
+
+    /// 復元の宣言へのリンクを出すか(復元の確認待ち、かつ管理者)。
+    static func showsRestoreDeclarationLink(state: SyncState, isAdmin: Bool) -> Bool { isAdmin && state == .restorePending }
 
     var body: some View {
         let p = model.presentation
@@ -94,6 +104,14 @@ struct SyncStatusDetailContent: View {
                 }
                 if case .rollbackSuspected(_, let reason) = model.state, !reason.isEmpty {
                     LabeledContent("詳細", value: reason).font(.footnote).accessibilityIdentifier("sync.detail.reason")
+                }
+                if Self.showsRestoreDeclarationLink(state: model.state, isAdmin: isAdmin) {
+                    Button {
+                        router.push(.admin)
+                    } label: {
+                        Label("復元の宣言へ進む", systemImage: "checkmark.seal")
+                    }
+                    .accessibilityIdentifier("sync.restoreDeclaration")
                 }
                 if p.canSyncNow {
                     Button {

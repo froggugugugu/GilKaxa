@@ -30,9 +30,12 @@ struct StageFactory {
     static func make(dataDirectory: String) -> StageFactory {
         StageFactory(
             platform: {
-                PlatformStage(factory: AppFactory(
+                let factory = AppFactory(
                     dataDirectory: dataDirectory, deviceKeys: KeychainDeviceKeyVault(), biometrics: FaceIDBiometricUnlock.shared
-                ))
+                )
+                // 設定(`gkx.autoLockSeconds`)を解錠中の無操作の自動ロックに渡す(前面に戻るたびにも渡し直す)
+                factory.autoLockAfterMillis = SecuritySettings().sessionAutoLockMillis
+                return PlatformStage(factory: factory)
             },
             crypto: { p in
                 try p.factory?.prepareCrypto()
@@ -106,9 +109,15 @@ final class AppContainer: ObservableObject, SessionLocker {
     func sceneDidChange(_ phase: ScenePhase) {
         switch phase {
         case .background: autoLock.didEnterBackground()
-        case .active: autoLock.didBecomeActive()
+        case .active:
+            if !autoLock.didBecomeActive() { applyAutoLockSetting() }
         default: break
         }
+    }
+
+    /// 設定の自動ロックの時間を Kotlin(解錠中のセッション・次の解錠)に渡す。
+    func applyAutoLockSetting(_ settings: SecuritySettings = SecuritySettings()) {
+        platform?.factory?.autoLockAfterMillis = settings.sessionAutoLockMillis
     }
 
     /// 本番のデータの置き場所(Application Support/GilKaxa)。【仮定】ARCH §6.1 の App Group コンテナは、AutoFill 拡張を足すとき(M2)に移す。

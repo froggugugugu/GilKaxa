@@ -1,16 +1,72 @@
 import Foundation
 import GkxApp
 
-/// `ItemRepository`(Kotlin)を `ItemsGateway` に包む。
-///
-/// 【重要・shared/app 側の不足】XCFramework は `shared/app` の型だけを出し、低層は export しない(ARCH §3)ため、Swift から次が見えない:
-///  1. `LoginItem` / `SecureNoteItem`(ItemContent は `name` と `type` だけ)→ ユーザー名・パスワード・URL・メモ・本文を読めず、作成・編集もできない
-///  2. `ItemSchema.validate` / `ItemDisplay.fields`(Swift 側の `ItemDraft.validate` / `ItemDisplayFormatter` で同じ規則を写している)
-///  3. `SyncStatus` の各 case(空のプロトコルで、`SyncStatusParser` が `description()` を読む暫定)
-///  4. `ItemRepository` の書き込みは `@Throws` が無く、権限なし・存在しない・ロック中・個人保管庫なしの例外は Swift で受けられずアプリが落ちる
-///     (本ゲートウェイは事前確認で避けられる範囲だけ避ける)
-/// 解消するには shared/app に Swift 向けの口(平坦な `ItemForm` と `ItemRepository` の `@Throws` 版、`SyncStatusInfo`)を足す。
-/// 足りるまで、読めない内容は `ItemReadIssue.bridgeMissing`、作成・編集は `ItemsGatewayError.bridgeUnavailable` で返す。
+// MARK: - ItemDraft ⇔ ItemForm(Kotlin が唯一の正)
+
+extension ItemDraft {
+    /// Kotlin の平坦な形へ(種類に無い項目は Kotlin 側が使わない)。
+    var kotlinForm: ItemForm {
+        ItemForm(
+            kind: kind == .secureNote ? .secureNote : .login,
+            name: name, username: username, password: password, url: url, notes: notes, body: body
+        )
+    }
+
+    /// Kotlin の `ItemForm` から(`KotlinItemsGateway.itemForm(view)` の結果)。
+    init(kotlin f: ItemForm) {
+        self.init(kind: f.kind == .secureNote ? .secureNote : .login)
+        name = f.name
+        username = f.username
+        password = f.password
+        url = f.url
+        notes = f.notes
+        body = f.body
+    }
+
+    /// 違反の一覧(空なら有効)。規則は Kotlin の `ItemSchema.validate`(`ItemForm.issues()`)。
+    func validate() -> [ItemDraftError] {
+        kotlinForm.issues().map(ItemDraftError.init(kotlin:))
+    }
+}
+
+extension ItemDraftError {
+    init(kotlin i: ItemFormIssue) {
+        self.init(field: ItemDraft.Field(rawValue: i.field), detail: i.field.isEmpty ? i.message : i.detail)
+    }
+}
+
+/// 保存値 → 表示値(Kotlin の `ItemForm.displayFields` = `ItemDisplay.fields`)。名前は見出しに出すので項目からは外す。
+enum ItemDisplayFormatter {
+    /// 伏せ字(長さを漏らさない固定長。Kotlin の `ItemDisplay.MASK`)。
+    static var mask: String { ItemForm.companion.MASK }
+
+    static func fields(_ draft: ItemDraft, revealSecrets: Bool) -> [ItemFieldModel] {
+        draft.kotlinForm.displayFields(revealSecrets: revealSecrets).compactMap { f in
+            guard let field = ItemDraft.Field(rawValue: f.field), field != .name else { return nil }
+            return ItemFieldModel(field: field, displayText: f.text, rawValue: draft.value(field), isSecret: f.isSecret)
+        }
+    }
+}
+
+extension ItemsGatewayError {
+    /// Kotlin の `AppError`(書き込みの結果)から。
+    init(kotlin e: AppError) {
+        switch e {
+        case is AppErrorLocked: self = .locked
+        case is AppErrorReadOnly: self = .readOnly
+        case is AppErrorNotFound: self = .notFound
+        case is AppErrorNoPersonalVault: self = .noPersonalVault
+        case is AppErrorUnreadable: self = .unreadable
+        case let i as AppErrorInvalidItem: self = .invalid(i.issues.map(ItemDraftError.init(kotlin:)))
+        default: self = .failed
+        }
+    }
+}
+
+// MARK: - Gateway
+
+/// `UnlockedVault`(Kotlin)の Swift 向けの口(`createItem` / `updateItem` / `itemForm` など。例外は投げず `AppResult` で返る)を
+/// `ItemsGateway` に包む。内容は `ItemForm`(平坦な形)でやり取りし、低層の `ItemContent` には触れない(ARCH §3)。
 @MainActor
 final class KotlinItemsGateway: ItemsGateway {
     private let vault: UnlockedVault
@@ -30,24 +86,29 @@ final class KotlinItemsGateway: ItemsGateway {
         return .invalidContent
     }
 
-    static func kind(_ t: DomainItemType?) -> ItemKind { t === DomainItemType.secureNote ? .secureNote : .login }
+    private func form(_ v: ItemView) -> ItemForm? { vault.itemForm(view: v) }
+    private func summary(from v: ItemView) -> ItemSummary { Self.summary(from: v, form: form(v)) }
+    private func version(from v: ItemView) -> ItemVersionModel { Self.version(from: v, form: form(v)) }
+    private func preRestore(from p: PreRestoreVersion) -> PreRestoreVersionModel { Self.preRestore(from: p, form: form(p.view)) }
 
-    static func summary(from v: ItemView) -> ItemSummary {
-        ItemSummary(
-            vaultId: v.vaultId, itemId: v.itemId, kind: kind(v.content?.type),
-            name: v.content?.name ?? "(開けないアイテム)",
-            username: nil, url: nil,
+    /// [form] は `UnlockedVault.itemForm(view:)` の結果(開けない・削除の版は nil)。
+    static func summary(from v: ItemView, form: ItemForm?) -> ItemSummary {
+        let d = form.map(ItemDraft.init(kotlin:))
+        return ItemSummary(
+            vaultId: v.vaultId, itemId: v.itemId, kind: d?.kind ?? .login,
+            name: d?.name ?? "(開けないアイテム)",
+            username: d.flatMap { $0.kind == .login && !$0.username.isEmpty ? $0.username : nil },
+            url: d.flatMap { $0.url.isEmpty ? nil : $0.url },
             updatedAt: date(v.updatedAt), authorMember: v.authorMember,
             isPending: v.isPending, integrityWarning: v.integrityWarning, restoreMarked: v.restoreMarked,
             issue: v.failure.map(issue)
         )
     }
 
-    static func version(from v: ItemView) -> ItemVersionModel {
+    static func version(from v: ItemView, form: ItemForm?) -> ItemVersionModel {
         ItemVersionModel(
-            version: v.version, draft: nil, deleted: v.deleted, authorMember: v.authorMember,
-            updatedAt: date(v.updatedAt), isPending: v.isPending,
-            issue: v.failure.map(issue) ?? (v.deleted ? nil : .bridgeMissing)
+            version: v.version, draft: form.map(ItemDraft.init(kotlin:)), deleted: v.deleted, authorMember: v.authorMember,
+            updatedAt: date(v.updatedAt), isPending: v.isPending, issue: v.failure.map(issue)
         )
     }
 
@@ -58,88 +119,76 @@ final class KotlinItemsGateway: ItemsGateway {
         )
     }
 
-    static func preRestore(from p: PreRestoreVersion) -> PreRestoreVersionModel {
-        PreRestoreVersionModel(orphanId: p.orphanId, version: version(from: p.view), marked: p.marked)
+    static func preRestore(from p: PreRestoreVersion, form: ItemForm?) -> PreRestoreVersionModel {
+        PreRestoreVersionModel(orphanId: p.orphanId, version: version(from: p.view, form: form), marked: p.marked)
+    }
+
+    /// `AppResult` を Swift の `throws` に。
+    @discardableResult
+    private func unwrap(_ r: any AppResult) throws -> Any? {
+        if let err = r as? AppResultErr { throw ItemsGatewayError(kotlin: err.error) }
+        guard let ok = r as? AppResultOk<AnyObject> else { throw ItemsGatewayError.failed }
+        return ok.value
     }
 
     // MARK: ItemsGateway
 
-    private func all() -> [ItemView] { vault.isLocked ? [] : vault.items.list(vaultId: nil) }
+    func list() -> [ItemSummary] { vault.listItems().map(summary(from:)) }
 
-    func list() -> [ItemSummary] { all().map(Self.summary(from:)) }
-
-    private func find(_ itemId: String) -> ItemView? { all().first { $0.itemId == itemId } }
+    private func find(_ itemId: String) -> ItemView? { vault.listItems().first { $0.itemId == itemId } }
 
     func detail(itemId: String) -> ItemDetailModel? {
         guard let v = find(itemId) else { return nil }
-        var s = Self.summary(from: v)
-        if s.issue == nil { s = withIssue(s, .bridgeMissing) }
-        return ItemDetailModel(summary: s, draft: nil)
-    }
-
-    private func withIssue(_ s: ItemSummary, _ i: ItemReadIssue) -> ItemSummary {
-        ItemSummary(
-            vaultId: s.vaultId, itemId: s.itemId, kind: s.kind, name: s.name, username: s.username, url: s.url,
-            updatedAt: s.updatedAt, authorMember: s.authorMember, isPending: s.isPending,
-            integrityWarning: s.integrityWarning, restoreMarked: s.restoreMarked, issue: i
-        )
+        let f = form(v)
+        return ItemDetailModel(summary: Self.summary(from: v, form: f), draft: f.map(ItemDraft.init(kotlin:)))
     }
 
     func history(itemId: String) -> [ItemVersionModel] {
         guard let v = find(itemId) else { return [] }
-        return vault.items.history(vaultId: v.vaultId, itemId: itemId).map(Self.version(from:))
+        return vault.itemHistory(vaultId: v.vaultId, itemId: itemId).map(version(from:))
     }
 
     func create(_ draft: ItemDraft) throws -> String {
-        let errors = draft.validate()
-        guard errors.isEmpty else { throw ItemsGatewayError.invalid(errors) }
-        throw ItemsGatewayError.bridgeUnavailable("LoginItem / SecureNoteItem が Swift に公開されていない")
+        guard let id = try unwrap(vault.createItem(form: draft.kotlinForm)) as? String else { throw ItemsGatewayError.failed }
+        return id
     }
 
     func update(itemId: String, _ draft: ItemDraft) throws {
-        let errors = draft.validate()
-        guard errors.isEmpty else { throw ItemsGatewayError.invalid(errors) }
-        throw ItemsGatewayError.bridgeUnavailable("LoginItem / SecureNoteItem が Swift に公開されていない")
+        guard !vault.isLocked else { throw ItemsGatewayError.locked }
+        guard let v = find(itemId) else { throw ItemsGatewayError.notFound }
+        try unwrap(vault.updateItem(vaultId: v.vaultId, itemId: itemId, form: draft.kotlinForm))
     }
 
     func delete(itemId: String) throws {
         guard !vault.isLocked else { throw ItemsGatewayError.locked }
         guard let v = find(itemId) else { throw ItemsGatewayError.notFound }
-        vault.items.delete(vaultId: v.vaultId, itemId: itemId)
+        try unwrap(vault.deleteItem(vaultId: v.vaultId, itemId: itemId))
     }
 
-    func rejectedChanges() -> [RejectedChangeModel] {
-        vault.isLocked ? [] : vault.items.rejectedChanges().map(Self.rejected(from:))
-    }
+    func rejectedChanges() -> [RejectedChangeModel] { vault.rejectedChanges().map(Self.rejected(from:)) }
 
-    func retryRejected(id: Int64) -> Bool { !vault.isLocked && vault.items.retryRejected(id: id) }
-    func discardRejected(id: Int64) -> Bool { !vault.isLocked && vault.items.discardRejected(id: id) }
+    func retryRejected(id: Int64) -> Bool { ((try? unwrap(vault.retryRejected(id: id))) as? KotlinBoolean)?.boolValue ?? false }
+    func discardRejected(id: Int64) -> Bool { ((try? unwrap(vault.discardRejected(id: id))) as? KotlinBoolean)?.boolValue ?? false }
 
     func restoreMarkedItems() -> [RestoreMarkedModel] {
-        guard !vault.isLocked else { return [] }
-        return vault.items.restoreMarkedItems().map {
-            RestoreMarkedModel(vaultId: $0.vaultId, itemId: $0.itemId, current: $0.current.map(Self.summary(from:)), preRestoreCount: Int($0.preRestoreCount))
+        vault.restoreMarkedItems().map {
+            RestoreMarkedModel(vaultId: $0.vaultId, itemId: $0.itemId, current: $0.current.map(summary(from:)), preRestoreCount: Int($0.preRestoreCount))
         }
     }
 
+    private func marked(_ itemId: String) -> RestoreMarkedItem? { vault.restoreMarkedItems().first { $0.itemId == itemId } }
+
     func preRestoreVersions(itemId: String) -> [PreRestoreVersionModel] {
-        guard !vault.isLocked, let m = vault.items.restoreMarkedItems().first(where: { $0.itemId == itemId }) else { return [] }
-        return vault.items.preRestoreVersions(vaultId: m.vaultId, itemId: itemId).map(Self.preRestore(from:))
+        guard let m = marked(itemId) else { return [] }
+        return vault.preRestoreVersions(vaultId: m.vaultId, itemId: itemId).map(preRestore(from:))
     }
 
     func keepCurrentVersion(itemId: String) -> Int {
-        guard !vault.isLocked, let m = vault.items.restoreMarkedItems().first(where: { $0.itemId == itemId }) else { return 0 }
-        return Int(vault.items.keepCurrentVersion(vaultId: m.vaultId, itemId: itemId))
+        guard let m = marked(itemId) else { return 0 }
+        return ((try? unwrap(vault.keepCurrentVersion(vaultId: m.vaultId, itemId: itemId))) as? KotlinInt)?.intValue ?? 0
     }
 
     func restorePreRestoreVersion(orphanId: Int64) throws {
-        guard !vault.isLocked else { throw ItemsGatewayError.locked }
-        // 印の付いた版でなければ Kotlin は例外(Swift では受けられない)なので、先に確かめる。
-        let known = vault.items.restoreMarkedItems().contains { m in
-            vault.items.preRestoreVersions(vaultId: m.vaultId, itemId: m.itemId).contains { $0.orphanId == orphanId && $0.marked }
-        }
-        guard known else { throw ItemsGatewayError.notFound }
-        // 復元前の版の内容を開いて積み直す処理は Kotlin 側に閉じている(内容を Swift に出さない)。書き込み権限なし・復号不能の例外は @Throws が無いと受けられない。
-        vault.items.restorePreRestoreVersion(orphanId: orphanId)
+        try unwrap(vault.restorePreRestoreVersion(orphanId: orphanId))
     }
 }

@@ -1,9 +1,8 @@
 import Foundation
 
 // T53: アイテム画面が使う値(Swift 側の表示用モデル)。
-// Kotlin の `ItemContent`(LoginItem / SecureNoteItem)・`ItemSchema`・`ItemDisplay` は XCFramework から Swift に見えない
-// (shared/app は低層を export しない。ARCH §3)ので、画面と ViewModel はこのモデルだけを扱い、
-// Kotlin との橋渡しは `ItemsGateway`(`KotlinItemsGateway.swift`)に閉じ込める。
+// 画面と ViewModel はこのモデルだけを扱う。中身の規則(検証・伏せ字・上限)は Kotlin(shared/app の `ItemForm`)だけが持ち、
+// Swift には写さない。橋渡し(`ItemDraft` ⇔ `ItemForm`、`validate()`、`ItemDisplayFormatter`)は `KotlinItemsGateway.swift` に置く。
 
 enum ItemKind: String, Equatable, CaseIterable {
     case login, secureNote
@@ -15,12 +14,9 @@ enum ItemKind: String, Equatable, CaseIterable {
 /// 復号できなかった理由(`ItemReadFailure` の写し)。
 enum ItemReadIssue: Equatable {
     case noVaultKey, authenticationFailed, unsupportedSchema, invalidContent
-    /// Kotlin の内容(ユーザー名・パスワードなど)が Swift に公開されていない(`KotlinItemsGateway` のコメント参照)。
-    case bridgeMissing
 
     var message: String {
         switch self {
-        case .bridgeMissing: return "内容をこのアプリから読む口がまだありません(shared/app の公開待ち)"
         case .noVaultKey: return "この保管庫の鍵がないため開けません"
         case .authenticationFailed: return "改ざんの疑いがあり、開けません"
         case .unsupportedSchema: return "新しい形式のため開けません。アプリを更新してください"
@@ -29,20 +25,17 @@ enum ItemReadIssue: Equatable {
     }
 }
 
-/// 入力の検証エラー(`ItemSchema.validate` の写し。上限は shared/domain の `ItemSchema` と同じ)。
-enum ItemDraftError: Equatable {
-    case nameEmpty
-    case tooLong(field: ItemDraft.Field, max: Int)
+/// 入力の検証エラー 1 件(Kotlin の `ItemFormIssue` の写し。規則と説明文は Kotlin の `ItemSchema.validate` が正)。
+/// `field` は違反した項目(Kotlin の項目名が未知なら nil)、`detail` は項目名を除いた説明(例: `が空`、`が長すぎる(最大 4096)`)。
+struct ItemDraftError: Equatable {
+    let field: ItemDraft.Field?
+    let detail: String
 
-    var message: String {
-        switch self {
-        case .nameEmpty: return "名前を入力してください"
-        case .tooLong(let field, let max): return "\(field.title)が長すぎます(最大 \(max) 文字)"
-        }
-    }
+    var message: String { (field?.title ?? "") + detail }
 }
 
 /// 編集フォームの値(保存値そのもの。表示用の伏せ字は `ItemDisplayFormatter` が別の値として作る)。
+/// 検証は `validate()`(`KotlinItemsGateway.swift`。Kotlin の `ItemForm.issues()` を呼ぶ)。
 struct ItemDraft: Equatable {
     enum Field: String, CaseIterable {
         case name, username, password, url, notes, body
@@ -60,10 +53,6 @@ struct ItemDraft: Equatable {
 
         var isSecret: Bool { self == .password || self == .notes || self == .body }
     }
-
-    static let maxName = 256
-    static let maxField = 4096
-    static let maxText = 100_000
 
     var kind: ItemKind
     var name = ""
@@ -99,26 +88,6 @@ struct ItemDraft: Equatable {
         case .body: return body
         }
     }
-
-    /// 違反の一覧(空なら有効)。`ItemSchema.validate` と同じ規則。
-    func validate() -> [ItemDraftError] {
-        var errors: [ItemDraftError] = []
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { errors.append(.nameEmpty) }
-        func limit(_ f: Field, _ max: Int) {
-            if value(f).utf16.count > max { errors.append(.tooLong(field: f, max: max)) }
-        }
-        limit(.name, Self.maxName)
-        switch kind {
-        case .login:
-            limit(.username, Self.maxField)
-            limit(.password, Self.maxField)
-            limit(.url, Self.maxField)
-            limit(.notes, Self.maxText)
-        case .secureNote:
-            limit(.body, Self.maxText)
-        }
-        return errors
-    }
 }
 
 /// 表示用の 1 項目。`displayText` は表示値(秘密は伏せ字)、`rawValue` はコピー用の保存値。
@@ -130,34 +99,13 @@ struct ItemFieldModel: Identifiable, Equatable {
     var id: String { field.rawValue }
 }
 
-/// 保存値 → 表示値の整形(純粋関数。`gkx.domain.ItemDisplay` と同じ規則: 伏せ字は長さを漏らさない固定長)。
-enum ItemDisplayFormatter {
-    static let mask = "••••••••"
-
-    static func fields(_ draft: ItemDraft, revealSecrets: Bool) -> [ItemFieldModel] {
-        func make(_ f: ItemDraft.Field) -> ItemFieldModel {
-            let raw = draft.value(f)
-            return ItemFieldModel(field: f, displayText: (f.isSecret && !revealSecrets) ? mask : raw, rawValue: raw, isSecret: f.isSecret)
-        }
-        switch draft.kind {
-        case .login:
-            var out: [ItemFieldModel] = [make(.username), make(.password)]
-            if !draft.url.isEmpty { out.append(make(.url)) }
-            if !draft.notes.isEmpty { out.append(make(.notes)) }
-            return out
-        case .secureNote:
-            return [make(.body)]
-        }
-    }
-}
-
 /// 一覧の 1 行。
 struct ItemSummary: Identifiable, Equatable {
     let vaultId: String
     let itemId: String
     let kind: ItemKind
     let name: String
-    /// 検索用。内容を読めない版(復号失敗)や、ブリッジが渡せないときは nil。
+    /// 検索用。内容を読めない版(復号失敗)やセキュアメモのユーザー名は nil。
     let username: String?
     let url: String?
     let updatedAt: Date
@@ -237,8 +185,10 @@ enum ItemsGatewayError: Error, Equatable {
     case notFound
     case locked
     case noPersonalVault
-    /// Kotlin 側の口が Swift に出ていない(下記 `KotlinItemsGateway` のコメント参照)。
-    case bridgeUnavailable(String)
+    /// 内容を開けない(復元前の版を復号できない・保管庫の鍵が無い)。何も書いていない。
+    case unreadable
+    /// 保存の失敗など、入力では直らない失敗。
+    case failed
 
     var message: String {
         switch self {
@@ -247,7 +197,8 @@ enum ItemsGatewayError: Error, Equatable {
         case .notFound: return "アイテムが見つかりません"
         case .locked: return "ロックされています。解錠してからやり直してください"
         case .noPersonalVault: return "個人保管庫がまだありません。同期が終わってからやり直してください"
-        case .bridgeUnavailable(let what): return "この操作はまだ使えません(\(what))"
+        case .unreadable: return "内容を開けないため、この操作はできません"
+        case .failed: return "保存できませんでした。しばらくしてからやり直してください"
         }
     }
 }

@@ -145,6 +145,22 @@ class AdminTest {
     // ---- 承認 ----
 
     @Test
+    fun membersListsEveryMemberIncludingThoseWithoutDevices() = runSync {
+        val srv = FakeAdminServer()
+        val dave = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        srv.members[dave] = SrvMember(dave, "デイブ", "member", ByteArray(32) { 4 }, "active", ByteArray(64) { 6 }) // 端末 0 台
+        val list = member(srv).members().ok()
+        assertEquals(listOf(ADMIN_ID, BOB_ID, CAROL_ID, dave), list.map { it.id })
+        assertEquals(listOf(MemberState.ACTIVE, MemberState.PENDING, MemberState.ACTIVE, MemberState.ACTIVE), list.map { it.state })
+        assertEquals("デイブ", list.last().displayName)
+        assertTrue(srv.devices.values.none { it.memberId == dave })
+        // 管理者以外はクライアント側で断る(要求を送らない)
+        val before = srv.requests.size
+        assertEquals(AdminError.NotAdmin, member(srv, role = MemberRole.MEMBER, dev = CAROL_DEV, seed = null).members().err())
+        assertEquals(before, srv.requests.size)
+    }
+
+    @Test
     fun pendingListShowsOnlyPendingMembersWithFingerprint() = runSync {
         val list = member(FakeAdminServer()).pendingMembers().ok()
         assertEquals(listOf(BOB_ID), list.map { it.member.id })

@@ -17,8 +17,17 @@ import gkx.app.onboarding.OnboardingFlow
 import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.PasswordUnlockUseCase
 import gkx.app.onboarding.RecoveryKit
+import gkx.app.vault.ItemNotFoundException
 import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
+import gkx.app.vault.ItemView
+import gkx.app.vault.NoPersonalVaultException
+import gkx.app.vault.PreRestoreVersion
+import gkx.app.vault.PreRestoreVersionNotFoundException
+import gkx.app.vault.RejectedChange
+import gkx.app.vault.RestoreMarkedItem
+import gkx.app.vault.SessionLockedException
+import gkx.app.vault.VaultPermissionException
 import gkx.app.vault.LocalSyncStore
 import gkx.app.vault.RestoreResyncPlanner
 import gkx.app.vault.UnlockedSession
@@ -90,6 +99,26 @@ sealed interface AppError {
 
     /** 保存の失敗など、利用者の入力では直らない失敗。[detail] は固定の文言。 */
     data class Internal(val detail: String) : AppError
+
+    // ---- アイテム操作([UnlockedVault] の書き込みの口) ----
+
+    /** ロック中(自動ロックを含む)。解錠し直す。 */
+    data object Locked : AppError
+
+    /** 個人保管庫がまだ無い(導入直後で初回の同期が済んでいない)。 */
+    data object NoPersonalVault : AppError
+
+    /** 書き込めない保管庫(閲覧のみのメンバー、またはメンバーでない)。 */
+    data object ReadOnly : AppError
+
+    /** アイテム(または印の付いた復元前の版)が無い・削除済み。 */
+    data object NotFound : AppError
+
+    /** 入力が `ItemSchema` の検証に通らない。 */
+    data class InvalidItem(val issues: List<ItemFormIssue>) : AppError
+
+    /** 内容を開けない(復元前の版を復号できない、保管庫の鍵が無い)。何も書いていない。 */
+    data object Unreadable : AppError
 }
 
 /**
@@ -209,6 +238,11 @@ class AppRuntime internal constructor(
         unlocked = vault
         _state.value = AppState.Unlocked(vault)
         return AppResult.Ok(vault)
+    }
+
+    /** 自動ロックの時間を、解錠中のセッションにも反映する([AppFactory.autoLockAfterMillis])。 */
+    internal fun applyAutoLock(millis: Long) {
+        unlocked?.takeUnless { it.isLocked }?.session?.autoLockAfterMillis = millis
     }
 
     private fun onVaultLocked(vault: UnlockedVault, record: AccountRecord) {
@@ -344,10 +378,105 @@ class UnlockedVault internal constructor(
 
     val syncStatus: StateFlow<SyncStatus> get() = sync.status
 
-    val currentSyncStatus: SyncStatus get() = sync.status.value
+    /** 今の同期の状態(平坦な形)。 */
+    val currentSyncStatus: SyncStatusInfo get() = SyncStatusInfo.of(sync.status.value)
 
     /** 同期の状態の変化をコールバックで受け取る(最初に現在の値が届く)。不要になったら [Watch.cancel]。 */
-    fun watchSyncStatus(onChange: (SyncStatus) -> Unit): Watch = sync.status.watch(dispatcher, onChange)
+    fun watchSyncStatus(onChange: (SyncStatusInfo) -> Unit): Watch = sync.status.watch(dispatcher) { onChange(SyncStatusInfo.of(it)) }
+
+    // ---- アイテム(Swift 向けの口。例外を投げず、失敗は AppResult / 空の一覧で返す) ----
+
+    /** 個人保管庫の ID。まだ無い(初回の同期の前)・ロック中なら null。 */
+    fun personalVaultIdOrNull(): String? = if (isLocked) null else try {
+        items.personalVaultId()
+    } catch (e: NoPersonalVaultException) {
+        null
+    }
+
+    /** 最新版が削除でないアイテム(全保管庫)。ロック中は空。 */
+    fun listItems(): List<ItemView> = readOr(emptyList()) { items.list() }
+
+    /** 最新版(削除済み・無ければ null)。ロック中も null。 */
+    fun item(vaultId: String, itemId: String): ItemView? = readOr(null) { items.get(vaultId, itemId) }
+
+    /** 履歴(新しい版が先頭。削除の版も含む)。ロック中は空。 */
+    fun itemHistory(vaultId: String, itemId: String): List<ItemView> = readOr(emptyList()) { items.history(vaultId, itemId) }
+
+    /** 版の内容を平坦な形にする。削除の版・開けない版は null。 */
+    fun itemForm(view: ItemView): ItemForm? = view.content?.let { ItemForm.of(it) }
+
+    /** 個人保管庫に作る。成功なら作ったアイテムの ID。 */
+    fun createItem(form: ItemForm): AppResult<String> = write(form) {
+        val vaultId = items.personalVaultId()
+        items.create(form.toContent(), vaultId)
+    }
+
+    /** 新しい版として保存する。削除済み・存在しなければ [AppError.NotFound]。 */
+    fun updateItem(vaultId: String, itemId: String, form: ItemForm): AppResult<Unit> = write(form) {
+        items.update(vaultId, itemId, form.toContent())
+    }
+
+    /** 削除する(削除の版を積む。履歴は残る)。 */
+    fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }
+
+    /** 恒久的に拒否されて送れなかった変更(古い順)。ロック中は空。 */
+    fun rejectedChanges(): List<RejectedChange> = readOr(emptyList()) { items.rejectedChanges() }
+
+    /** 拒否された変更を送信待ちに戻す。拒否された変更でなければ `Ok(false)`。 */
+    fun retryRejected(id: Long): AppResult<Boolean> = guarded { items.retryRejected(id) }
+
+    /** 拒否された変更を破棄する(利用者が明示的に選んだときだけ)。拒否された変更でなければ `Ok(false)`。 */
+    fun discardRejected(id: Long): AppResult<Boolean> = guarded { items.discardRejected(id) }
+
+    /** 復元の印の付いたアイテム。ロック中は空。 */
+    fun restoreMarkedItems(): List<RestoreMarkedItem> = readOr(emptyList()) { items.restoreMarkedItems() }
+
+    /** アイテムの「復元前の版」(新しい版が先頭)。ロック中は空。 */
+    fun preRestoreVersions(vaultId: String, itemId: String): List<PreRestoreVersion> =
+        readOr(emptyList()) { items.preRestoreVersions(vaultId, itemId) }
+
+    /** 「現在の版のままにする」。消した件数。 */
+    fun keepCurrentVersion(vaultId: String, itemId: String): AppResult<Int> = guarded { items.keepCurrentVersion(vaultId, itemId) }
+
+    /** 「復元前の版を新しい版として送る」。印の付いた版でなければ [AppError.NotFound]、開けなければ [AppError.Unreadable]。 */
+    fun restorePreRestoreVersion(orphanId: Long): AppResult<Unit> = guarded { items.restorePreRestoreVersion(orphanId) }
+
+    private inline fun <T> readOr(fallback: T, block: () -> T): T = if (isLocked) fallback else try {
+        block()
+    } catch (e: SessionLockedException) {
+        fallback
+    }
+
+    private inline fun <T> write(form: ItemForm, block: () -> T): AppResult<T> {
+        if (isLocked) return AppResult.Err(AppError.Locked)
+        val issues = form.issues()
+        if (issues.isNotEmpty()) return AppResult.Err(AppError.InvalidItem(issues))
+        return guarded(block)
+    }
+
+    /** 書き込みの例外を [AppError] に写す(Swift は Kotlin の例外を受けられないため。順序はサブクラスが先)。 */
+    private inline fun <T> guarded(block: () -> T): AppResult<T> {
+        if (isLocked) return AppResult.Err(AppError.Locked)
+        return try {
+            AppResult.Ok(block())
+        } catch (e: SessionLockedException) {
+            AppResult.Err(AppError.Locked)
+        } catch (e: NoPersonalVaultException) {
+            AppResult.Err(AppError.NoPersonalVault)
+        } catch (e: VaultPermissionException) {
+            AppResult.Err(if (e.message?.startsWith("保管庫の鍵が開けない") == true) AppError.Unreadable else AppError.ReadOnly)
+        } catch (e: ItemNotFoundException) {
+            AppResult.Err(AppError.NotFound)
+        } catch (e: PreRestoreVersionNotFoundException) {
+            AppResult.Err(AppError.NotFound)
+        } catch (e: IllegalArgumentException) {
+            AppResult.Err(AppError.InvalidItem(emptyList()))
+        } catch (e: IllegalStateException) {
+            AppResult.Err(AppError.Unreadable)
+        } catch (e: Exception) {
+            AppResult.Err(AppError.Internal("item_operation_failed"))
+        }
+    }
 
     /** 1 回同期する(例外は投げない。結果は [SyncReport.status])。 */
     suspend fun syncNow(): SyncReport = sync.syncOnce()

@@ -1,23 +1,46 @@
+import GkxApp
 import XCTest
 @testable import GilKaxa
 
 final class SyncStatusTests: XCTestCase {
-    func testParserCoversKotlinStatuses() {
-        XCTAssertEqual(SyncStatusParser.parse("NeverSynced"), .neverSynced)
-        XCTAssertEqual(SyncStatusParser.parse("Syncing"), .syncing)
-        XCTAssertEqual(SyncStatusParser.parse("Idle(lastSyncedAtMillis=1700000000000)"), .idle(lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_000)))
-        XCTAssertEqual(SyncStatusParser.parse("Incomplete(lastSyncedAtMillis=1000, rejected=2, deferred=1)"), .incomplete(lastSyncedAt: Date(timeIntervalSince1970: 1), rejected: 2, deferred: 1))
-        XCTAssertEqual(SyncStatusParser.parse("Offline(reason=network, timeout)"), .offline(reason: "network, timeout"))
-        XCTAssertEqual(SyncStatusParser.parse("AwaitingApproval"), .awaitingApproval)
-        XCTAssertEqual(SyncStatusParser.parse("MemberDisabled"), .memberDisabled)
-        XCTAssertEqual(SyncStatusParser.parse("UpdateRequired(kind=SERVER, serverProto=3, minProto=1)"), .updateRequired(serverIsTooOld: true, serverProto: 3, minProto: 1))
-        XCTAssertEqual(SyncStatusParser.parse("UpdateRequired(kind=APP, serverProto=3, minProto=2)"), .updateRequired(serverIsTooOld: false, serverProto: 3, minProto: 2))
-        XCTAssertEqual(SyncStatusParser.parse("TlsPinMismatch"), .tlsPinMismatch)
-        XCTAssertEqual(SyncStatusParser.parse("AuthFailed(code=bad_sig)"), .authFailed(code: "bad_sig"))
-        XCTAssertEqual(SyncStatusParser.parse("RollbackSuspected(reason=a, b, kind=BAD_SIGNATURE)"), .rollbackSuspected(kind: .badSignature, reason: "a, b"))
-        XCTAssertEqual(SyncStatusParser.parse("RestorePending"), .restorePending)
-        XCTAssertEqual(SyncStatusParser.parse("Failed(message=boom)"), .failed(message: "boom"))
-        XCTAssertEqual(SyncStatusParser.parse("???"), .failed(message: "unknown_status"))
+    private func info(
+        _ kind: SyncStatusKind, last: Int64? = nil, rejected: Int32 = 0, deferred: Int32 = 0, rollback: String? = nil,
+        target: UpdateTarget? = nil, serverProto: Int32 = 0, minProto: Int32 = 0, detail: String? = nil
+    ) -> SyncStatusInfo {
+        SyncStatusInfo(
+            kind: kind, lastSyncedAtMillis: last.map { KotlinLong(value: $0) }, rejected: rejected, deferred: deferred,
+            rollbackReason: rollback, updateTarget: target, serverProto: serverProto, minProto: minProto, detail: detail
+        )
+    }
+
+    /// Kotlin の平坦な形(`SyncStatusInfo`)から全 case を写す(`toString()` の解析はしない)。
+    func testMapsEveryKotlinStatus() {
+        XCTAssertEqual(SyncState(kotlin: info(.neverSynced)), .neverSynced)
+        XCTAssertEqual(SyncState(kotlin: info(.syncing)), .syncing)
+        XCTAssertEqual(SyncState(kotlin: info(.idle, last: 1_700_000_000_000)), .idle(lastSyncedAt: Date(timeIntervalSince1970: 1_700_000_000)))
+        XCTAssertEqual(SyncState(kotlin: info(.incomplete, last: 1000, rejected: 2, deferred: 1)), .incomplete(lastSyncedAt: Date(timeIntervalSince1970: 1), rejected: 2, deferred: 1))
+        XCTAssertEqual(SyncState(kotlin: info(.offline, detail: "network, timeout")), .offline(reason: "network, timeout"))
+        XCTAssertEqual(SyncState(kotlin: info(.awaitingApproval)), .awaitingApproval)
+        XCTAssertEqual(SyncState(kotlin: info(.memberDisabled)), .memberDisabled)
+        XCTAssertEqual(SyncState(kotlin: info(.updateRequired, target: .server, serverProto: 3, minProto: 1)), .updateRequired(serverIsTooOld: true, serverProto: 3, minProto: 1))
+        XCTAssertEqual(SyncState(kotlin: info(.updateRequired, target: .app, serverProto: 3, minProto: 2)), .updateRequired(serverIsTooOld: false, serverProto: 3, minProto: 2))
+        XCTAssertEqual(SyncState(kotlin: info(.tlsPinMismatch)), .tlsPinMismatch)
+        XCTAssertEqual(SyncState(kotlin: info(.authFailed, detail: "bad_sig")), .authFailed(code: "bad_sig"))
+        for k in RollbackKind.allCases {
+            XCTAssertEqual(SyncState(kotlin: info(.rollbackSuspected, rollback: k.rawValue, detail: "a, b")), .rollbackSuspected(kind: k, reason: "a, b"))
+        }
+        XCTAssertEqual(SyncState(kotlin: info(.rollbackSuspected, rollback: "unknown", detail: "x")), .rollbackSuspected(kind: .headSeqRegress, reason: "x"))
+        XCTAssertEqual(SyncState(kotlin: info(.restorePending)), .restorePending)
+        XCTAssertEqual(SyncState(kotlin: info(.failed, detail: "boom")), .failed(message: "boom"))
+        // 欠けた値は「同期済み」と出さない
+        XCTAssertEqual(SyncState(kotlin: info(.idle)), .failed(message: "missing_last_synced"))
+    }
+
+    /// 復元の確認待ちのとき、管理者にだけ宣言の画面へのリンクを出す。
+    func testRestoreDeclarationLinkOnlyForAdminWhenRestorePending() {
+        XCTAssertTrue(SyncStatusDetailContent.showsRestoreDeclarationLink(state: .restorePending, isAdmin: true))
+        XCTAssertFalse(SyncStatusDetailContent.showsRestoreDeclarationLink(state: .restorePending, isAdmin: false))
+        XCTAssertFalse(SyncStatusDetailContent.showsRestoreDeclarationLink(state: .idle(lastSyncedAt: Date()), isAdmin: true))
     }
 
     func testMessages() {

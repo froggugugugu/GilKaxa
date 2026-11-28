@@ -23,6 +23,13 @@ struct SecuritySettings {
         nonmutating set { defaults.set(newValue, forKey: Self.clipboardKey) }
     }
 
+    /// Kotlin の `AppFactory.autoLockAfterMillis` に渡す値(解錠中の無操作での自動ロック)。
+    /// 0(背面に移ったらすぐロック。背面のロックは `AutoLockController`)は 0 を渡し、Kotlin 側が既定(5 分)にする。
+    var sessionAutoLockMillis: Int64 {
+        let s = autoLockSeconds
+        return s > 0 ? Int64((s * 1000).rounded()) : 0
+    }
+
     private func value(for key: String, default fallback: TimeInterval, allowZero: Bool) -> TimeInterval {
         guard let n = defaults.object(forKey: key) as? NSNumber else { return fallback }
         let v = n.doubleValue

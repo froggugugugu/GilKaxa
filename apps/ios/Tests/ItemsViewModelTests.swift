@@ -3,7 +3,7 @@ import XCTest
 @testable import GilKaxa
 
 @MainActor
-private final class SpyCopier: SecretCopying {
+final class SpyCopier: SecretCopying {
     var copied: [(String, Bool)] = []
     func copy(_ value: String, isSecret: Bool) { copied.append((value, isSecret)) }
 }
@@ -50,7 +50,9 @@ final class ItemsViewModelTests: XCTestCase {
         let edit = ItemEditViewModel(itemId: nil, gateway: g)
         edit.draft = .login(name: "  ", username: "", password: String(repeating: "x", count: 4097))
         XCTAssertFalse(edit.save())
-        XCTAssertEqual(edit.errors, [.nameEmpty, .tooLong(field: .password, max: 4096)])
+        // 規則と説明は Kotlin(ItemSchema.validate)が正
+        XCTAssertEqual(edit.errors.map(\.field), [.name, .password])
+        XCTAssertEqual(edit.errors.map(\.message), ["名前が空", "パスワードが長すぎる(最大 4096)"])
         XCTAssertTrue(g.list().isEmpty)
     }
 
@@ -178,7 +180,7 @@ final class ItemsViewModelTests: XCTestCase {
     func testKotlinMapping() {
         let v = ItemView(vaultId: "v", itemId: "i", version: 2, content: nil, failure: ItemReadFailure.authenticationFailed,
                          deleted: false, authorMember: "m", updatedAt: 1_700_000_000, isPending: true, integrityWarning: true, restoreMarked: true)
-        let s = KotlinItemsGateway.summary(from: v)
+        let s = KotlinItemsGateway.summary(from: v, form: nil)
         XCTAssertEqual(s.issue, .authenticationFailed)
         XCTAssertTrue(s.isPending && s.integrityWarning && s.restoreMarked)
         XCTAssertEqual(s.updatedAt, Date(timeIntervalSince1970: 1_700_000_000))
@@ -187,7 +189,10 @@ final class ItemsViewModelTests: XCTestCase {
         let rm = KotlinItemsGateway.rejected(from: r)
         XCTAssertEqual(rm.kind, .delete); XCTAssertEqual(rm.id, 7); XCTAssertEqual(rm.reason, "not_member")
         let p = PreRestoreVersion(orphanId: 4, view: v, marked: true)
-        XCTAssertEqual(KotlinItemsGateway.preRestore(from: p).orphanId, 4)
+        XCTAssertEqual(KotlinItemsGateway.preRestore(from: p, form: nil).orphanId, 4)
+        // 内容は ItemForm から(ユーザー名と URL は検索用に一覧の行へ載る)
+        let withForm = KotlinItemsGateway.summary(from: v, form: ItemForm.companion.login(name: "銀行", username: "hanako", password: "p", url: "https://bank.example", notes: ""))
+        XCTAssertEqual(withForm.name, "銀行"); XCTAssertEqual(withForm.username, "hanako"); XCTAssertEqual(withForm.url, "https://bank.example")
         XCTAssertEqual(KotlinItemsGateway.issue(ItemReadFailure.noVaultKey), .noVaultKey)
     }
 }

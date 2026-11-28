@@ -19,6 +19,12 @@ struct ItemListContent: View {
     var body: some View {
         let rows = model.filtered
         List {
+            if model.awaitingApproval {
+                // T51 の案内を再利用する(導入後に解錠中へ移っても、承認されるまで出し続ける)
+                Section { AwaitingApprovalView() }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("items.awaitingApproval")
+            }
             if model.restoreMarkedCount > 0 {
                 Section {
                     Button { showRestore = true } label: {
@@ -36,7 +42,7 @@ struct ItemListContent: View {
             }
         }
         .overlay {
-            if rows.isEmpty {
+            if rows.isEmpty && !model.awaitingApproval {
                 if model.items.isEmpty {
                     ContentUnavailableView {
                         Label("アイテムがありません", systemImage: "key")
@@ -58,7 +64,8 @@ struct ItemListContent: View {
                 Button("追加", systemImage: "plus") { router.push(.itemEdit(id: nil)) }
                     .accessibilityIdentifier("items.add")
             }
-            // 管理者のみに表示する入口は T54 が AdminView と結びつける。
+            // 管理者のみに表示する(一般メンバーには何も出ない)。T54 の入口。
+            ToolbarItem(placement: .topBarLeading) { AdminEntryButton() }
         }
         .sheet(isPresented: $showRestore, onDismiss: { model.reload() }) {
             NavigationStack { RestoreMarkedListContent(model: model.makeRestoreModel()) }

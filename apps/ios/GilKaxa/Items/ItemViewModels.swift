@@ -19,6 +19,8 @@ final class ItemListViewModel: ObservableObject {
     @Published private(set) var items: [ItemSummary] = []
     @Published var query = ""
     @Published private(set) var restoreMarkedCount = 0
+    /// 同期の状態が承認待ち(`AwaitingApproval`)。導入のあと解錠中に移ってからも、承認されるまで一覧の上部に案内を出し続ける。
+    @Published private(set) var awaitingApproval = false
 
     private let gateway: ItemsGateway
     private let source: SyncStatusSource?
@@ -50,7 +52,11 @@ final class ItemListViewModel: ObservableObject {
     func start() {
         reload()
         guard token == nil, let source else { return }
-        token = source.watch { [weak self] _ in self?.reload() }
+        awaitingApproval = source.current == .awaitingApproval
+        token = source.watch { [weak self] state in
+            self?.awaitingApproval = state == .awaitingApproval
+            self?.reload()
+        }
     }
 
     func stop() {
@@ -180,7 +186,7 @@ final class ItemEditViewModel: ObservableObject {
         if let draft = d.draft {
             self.draft = draft
         } else {
-            failure = (d.summary.issue ?? .bridgeMissing).message
+            failure = d.summary.issue?.message ?? ItemReadIssue.invalidContent.message
         }
         loaded = true
     }

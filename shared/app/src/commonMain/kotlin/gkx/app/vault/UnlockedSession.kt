@@ -21,12 +21,19 @@ class UnlockedSession(
     val memberId: String,
     personalKeys: PersonalKeys,
     private val clock: Clock,
-    val autoLockAfterMillis: Long = DEFAULT_AUTO_LOCK_MILLIS,
+    autoLockAfterMillis: Long = DEFAULT_AUTO_LOCK_MILLIS,
     private val keys: KeyHierarchy = KeyHierarchy(),
 ) {
     init {
         require(autoLockAfterMillis > 0) { "autoLockAfterMillis は正" }
     }
+
+    /** 自動ロックまでの無操作の時間(ミリ秒。正)。解錠中に変えると、次の判定から新しい値で判定する(最後の操作の時刻は変えない)。 */
+    var autoLockAfterMillis: Long = autoLockAfterMillis
+        set(value) {
+            require(value > 0) { "autoLockAfterMillis は正" }
+            field = value
+        }
 
     private var personal: PersonalKeys? = personalKeys
     private val vaultKeys = HashMap<String, VaultKey>()

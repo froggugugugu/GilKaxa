@@ -50,6 +50,15 @@ class MemberAdmin(
         }
     }
 
+    /**
+     * メンバー全員(承認待ち・承認済み・無効を含む。端末が 0 台のメンバーも含む)。サーバーの `GET /v1/admin/status` の `members`
+     * (契約の `MemberPublic` の配列)をそのまま返す。並びはサーバーの順。
+     */
+    suspend fun members(): AdminResult<List<AdminMember>> {
+        guard()?.let { return it }
+        return api.status().toAdminResult { it.members }
+    }
+
     /** 承認待ち(status = pending)のメンバーと、その公開鍵の指紋の単語列。 */
     suspend fun pendingMembers(): AdminResult<List<PendingMember>> {
         guard()?.let { return it }
