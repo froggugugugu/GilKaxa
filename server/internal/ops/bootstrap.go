@@ -35,6 +35,7 @@ func EnsureServerID(ctx context.Context, st *store.Store, protoVersion int64) (s
 
 // IssueBootstrapInvite は管理者が居なくて未使用の admin 招待も無い時だけ、admin 招待を 1 件発行して
 // 平文トークン(Base64URL・パディングなし・32 バイト乱数)を返す。DB には SHA-256 のみ保存する。
+// 期限切れで未使用の admin 招待が残っていれば先に削除して発行し直す。
 // 発行しなかった時は issued=false(トークンは空)。
 func IssueBootstrapInvite(ctx context.Context, st *store.Store, now time.Time, rnd io.Reader) (token string, issued bool, err error) {
 	if _, err := st.R.GetAdmin(ctx); err == nil {
@@ -48,6 +49,10 @@ func IssueBootstrapInvite(ctx context.Context, st *store.Store, now time.Time, r
 	}
 	token = base64.RawURLEncoding.EncodeToString(raw)
 	err = st.Update(ctx, func(q *store.Queries) error {
+		// 期限切れで未使用の admin 招待は失効させ、再発行できるようにする(管理者が居ない場合だけここに来る)。
+		if _, err := q.DeleteExpiredUnusedAdminInvites(ctx, now.Unix()); err != nil {
+			return err
+		}
 		return q.InsertInvite(ctx, store.Invite{
 			TokenHash: HashInviteToken(token),
 			Role:      "admin",
