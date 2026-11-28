@@ -1,0 +1,141 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"gilkaxa/server/internal/store"
+)
+
+// T18(端末の無効化と管理状態)が返すエラー。
+var (
+	// ErrDeviceNotFound は対象の端末が無い(404)。
+	ErrDeviceNotFound = errors.New("service: device not found")
+	// ErrLastAdminDevice は管理者自身の最後の有効な端末を無効化しようとした(403 last_active_device)。
+	// 管理者が締め出されないようにする【仮定】。
+	ErrLastAdminDevice = errors.New("service: cannot revoke the last active device of the admin")
+)
+
+// DeviceService は端末の無効化と管理状態の読み取り(FR-011)。
+type DeviceService struct {
+	st *store.Store
+}
+
+// NewDeviceService は DeviceService を作る。
+func NewDeviceService(st *store.Store) *DeviceService { return &DeviceService{st: st} }
+
+// Revoke は管理者 admin が端末 deviceID を無効化し、無効化後の端末を返す。
+//   - 端末が無ければ ErrDeviceNotFound。すでに無効なら何も変えず成功(冪等)。
+//   - 対象が管理者本人の最後の有効な端末なら ErrLastAdminDevice(何も変えない)。
+//     他メンバーの端末は、それが最後の 1 台でも無効化できる(紛失時の対処。本人はリカバリーで再登録する)。
+//   - 判定と更新は 1 トランザクション。
+func (s *DeviceService) Revoke(ctx context.Context, admin store.Member, deviceID string) (store.Device, error) {
+	if admin.Role != "admin" {
+		return store.Device{}, ErrNotAdmin
+	}
+	var out store.Device
+	err := s.st.Update(ctx, func(q *store.Queries) error {
+		d, err := q.GetDevice(ctx, deviceID)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrDeviceNotFound
+		} else if err != nil {
+			return err
+		}
+		if d.Status == "revoked" {
+			out = d
+			return nil
+		}
+		if d.MemberID == admin.ID {
+			ds, err := q.ListDevices(ctx, admin.ID)
+			if err != nil {
+				return err
+			}
+			others := 0
+			for _, x := range ds {
+				if x.ID != d.ID && x.Status == "active" {
+					others++
+				}
+			}
+			if others == 0 {
+				return ErrLastAdminDevice
+			}
+		}
+		if err := q.RevokeDevice(ctx, d.ID); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, "device_revoked", ""); err != nil {
+			return err
+		}
+		d.Status = "revoked"
+		out = d
+		return nil
+	})
+	return out, err
+}
+
+// StatusCheck は運用イベント 1 件(内容を含まない)。
+type StatusCheck struct {
+	TS     int64
+	Kind   string
+	OK     bool
+	Detail string
+}
+
+// AdminStatus は GET /v1/admin/status の中身。暗号文・鍵の包みは取得すらしない(Members は store.Member のまま
+// 返るので、API 層が公開フィールドだけに絞る)。
+type AdminStatus struct {
+	SchemaVersion int
+	Checks        []StatusCheck
+	LastBackup    *StatusCheck
+	Members       []store.Member
+	Devices       []store.Device
+}
+
+// MaxStatusChecks は checks に載せる運用イベントの最大件数。
+const MaxStatusChecks = 50
+
+// Status は管理状態を返す。admin 以外は ErrNotAdmin。
+// 【仮定】ops_event の kind は self_check / backup(成功)と self_check_failed / backup_failed(失敗)。
+func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminStatus, error) {
+	if admin.Role != "admin" {
+		return AdminStatus{}, ErrNotAdmin
+	}
+	q := s.st.R
+	var out AdminStatus
+	var err error
+	if out.SchemaVersion, err = q.SchemaVersion(ctx); err != nil {
+		return out, err
+	}
+	evs, err := q.ListOpsEvents(ctx, 0, 1000)
+	if err != nil {
+		return out, err
+	}
+	out.Checks = []StatusCheck{}
+	for _, e := range evs { // 新しい順
+		base, ok := strings.CutSuffix(e.Kind, "_failed")
+		if base != "self_check" && base != "backup" {
+			continue
+		}
+		c := StatusCheck{TS: e.TS, Kind: base, OK: !ok, Detail: e.Detail}
+		if len(out.Checks) < MaxStatusChecks {
+			out.Checks = append(out.Checks, c)
+		}
+		if base == "backup" && out.LastBackup == nil {
+			cc := c
+			out.LastBackup = &cc
+		}
+	}
+	if out.Members, err = q.ListMembers(ctx); err != nil {
+		return out, err
+	}
+	out.Devices = []store.Device{}
+	for _, m := range out.Members {
+		ds, err := q.ListDevices(ctx, m.ID)
+		if err != nil {
+			return out, err
+		}
+		out.Devices = append(out.Devices, ds...)
+	}
+	return out, nil
+}
