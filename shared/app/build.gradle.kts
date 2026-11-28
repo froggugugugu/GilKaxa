@@ -9,6 +9,38 @@ plugins {
 // 静的リンクにして libsodium(shared/crypto の cinterop)と SQLite ドライバを成果物に含める。
 val gkxAppXcf = XCFramework("GkxApp")
 
+// protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため。shared/sync と同じ仕組み)。
+// 正は JSON(手で編集しない)。復元の宣言の検証・確認コード(T74)のテストが使う。
+val vectorNames = listOf("restore_declaration")
+val generateVectorSources = tasks.register("generateVectorSources") {
+    val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
+    val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
+    inputs.files(vectorNames.map { srcDir.file("$it.json") })
+    outputs.dir(outDir)
+    doLast {
+        fun esc(s: String) = buildString {
+            for (c in s) when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '$' -> append("\\$")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(c)
+            }
+        }
+        fun ident(n: String) = n.split('_').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
+        val dir = outDir.get().asFile.resolve("gkx/app").also { it.mkdirs() }
+        val body = vectorNames.joinToString("\n") { n ->
+            "    const val ${ident(n)}: String = \"${esc(srcDir.file("$n.json").asFile.readText())}\""
+        }
+        dir.resolve("AppVectorFiles.kt").writeText(
+            "package gkx.app\n\n// 自動生成(shared/app/build.gradle.kts の generateVectorSources)。protocol/vectors/*.json の内容。\n" +
+                "internal object AppVectorFiles {\n$body\n}\n",
+        )
+    }
+}
+
 kotlin {
     jvmToolchain(21)
     jvm()
@@ -27,6 +59,9 @@ kotlin {
             implementation(project(":shared:sync"))
             implementation(project(":shared:crypto"))
             implementation(project(":shared:platform"))
+        }
+        commonTest {
+            kotlin.srcDir(generateVectorSources)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

@@ -93,6 +93,11 @@ class FakeServer(
     /** true なら recover で role と admin_sign_wrap の対応を検査しない(不正なサーバーの再現)。 */
     var lenientAdminWrap = false
 
+    /** hello の系統の識別子(付録 B.3a)。復元されたサーバーの再現では [restoreEpoch] を上げ、[restoreDeclared] は false のまま。 */
+    var restoreId = "02a042af0c45928a2d88232371451b7d"
+    var restoreEpoch = 0L
+    var restoreDeclared = false
+
     override fun connect(serverUrl: String, fingerprint: String): ServerConnection {
         connectedTo = serverUrl to fingerprint
         val a = OnboardingApi(this, gkx.app.device.RandomNonceSource(), gkx.platform.ManualClock(1_800_000_000_000))
@@ -135,7 +140,7 @@ class FakeServer(
             if (v == null || v !in minProto..proto) return resp(426, "{\"error\":{\"code\":\"unsupported_proto\"},\"proto\":$proto,\"min_proto\":$minProto}")
         }
         return when {
-            p == "/v1/hello" -> resp(200, "{\"proto\":$proto,\"min_proto\":$minProto,\"server_id\":\"$serverId\",\"server_version\":\"0.1.0\"}")
+            p == "/v1/hello" -> resp(200, "{\"proto\":$proto,\"min_proto\":$minProto,\"server_id\":\"$serverId\",\"server_version\":\"0.1.0\",\"restore_epoch\":$restoreEpoch,\"restore_id\":\"$restoreId\",\"restore_declared\":$restoreDeclared}")
             p.startsWith("/v1/invites/") -> redeem(r)
             p == "/v1/auth/challenge" -> challenge(r)
             p == "/v1/auth/enroll-device" -> enroll(r)

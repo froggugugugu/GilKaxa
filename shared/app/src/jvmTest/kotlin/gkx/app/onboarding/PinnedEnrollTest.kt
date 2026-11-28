@@ -47,7 +47,7 @@ class PinnedEnrollTest {
             httpsConfigurator = HttpsConfigurator(ctx)
             createContext("/v1/hello") { ex ->
                 helloCalls++
-                val body = """{"proto":1,"min_proto":1,"server_id":"srv-1","server_version":"0.1.0"}""".toByteArray()
+                val body = """{"proto":1,"min_proto":1,"server_id":"srv-1","server_version":"0.1.0","restore_epoch":0,"restore_id":"02a042af0c45928a2d88232371451b7d","restore_declared":false}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, body.size.toLong())
                 ex.responseBody.use { it.write(body) }

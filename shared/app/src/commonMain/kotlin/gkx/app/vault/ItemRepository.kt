@@ -14,7 +14,9 @@ import gkx.domain.VaultRole
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
 import gkx.storage.LocalDb
+import gkx.storage.OrphanState
 import gkx.storage.OutboxKind
+import gkx.storage.RestoreOrphanRecord
 import gkx.storage.VaultKind
 import gkx.sync.PendingKind
 
@@ -57,9 +59,30 @@ class ItemView(
      * [failure] が [ItemReadFailure.AUTHENTICATION_FAILED]、このフラグも true。
      */
     val integrityWarning: Boolean = false,
+    /**
+     * true なら、サーバーの復元のあとで送り直さなかった「復元前の版」がこのアイテムに残っている(印。付録 B.3a の 3)。
+     * 復元後に誰かが先に書いたため、表示しているのはサーバーの現在の版。UI は目印を出し、
+     * [ItemRepository.preRestoreVersions] から選ばせる([ItemRepository.restorePreRestoreVersion] / [ItemRepository.keepCurrentVersion])。
+     */
+    val restoreMarked: Boolean = false,
 ) {
-    override fun toString(): String = "ItemView($vaultId/$itemId v$version deleted=$deleted pending=$isPending)"
+    override fun toString(): String = "ItemView($vaultId/$itemId v$version deleted=$deleted pending=$isPending marked=$restoreMarked)"
 }
+
+/**
+ * 「復元前の版」(サーバーの復元で退避した、復元点より後の確定版。付録 B.3a)の表示用の写し。
+ * [orphanId] で [ItemRepository.restorePreRestoreVersion] に渡す。[view] の版番号・更新者・更新日時は復元前の値のまま
+ * ([ItemView.isPending] は false)。[marked] は印の付いた(利用者が選ぶ)版、false は送り直し済みで参考に残している版。
+ */
+class PreRestoreVersion(val orphanId: Long, val view: ItemView, val marked: Boolean) {
+    override fun toString(): String = "PreRestoreVersion($orphanId, $view, marked=$marked)"
+}
+
+/** 印の付いたアイテム(復元前の版が残っていて、利用者の選択を待つ)。[current] はサーバーの現在の版(無い・削除済みなら null)。 */
+class RestoreMarkedItem(val vaultId: String, val itemId: String, val current: ItemView?, val preRestoreCount: Int)
+
+/** 印の付いた復元前の版が無い(処理済み・別のアイテム)。 */
+class PreRestoreVersionNotFoundException(id: Long) : NoSuchElementException("印の付いた復元前の版が無い: $id")
 
 /**
  * 恒久的に拒否されて(`viewer_cannot_write` / `not_member` / `not_found` など)キューに残っている「送信できなかった変更」。UI は T53。
@@ -137,20 +160,22 @@ class ItemRepository(
         session.touch()
         val versions = effectiveVersions(vaultId, itemId)
         if (versions.isEmpty() || versions.last().deleted) return null
+        val marked = isRestoreMarked(vaultId, itemId)
         var skipped = false
         for (r in versions.asReversed()) {
             if (r.deleted) return null // 検証に失敗した版の下は削除済み: 削除のまま扱う
-            val v = view(r, integrityWarning = skipped)
+            val v = view(r, integrityWarning = skipped, marked = marked)
             if (v.failure != ItemReadFailure.AUTHENTICATION_FAILED) return v
             skipped = true
         }
-        return view(versions.last(), integrityWarning = true)
+        return view(versions.last(), integrityWarning = true, marked = marked)
     }
 
     /** 履歴(新しい版が先頭)。削除の版も含む。確定版と未送信のローカル版を含み、復号して返す。 */
     fun history(vaultId: String, itemId: String): List<ItemView> {
         session.touch()
-        return effectiveVersions(vaultId, itemId).asReversed().map { view(it) }
+        val marked = isRestoreMarked(vaultId, itemId)
+        return effectiveVersions(vaultId, itemId).asReversed().map { view(it, marked = marked) }
     }
 
     /** 恒久的に拒否されて送れなかった変更(キューに残っている)。古い順。 */
@@ -192,6 +217,71 @@ class ItemRepository(
         val target = db.outbox.all().firstOrNull { it.id == id && it.lastError != null } ?: return@transaction false
         db.outbox.ack(target.id)
         true
+    }
+
+    // ---- サーバー復元後の印(付録 B.3a の 3。送り直しの計画は RestoreResyncPlanner) ----
+
+    /** 印の付いたアイテム(復元前の版が残り、利用者の選択を待つもの)。現在の版が無い(削除済み・サーバーに無い)アイテムも含む。 */
+    fun restoreMarkedItems(): List<RestoreMarkedItem> {
+        session.touch()
+        return db.restoreOrphans().filter { it.state == OrphanState.Marked }
+            .groupBy { it.vaultId to it.itemId }
+            .map { (k, os) -> RestoreMarkedItem(k.first, k.second, get(k.first, k.second), os.size) }
+            .sortedWith(compareBy({ it.vaultId }, { it.itemId }))
+    }
+
+    /** アイテムの「復元前の版」(新しい版が先頭)。元の版番号で復号して返す。印の付いた版と送り直し済みの版を含む。 */
+    fun preRestoreVersions(vaultId: String, itemId: String): List<PreRestoreVersion> {
+        session.touch()
+        return db.restoreOrphans().filter { it.vaultId == vaultId && it.itemId == itemId && it.state != OrphanState.Pending }
+            .sortedWith(compareByDescending<RestoreOrphanRecord> { it.version }.thenByDescending { it.id })
+            .map { o ->
+                val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt)
+                PreRestoreVersion(o.id, view(r), o.state == OrphanState.Marked)
+            }
+    }
+
+    /**
+     * 「現在の版のままにする」: 印を解消する(利用者が明示的に選んだときだけ呼ぶ)。印の付いた復元前の版を退避から消す
+     * (付録 B.3a「利用者が解決するまで保持」)。消した件数を返す(印が無ければ 0)。
+     */
+    fun keepCurrentVersion(vaultId: String, itemId: String): Int {
+        session.touch()
+        return db.transaction {
+            val marked = db.restoreOrphans().filter { it.vaultId == vaultId && it.itemId == itemId && it.state == OrphanState.Marked }
+            for (o in marked) db.removeRestoreOrphan(o.id)
+            marked.size
+        }
+    }
+
+    /**
+     * 「復元前の版を新しい版として送る」: 印の付いた版 [orphanId] の内容を、現在の最新版の次の版として積む(送信は同期が行う)。
+     * 削除の版なら、現在の版を削除する(すでに無ければ何も積まない)。そのあとアイテムの印を解消する(印の付いた版を退避から消す)。
+     * 書き込み権限が無ければ [VaultPermissionException]、印の付いた版でなければ [PreRestoreVersionNotFoundException]、
+     * 復号できなければ [IllegalStateException](何も書かない)。
+     */
+    fun restorePreRestoreVersion(orphanId: Long) {
+        val o = db.restoreOrphans().firstOrNull { it.id == orphanId && it.state == OrphanState.Marked }
+            ?: throw PreRestoreVersionNotFoundException(orphanId)
+        requireWritable(o.vaultId, if (o.deleted) VaultAction.DELETE else VaultAction.WRITE)
+        val latest = effectiveVersions(o.vaultId, o.itemId).lastOrNull()
+        val content = if (o.deleted) {
+            null
+        } else {
+            val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt)
+            view(r).content ?: throw IllegalStateException("復元前の版を開けない")
+        }
+        db.transaction {
+            val base = latest?.version ?: 0L
+            when {
+                content != null -> append(o.vaultId, o.itemId, base + 1, base, OutboxKind.ItemPut, content)
+                latest != null && !latest.deleted -> append(o.vaultId, o.itemId, base + 1, base, OutboxKind.ItemDelete, null)
+                else -> Unit // すでに無い: 削除のまま
+            }
+            for (m in db.restoreOrphans()) {
+                if (m.vaultId == o.vaultId && m.itemId == o.itemId && m.state == OrphanState.Marked) db.removeRestoreOrphan(m.id)
+            }
+        }
     }
 
     /** 個人保管庫の ID(自分がメンバーである個人保管庫)。無ければ [NoPersonalVaultException]。 */
@@ -244,7 +334,10 @@ class ItemRepository(
         }
     }
 
-    private fun view(r: ItemVersionRecord, integrityWarning: Boolean = false): ItemView {
+    private fun isRestoreMarked(vaultId: String, itemId: String): Boolean =
+        db.restoreOrphans().any { it.vaultId == vaultId && it.itemId == itemId && it.state == OrphanState.Marked }
+
+    private fun view(r: ItemVersionRecord, integrityWarning: Boolean = false, marked: Boolean = false): ItemView {
         var content: ItemContent? = null
         var failure: ItemReadFailure? = null
         if (!r.deleted) {
@@ -262,7 +355,7 @@ class ItemRepository(
                 }
             }
         }
-        return ItemView(r.vaultId, r.itemId, r.version, content, failure, r.deleted, r.authorMember, r.createdAt, r.seq == null, integrityWarning)
+        return ItemView(r.vaultId, r.itemId, r.version, content, failure, r.deleted, r.authorMember, r.createdAt, r.seq == null, integrityWarning, marked)
     }
 }
 

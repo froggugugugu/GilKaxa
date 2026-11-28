@@ -72,6 +72,27 @@ data class RestoreRewind(
     val newDeclaredAtFloor: Long,
 )
 
+/** [ResyncPlanner.replan] の結果。 */
+sealed interface ReplanResult {
+    /**
+     * 退避が残るアイテムをすべて処理した(付録 B.3a の 3)。[resent] は自分の最新の退避を送り直しとして Outbox に入れた数、
+     * [rebased] は未送信の変更をサーバーの最新版の上に作り直した数、[marked] は送らずに印を付けた数(アイテム単位)。
+     */
+    class Done(val resent: Int, val marked: Int, val rebased: Int) : ReplanResult
+
+    /** ロック中で復号できない。段階は [ResyncPhase.REPLAN] のまま残し、解除後の同期で続きから行う。 */
+    data object Locked : ReplanResult
+}
+
+/**
+ * 送り直しの計画の差し込み口(付録 B.3a「巻き戻しと送り直し」の 3)。復号が要るので実体は app 層(`RestoreResyncPlanner`)。
+ * 同期エンジンは、段階が [ResyncPhase.REPLAN] のとき pull の後・push の前に呼ぶ(計画で Outbox を整えてから送る)。
+ * 同じ状態で二度呼ばれても同じ結果になること(処理済みの退避は飛ばす)。
+ */
+fun interface ResyncPlanner {
+    fun replan(): ReplanResult
+}
+
 /** [PayloadRebaser.rebase] の結果。 */
 sealed interface RebaseResult {
     /** 版 `newVersion` 用に暗号化し直した blob。 */

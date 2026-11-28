@@ -18,6 +18,7 @@ import gkx.sync.HttpRequestData
 import gkx.sync.HttpResponseData
 import gkx.sync.NonceSource
 import gkx.sync.RequestSigner
+import gkx.sync.RestoreGuard
 import gkx.sync.SyncEngine
 import gkx.sync.Transport
 import kotlin.coroutines.Continuation
@@ -66,6 +67,8 @@ class Device(
     private val dir: String = TestDirs.newTempDir(),
     seeded: Boolean = true,
     inheritKeysFrom: Device? = null,
+    /** 復元の宣言の検証。既定は「常に偽」(復元を扱わないテスト)。本物は `gkx.app.device.restoreGuard`。 */
+    private val restoreGuard: RestoreGuard = RestoreGuard(TEST_SERVER_ID) { false },
 ) {
     val keys = KeyHierarchy()
     val clock = ManualClock(startMillis)
@@ -101,8 +104,10 @@ class Device(
         repo = ItemRepository(db, session, clock, keys, newId = { uuid(900_000 + (memberId.hashCode() and 0xff) * 1000 + ++idCounter) })
         store = LocalSyncStore(db, memberId, clock)
         val api = ApiClient(server, FakeSigner(memberId), CountingNonces(), clock)
-        // 復元の宣言の検証(T74 で app の実体を繋ぐ)はこのテストでは使わない: 宣言は常に偽として扱う
-        engine = SyncEngine(api, store, clock, ItemPayloadRebaser(db, session, keys), gkx.sync.RestoreGuard(TEST_SERVER_ID) { false })
+        engine = SyncEngine(
+            api, store, clock, ItemPayloadRebaser(db, session, keys), restoreGuard,
+            planner = RestoreResyncPlanner(db, session, clock, keys),
+        )
     }
 
     fun sync() = runSync { engine.syncOnce() }
@@ -110,7 +115,10 @@ class Device(
     /** アプリの再起動を模す: DB を閉じて同じファイルを開き直す(鍵・セッションも作り直す)。 */
     fun restart(server: MockServer): Device {
         db.close()
-        return Device(memberId, server, sharedVk, sharedRole, personalVault, clock.nowEpochMillis(), dir = dir, seeded = false, inheritKeysFrom = this)
+        return Device(
+            memberId, server, sharedVk, sharedRole, personalVault, clock.nowEpochMillis(), dir = dir, seeded = false, inheritKeysFrom = this,
+            restoreGuard = restoreGuard,
+        )
     }
 }
 
@@ -120,7 +128,8 @@ class Device(
  */
 @OptIn(ExperimentalEncodingApi::class)
 class MockServer : Transport {
-    val ledger = VersionLedger()
+    var ledger = VersionLedger()
+        private set
     val roles = HashMap<String, VaultRole>()
     var online = true
     var now = 1_800_000_000L
@@ -138,13 +147,54 @@ class MockServer : Transport {
     private class Logged(val itemId: String, val v: ItemVersion)
     private val log = ArrayList<Logged>()
 
+    // --- 系統の識別子と復元の宣言(付録 B.3a) ---
+    var restoreId = TEST_RESTORE_ID
+    var restoreEpoch = 0L
+    var restoreBaseId: String? = null
+    var restoreHeadSeq: Long? = null
+
+    /** `GET /v1/restore-declaration` の本文(null なら 404)。`POST /v1/admin/restore-declaration` が置き換える。 */
+    var declaration: String? = null
+
+    /** 管理者の端末(`/v1/admin` を使える端末)。 */
+    val admins = HashSet<String>()
+    val requests = ArrayList<HttpRequestData>()
+
+    private fun restoreFields() = """"restore_epoch":$restoreEpoch,"restore_id":"$restoreId","restore_declared":${declaration != null}"""
+
+    /**
+     * `gilkaxad restore` の模擬: seq [headSeq] までのバックアップに戻し、新しい [newRestoreId] を作る(宣言は無い)。
+     * 版管理はバックアップに入っていた変更を順に作り直して再現する(seq も同じ値になる)。
+     */
+    fun restoreFromBackup(headSeq: Long, newRestoreId: String) {
+        val kept = log.filter { it.v.seq <= headSeq }
+        log.clear()
+        ledger = VersionLedger()
+        for (e in kept) {
+            val r = if (e.v.deleted) ledger.delete(VaultRole.EDITOR, e.itemId, e.v.version - 1, e.v.createdAt)
+            else ledger.put(VaultRole.EDITOR, e.itemId, e.v.version - 1, e.v.blob, e.v.createdAt)
+            check(r is VersionLedger.Outcome.Ok && r.seq == e.v.seq) { "バックアップを再現できない" }
+            log += e
+        }
+        restoreBaseId = restoreId
+        restoreId = newRestoreId
+        restoreEpoch++
+        restoreHeadSeq = headSeq
+        declaration = null
+    }
+
+    /** サーバーの確定版(新しい順)。 */
+    fun history(itemId: String): List<ItemVersion> = ledger.history(itemId)
+
     override suspend fun send(request: HttpRequestData): HttpResponseData {
         if (!online) throw RuntimeException("offline")
+        requests += request
         val path = request.pathAndQuery.substringBefore('?')
         val query = request.pathAndQuery.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
             .associate { it.substringBefore('=') to it.substringAfter('=') }
-        if (path == "/v1/hello") return json(200, """{"proto":1,"min_proto":1,"server_id":"$TEST_SERVER_ID","server_version":"0.1.0",$RESTORE_FIELDS}""")
+        if (path == "/v1/hello") return json(200, """{"proto":1,"min_proto":1,"server_id":"$TEST_SERVER_ID","server_version":"0.1.0",${restoreFields()}}""")
         val device = request.headers["X-GK-Device"] ?: return json(401, """{"error":{"code":"missing_auth_headers","message":"x"}}""")
+        if (path.startsWith("/v1/admin/") && device !in admins) return json(403, """{"error":{"code":"not_admin","message":"x"}}""")
         val role = roles[device] ?: VaultRole.EDITOR
         val itemMatch = Regex("^/v1/vaults/([^/]+)/items/([^/]+)$").find(path)
         if (itemMatch != null) {
@@ -154,6 +204,29 @@ class MockServer : Transport {
             }
         }
         return when {
+            path == "/v1/restore-declaration" && request.method == "GET" ->
+                declaration?.let { json(200, it) } ?: json(404, """{"error":{"code":"not_found","message":"x"}}""")
+            path == "/v1/admin/status" && request.method == "GET" -> json(
+                200,
+                """{"server_id":"$TEST_SERVER_ID","server_version":"0.1.0","schema_version":2,"proto":1,"checks":[],"last_recovery":null,""" +
+                    """"restore":{"restore_epoch":$restoreEpoch,"restore_id":"$restoreId","base_restore_id":${restoreBaseId?.let { "\"$it\"" } ?: "null"},""" +
+                    """"head_seq":${restoreHeadSeq ?: "null"},"restored_at":${if (restoreEpoch > 0) now else "null"},"declared":${declaration != null}},""" +
+                    """"members":[],"devices":[]}""",
+            )
+            path == "/v1/admin/restore-declaration" && request.method == "POST" -> {
+                // 契約どおり meta との一致だけを確かめる(署名は検証しない)
+                val text = request.body.decodeToString()
+                fun field(k: String) = Regex("\"$k\":\"?([^,\"}]*)").find(text)?.groupValues?.get(1)
+                when {
+                    restoreEpoch == 0L -> json(409, """{"error":{"code":"not_restored","message":"x"}}""")
+                    field("server_id") != TEST_SERVER_ID || field("restore_id") != restoreId || field("base_restore_id") != restoreBaseId ||
+                        field("head_seq")?.toLongOrNull() != restoreHeadSeq -> json(409, """{"error":{"code":"restore_mismatch","message":"x"}}""")
+                    else -> {
+                        declaration = text
+                        json(200, text)
+                    }
+                }
+            }
             path == "/v1/sync" -> {
                 val since = query["since"]?.toLong() ?: 0L
                 val limit = query["limit"]?.toInt() ?: 200
@@ -161,7 +234,7 @@ class MockServer : Transport {
                 val page = all.take(limit)
                 val cursor = page.lastOrNull()?.v?.seq ?: since
                 val changes = page.joinToString(",") { """{"seq":${it.v.seq},"kind":"item","vault_id":"$SHARED","item":${itemJson(it.itemId, it.v)}}""" }
-                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},$RESTORE_FIELDS,"members":[]}""")
+                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},${restoreFields()},"members":[]}""")
             }
             itemMatch != null && request.method == "PUT" -> {
                 val id = itemMatch.groupValues[2]
@@ -200,4 +273,5 @@ class MockServer : Transport {
 
 // 契約(protocol/openapi.yaml)の hello / sync に必須の系統の識別子(付録 B.3a)。このテストのサーバーは復元しない。
 const val TEST_SERVER_ID = "f64490f05c6453fac7cc2d8e76b77683"
-const val RESTORE_FIELDS = "\"restore_epoch\":0,\"restore_id\":\"02a042af0c45928a2d88232371451b7d\",\"restore_declared\":false"
+const val TEST_RESTORE_ID = "02a042af0c45928a2d88232371451b7d"
+const val RESTORE_FIELDS = "\"restore_epoch\":0,\"restore_id\":\"$TEST_RESTORE_ID\",\"restore_declared\":false"

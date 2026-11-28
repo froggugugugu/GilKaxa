@@ -98,6 +98,10 @@ class SyncReport(
     val orphansRemaining: Int = 0,
     /** 再同期の段階。[ResyncPhase.REPLAN] なら pull は済み、送り直しの計画が未完了。 */
     val resyncPhase: ResyncPhase = ResyncPhase.NONE,
+    /** 今回の送り直しの計画で、自分の最新の退避を送り直しとして Outbox に入れたアイテムの数(付録 B.3a の 3)。 */
+    val resent: Int = 0,
+    /** 今回の送り直しの計画で、送らずに印を付けたアイテムの数(復元後に誰かが先に書いていた等)。 */
+    val marked: Int = 0,
 )
 
 /**
@@ -122,6 +126,11 @@ class SyncEngine(
     private val maxConflictRetries: Int = 5,
     private val pageLimit: Int = 200,
     private val clientProto: Int = CLIENT_PROTO,
+    /**
+     * 送り直しの計画(付録 B.3a の 3。app 層の実体)。段階が [ResyncPhase.REPLAN] なら pull の後・push の前に呼ぶ。
+     * null なら呼ばない(段階は [ResyncPhase.REPLAN] のまま残り、push はそのまま行う。T73 までの動作)。
+     */
+    private val planner: ResyncPlanner? = null,
 ) {
     private val mutex = Mutex()
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.NeverSynced)
@@ -166,9 +175,11 @@ class SyncEngine(
         var deferred = 0
         var rewound = 0
         var reclaimed = 0
+        var resent = 0
+        var marked = 0
         val warnings = ArrayList<String>()
         fun report(status: SyncStatus, rejectedTotal: Int, orphans: Int, phase: ResyncPhase) =
-            SyncReport(status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase)
+            SyncReport(status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase, resent, marked)
     }
 
     private suspend fun run(c: Counters): SyncStatus {
@@ -190,6 +201,8 @@ class SyncEngine(
         }
         // 3) pull
         pull(c)?.let { return it }
+        // 3a) 送り直しの計画(付録 B.3a の 3)。push の前に行う: 未送信の変更の土台の付け替えと、送り直しを Outbox に入れてから送る
+        replan(c)?.let { return it }
         // 4) push
         push(c)?.let { return it }
         val now = clock.nowEpochMillis()
@@ -250,6 +263,27 @@ class SyncEngine(
     }
 
     private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000
+
+    /**
+     * 段階が [ResyncPhase.REPLAN] なら送り直しの計画を行う。済めば段階を [ResyncPhase.NONE] にして null(続けて push)。
+     * ロック中で計画できなければ push もしない(未送信の変更を、復元前の土台のまま送らないため)。Outbox は残る。
+     */
+    private fun replan(c: Counters): SyncStatus? {
+        val p = planner ?: return null
+        if (store.restoreState().phase != ResyncPhase.REPLAN) return null
+        return when (val r = p.replan()) {
+            is ReplanResult.Done -> {
+                c.resent += r.resent
+                c.marked += r.marked
+                store.setResyncPhase(ResyncPhase.NONE)
+                null
+            }
+            ReplanResult.Locked -> {
+                c.deferred += store.pendingChanges().size
+                SyncStatus.Incomplete(clock.nowEpochMillis(), rejectedTotal(), c.deferred)
+            }
+        }
+    }
 
     private fun regress(headSeq: Long, cursor: Long) =
         SyncStatus.RollbackSuspected("サーバーの seq($headSeq)が自分のカーソル($cursor)より小さい", RestoreRejectReason.HEAD_SEQ_REGRESS)

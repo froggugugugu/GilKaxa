@@ -19,6 +19,9 @@ import gkx.sync.SignedCaller
 import gkx.sync.enumStr
 import gkx.sync.uuid
 import gkx.sync.Transport
+import gkx.sync.bool
+import gkx.sync.nonNegative
+import gkx.sync.restoreHex
 
 /** `POST /v1/invites/{token}/redeem` の本文(`RedeemRequest`)。バイト列は送信時に Base64 にする。 */
 class RedeemRequest(
@@ -89,9 +92,16 @@ class OnboardingApi(
 ) {
     private val caller = SignedCaller(transport, nonces, clock, proto, isPinFailure)
 
-    /** `GET /v1/hello`(認証・`X-GK-Proto` なし)。 */
+    /**
+     * `GET /v1/hello`(認証・`X-GK-Proto` なし)。系統の識別子 `restore_*`(付録 B.3a)も契約どおり必須として読む
+     * (導入・新端末登録・復旧の直後に、サーバーの `restore_id` をそのまま採用するため)。`restore_id` が正規形でなければ
+     * `MalformedResponse`。`server_id` は QR / キットの `sid` と比べるだけなので形は問わない。
+     */
     suspend fun hello(): ApiResult<HelloInfo> = call("GET", "/v1/hello", ByteArray(0), signer = null, sendProto = false) { o ->
-        HelloInfo(o.long("proto").toInt(), o.long("min_proto").toInt(), o.str("server_id"), o.str("server_version"))
+        HelloInfo(
+            o.long("proto").toInt(), o.long("min_proto").toInt(), o.str("server_id"), o.str("server_version"),
+            o.nonNegative("restore_epoch"), o.restoreHex("restore_id"), o.bool("restore_declared"),
+        )
     }
 
     /** 登録する端末の署名鍵で署名する([signer] はまだ未登録の端末の署名器)。 */

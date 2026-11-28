@@ -36,6 +36,13 @@ class FakeAdminServer : Transport {
     val devices = LinkedHashMap<String, SrvDevice>()
     var lastRecoveryJson: String? = null
     var invitesIssued = 0
+    var serverId = "srv-1"
+
+    /** admin status の `restore`(契約の `RestoreStatus`)。null なら項目を出さない(古い応答)。 */
+    var restoreJson: String? = null
+
+    /** `POST /v1/admin/restore-declaration` で受け取った本文。 */
+    val declarations = ArrayList<String>()
 
     init {
         members[ADMIN_ID] = SrvMember(ADMIN_ID, "管理者", "admin", ByteArray(32) { 1 }, "active", ByteArray(64) { 9 })
@@ -82,9 +89,14 @@ class FakeAdminServer : Transport {
                 d.status = "revoked"
                 resp(200, deviceJson(d))
             }
+            request.method == "POST" && path == "/v1/admin/restore-declaration" -> {
+                val body = request.body.decodeToString()
+                declarations += body
+                resp(200, body)
+            }
             request.method == "GET" && path == "/v1/admin/status" -> resp(
                 200,
-                "{\"server_id\":\"srv-1\",\"server_version\":\"0.1.0\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
+                "{\"server_id\":\"$serverId\"," + (restoreJson?.let { "\"restore\":$it," } ?: "") + "\"server_version\":\"0.1.0\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
                     "\"last_backup\":{\"ts\":1700000100,\"ok\":true}," +
                     (lastRecoveryJson?.let { "\"last_recovery\":$it," } ?: "") +
                     "\"members\":[${members.values.joinToString(",") { memberJson(it) }}]," +

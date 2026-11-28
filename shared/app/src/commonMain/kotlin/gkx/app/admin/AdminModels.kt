@@ -21,6 +21,21 @@ sealed interface AdminError {
     /** 管理者が確認した指紋の単語列と、サーバーが今返している公開鍵の指紋が違う(公開鍵のすり替えの疑い)。 */
     data object FingerprintMismatch : AdminError
 
+    /** サーバーは一度も復元されていない(`restore_epoch` = 0。409 `not_restored`)。宣言するものが無い。 */
+    data object NotRestored : AdminError
+
+    /**
+     * 宣言の内容がサーバーの現在の復元と一致しない(409 `restore_mismatch`)、または確認コードを計算した後に
+     * サーバーの復元の値が変わった。画面を取り直して確認コードを見比べ直す。
+     */
+    data object RestoreMismatch : AdminError
+
+    /** 管理者が確かめた確認コードが、端末が計算した確認コードと違う(承認していない宣言には署名しない)。 */
+    data object ConfirmCodeMismatch : AdminError
+
+    /** 管理画面の `server_id` が端末の固定値と違う(別のサーバー)。 */
+    data object ServerIdMismatch : AdminError
+
     data class InvalidInput(val field: String) : AdminError
     data class Api(val error: ApiError) : AdminError
 }
@@ -67,6 +82,21 @@ class AdminStatusInfo(
     val devices: List<AdminDevice>,
     val lastBackup: BackupSummary?,
     val lastRecovery: RecoverySummary?,
+    /** 直近の復元(契約の `restore`。付録 B.3a)。古いサーバーの応答に無ければ null。 */
+    val restore: RestoreStatusInfo? = null,
+)
+
+/**
+ * 直近の復元の状態(契約の `RestoreStatus`)。一度も復元していなければ [restoreEpoch] = 0 で、
+ * [baseRestoreId] / [headSeq] / [restoredAt] は null。[declared] は現在の `restore_id` の宣言が登録済みか。
+ */
+class RestoreStatusInfo(
+    val restoreEpoch: Long,
+    val restoreId: String,
+    val baseRestoreId: String?,
+    val headSeq: Long?,
+    val restoredAt: Long?,
+    val declared: Boolean,
 )
 
 /** 招待を作るときに QR へ入れるサーバーの識別(管理者端末が接続している先。信頼の起点は QR で固定する)。 */

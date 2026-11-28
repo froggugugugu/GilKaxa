@@ -21,6 +21,9 @@ import gkx.domain.PersonalKeys
 import gkx.sync.ApiError
 import gkx.sync.ApiResult
 import gkx.sync.CLIENT_PROTO
+import gkx.sync.HelloInfo
+import gkx.platform.Clock
+import gkx.platform.SystemClock
 
 /**
  * 導入・新端末登録・再設定が完了した時点でアプリが受け取る鍵と識別子。秘密を含むので、受け取った側が Keychain 等へ
@@ -42,12 +45,23 @@ class EnrolledAccount(
     val serverUrl: String,
     val fingerprint: String,
     val serverId: String,
+    /**
+     * サーバーの系統の識別子と下限(付録 B.3a)。端末の DB を開いたら同期の前に [InitialRestoreLineage.applyTo] する。
+     * hello に `restore_id` が無かった(契約外)場合だけ null。
+     */
+    val restoreLineage: InitialRestoreLineage? = null,
 ) {
     fun wipe() {
         Wipe.wipe(personalSecretKey)
         adminSignSeed?.let { Wipe.wipe(it) }
     }
 }
+
+/** 鍵の所有はそのまま(写さない)で、系統の保存値だけを付けた [EnrolledAccount]。 */
+internal fun EnrolledAccount.withLineage(lineage: InitialRestoreLineage?): EnrolledAccount = EnrolledAccount(
+    memberId, deviceId, role, status, personalPublicKey, personalSecretKey, adminSignSeed, trustedAdminSignPk,
+    personalVaultId, serverUrl, fingerprint, serverId, lineage,
+)
 
 /**
  * 応答を失った登録(redeem)の保留分。サーバーに登録済みかもしれないので、鍵と送信した要求をそのまま保持する
@@ -75,6 +89,7 @@ class EnrollSession internal constructor(
     val invite: InviteQr,
     internal val connection: ServerConnection,
     internal val secretKey: ByteArray,
+    internal val hello: HelloInfo? = null,
 ) {
     internal var pending: PendingRegistration? = null
 
@@ -106,6 +121,8 @@ class EnrollUseCase(
     private val deviceKeys: DeviceKeyVault,
     private val random: RandomSource = SystemRandom,
     private val kdfParams: KdfParams = KdfParams.DEFAULT,
+    /** 導入時刻(系統の下限 = 導入時刻 − 86400 秒。付録 B.3a)。 */
+    private val clock: Clock = SystemClock,
 ) {
     /** QR を解析し、接続(指紋)を固定して hello で規約・server_id を確認し、SK を生成する。 */
     suspend fun connect(qrText: String): OnboardingResult<EnrollSession> {
@@ -113,11 +130,11 @@ class EnrollUseCase(
             is InviteQrResult.Invalid -> return fail(OnboardingError.InvalidInvite(p.reason))
             is InviteQrResult.Ok -> p.qr
         }
-        val conn = when (val r = establish(connector, qr.serverUrl, qr.fingerprint, qr.serverId)) {
+        val (conn, hello) = when (val r = establishWithHello(connector, qr.serverUrl, qr.fingerprint, qr.serverId)) {
             is OnboardingResult.Err -> return r
             is OnboardingResult.Ok -> r.value
         }
-        return OnboardingResult.Ok(EnrollSession(qr, conn, SecretKeyCodec.generate(random)))
+        return OnboardingResult.Ok(EnrollSession(qr, conn, SecretKeyCodec.generate(random), hello))
     }
 
     /**
@@ -277,6 +294,7 @@ class EnrollUseCase(
             personalPublicKey = p.personal.publicKey, personalSecretKey = p.personal.secretKey,
             adminSignSeed = p.adminSeed, trustedAdminSignPk = p.adminPk, personalVaultId = req.personalVaultId,
             serverUrl = invite.serverUrl, fingerprint = invite.fingerprint, serverId = invite.serverId,
+            restoreLineage = session.hello?.let { InitialRestoreLineage.from(it, clock) },
         )
         val kit = RecoveryKit(
             invite.serverUrl, invite.fingerprint, invite.serverId, req.memberId,

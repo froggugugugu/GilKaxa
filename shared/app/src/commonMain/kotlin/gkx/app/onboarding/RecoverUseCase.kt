@@ -20,6 +20,8 @@ import gkx.crypto.Wipe
 import gkx.sync.ApiError
 import gkx.sync.ApiResult
 import gkx.sync.CLIENT_PROTO
+import gkx.platform.Clock
+import gkx.platform.SystemClock
 
 /**
  * マスターパスワードの忘却からの復旧(FR-009 / FR-014。ARCH 付録 A.4「マスターパスワードの忘却からの復旧」)。
@@ -39,6 +41,8 @@ class RecoverUseCase(
     private val deviceKeys: DeviceKeyVault,
     private val random: RandomSource = SystemRandom,
     private val kdfParams: KdfParams = KdfParams.DEFAULT,
+    /** 復旧時刻(系統の下限 = 復旧時刻 − 86400 秒。付録 B.3a)。 */
+    private val clock: Clock = SystemClock,
 ) {
     /**
      * 信頼の起点(管理者の署名公開鍵。A.5)はキットの `ak`([KitConnectInfo.adminSignPk])。`trustedAdminSignPk` に入れて返す。
@@ -65,12 +69,16 @@ class RecoverUseCase(
         try {
             if (dev.isEmpty() || dev.length > 100) return fail(OnboardingError.InvalidInput("device_name"))
             if (pw.isEmpty()) return fail(OnboardingError.EmptyPassword)
-            val conn = when (val r = establish(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
+            // 復旧は同期を使わない: サーバーが復元されて宣言が無い(RestorePending)間でも成功し、サーバーの系統をそのまま採用する
+            val (conn, hello) = when (val r = establishWithHello(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
                 is OnboardingResult.Err -> return r
                 is OnboardingResult.Ok -> r.value
             }
             try {
-                return doRecover(conn, kit, sk, rc, pw, dev, expectedAdminSignPk)
+                return when (val r = doRecover(conn, kit, sk, rc, pw, dev, expectedAdminSignPk)) {
+                    is OnboardingResult.Err -> r
+                    is OnboardingResult.Ok -> OnboardingResult.Ok(r.value.withLineage(InitialRestoreLineage.from(hello, clock)))
+                }
             } finally {
                 conn.close()
             }

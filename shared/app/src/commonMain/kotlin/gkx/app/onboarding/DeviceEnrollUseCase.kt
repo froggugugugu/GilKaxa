@@ -17,6 +17,8 @@ import gkx.domain.KeyHierarchy
 import gkx.sync.ApiError
 import gkx.sync.ApiResult
 import gkx.sync.CLIENT_PROTO
+import gkx.platform.Clock
+import gkx.platform.SystemClock
 
 /**
  * 新端末の登録(FR-014 / A.4 の「新端末の登録」/ A-01 の管理者の新端末)。
@@ -29,9 +31,11 @@ class DeviceEnrollUseCase internal constructor(
     private val random: RandomSource,
     /** サーバーが返した `kdf_params` を受け入れるか。本番は `KdfParams.isAcceptable`(テストだけが軽い値を通すために差し替える)。 */
     private val acceptKdf: (KdfParams) -> Boolean,
+    /** 登録時刻(系統の下限 = 登録時刻 − 86400 秒。付録 B.3a)。 */
+    private val clock: Clock = SystemClock,
 ) {
-    constructor(connector: ServerConnector, deviceKeys: DeviceKeyVault, random: RandomSource = SystemRandom) :
-        this(connector, deviceKeys, random, KdfParams::isAcceptable)
+    constructor(connector: ServerConnector, deviceKeys: DeviceKeyVault, random: RandomSource = SystemRandom, clock: Clock = SystemClock) :
+        this(connector, deviceKeys, random, KdfParams::isAcceptable, clock)
 
     /**
      * 信頼の起点(管理者の署名公開鍵。A.5)はキットの `ak`([KitConnectInfo.adminSignPk])。`trustedAdminSignPk` に入れて返す。
@@ -57,12 +61,15 @@ class DeviceEnrollUseCase internal constructor(
             return fail(OnboardingError.EmptyPassword)
         }
         try {
-            val conn = when (val r = establish(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
+            val (conn, hello) = when (val r = establishWithHello(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
                 is OnboardingResult.Err -> return r
                 is OnboardingResult.Ok -> r.value
             }
             try {
-                return doEnroll(conn, kit, sk, pw, dev, expectedAdminSignPk)
+                return when (val r = doEnroll(conn, kit, sk, pw, dev, expectedAdminSignPk)) {
+                    is OnboardingResult.Err -> r
+                    is OnboardingResult.Ok -> OnboardingResult.Ok(r.value.withLineage(InitialRestoreLineage.from(hello, clock)))
+                }
             } finally {
                 conn.close()
             }
