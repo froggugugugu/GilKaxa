@@ -66,7 +66,7 @@
 
 - サーバーのテストは `server/internal/*/*_test.go` に置く。ファジングは `make server-fuzz FUZZ_PKG=... FUZZ_TARGET=...`(`go test -fuzz` は 1 パッケージ・1 ターゲットしか指定できない)。
 - `make server-test` はリポジトリ全体を読み取り専用で `/repo` にマウントし、`server/` だけを書き込み可にする。テストは `protocol/vectors/` を `../../../` から読むため、この配置が前提。
-- iOS: `make ios-test`(Xcode と iPhone 17 のシミュレータが前提。`IOS_DEST` で変更)。共通部は `make ios-xcframework` で書き出した `GkxApp` を使う。XCUITest は T55 で追加。
+- iOS: `make ios-test`(Xcode と iPhone 17 のシミュレータが前提。`IOS_DEST` で変更)。共通部は `make ios-xcframework` で書き出した `GkxApp` を使う。XCUITest は `make ios-uitest`(DEBUG の起動引数 `-gkxLoopback 1` でプロセス内の模擬サーバー)と `make ios-uitest-server`(Docker の実 gilkaxad。無ければ Skip)。
 - 結合: `make interop-test` と `make restore-interop-test` は Docker 必須(無いと Skip で exit 0)。Docker があるのに結合が Skip された場合は Makefile が失敗にする。
 - `make server-fuzz-all` は `Makefile` の `FUZZ_ALL` を順に回す。Fuzz の対象を足したらそこへ足す。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。

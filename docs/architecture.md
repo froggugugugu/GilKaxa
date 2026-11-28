@@ -86,7 +86,7 @@ tools/                     # check-layers.sh など
 
 - **サーバー**: テストは対象パッケージと同じディレクトリに `*_test.go` として置く。ファジングは `*_fuzz_test.go`(`internal/auth`、`internal/api` など)。結合テストは `server/cmd/gilkaxad/integration_test.go` と `server/internal/api/*_test.go`(`httptest` と一時 SQLite)。
 - **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/iosTest` に置く。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
-- **iOS**: `apps/ios/Tests`(ViewModel と、共通部との橋渡し `*BridgeTests`)。共通部の `LoopbackServer`(DEBUG・テスト専用の模擬サーバー)で本物の `AppFactory` / `UnlockedVault` を通信なしで動かす。XCUITest(`apps/ios/UITests`)は T55 で追加。`make ios-test`。
+- **iOS**: `apps/ios/Tests`(ViewModel と、共通部との橋渡し `*BridgeTests`)。共通部の `LoopbackServer`(DEBUG・テスト専用の模擬サーバー)で本物の `AppFactory` / `UnlockedVault` を通信なしで動かす。XCUITest(`apps/ios/UITests`)は `LoopbackUITests`(5 シナリオ。`make ios-test` にも含まれ約 8 分)と `RealServerUITests`(`make ios-uitest-server` だけで動く)。`make ios-test`。
 - **結合**: `make interop-test` と `make restore-interop-test` は Docker 上の実 `gilkaxad` に Kotlin のクライアントを通す(`shared/sync/src/jvmTest/.../interop/`)。
 - **CI**: `.github/workflows/ci.yml` の `server` / `shared-ios` / `lockfiles`。
 - **ベクタ**: `protocol/vectors/` を Go と Kotlin の両方が読む。ベクタを変えたら両方のテストを実行する。

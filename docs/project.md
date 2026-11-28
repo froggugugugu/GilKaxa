@@ -7,7 +7,7 @@ GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成
 - **サーバー** `server/`(Go 1.26、単一バイナリ `gilkaxad`)。SQLite に暗号文だけを保存する同期サーバー。Tailscale 上でだけ待ち受ける
 - **共通部** `shared/`(Kotlin Multiplatform、JVM と iOS)。暗号コア・ドメイン・同期・ローカル DB
 
-- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。UITest の詳細は T55 で追加
+- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
 
 契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。
 
@@ -36,6 +36,8 @@ make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
 make ios-check           # apps/ios のハードコード色・URL 手入力欄の検査
+make ios-uitest          # XCUITest(Loopback の 5 シナリオ)
+make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 3 シナリオ(Docker が無ければ Skip)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
 make ci-lock-go          # CI 用。go mod tidy
 
@@ -103,5 +105,5 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 ## 制約事項
 
 - パスエイリアス: 該当なし(Go は `gilkaxa/server` モジュール、Kotlin は `gkx.*` パッケージ)
-- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。iOS の XCUITest は T55 で追加
+- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
 - Git Hooks: `project-config.md` §9 を参照

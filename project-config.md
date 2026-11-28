@@ -134,6 +134,8 @@ make ios-xcframework              # shared/app を XCFramework(GkxApp)に書き�
 make ios-build                    # xcodebuild build
 make ios-test                     # xcodebuild test
 make ios-check                    # ハードコード色・URL 手入力欄の検査
+make ios-uitest                   # XCUITest(Loopback の 5 シナリオ)
+make ios-uitest-server            # XCUITest を Docker の実 gilkaxad で(無ければ Skip)
 
 # CI 用のロックファイル再生成
 make ci-lock-gradle

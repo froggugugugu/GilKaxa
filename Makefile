@@ -29,7 +29,11 @@ IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
 .PHONY: help check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all
 
 help:
-	@echo "ターゲット: check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all"
+	@echo "検査:   check-layers shared-check-layers test-tools"
+	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all"
+	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
+	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
+	@echo "CI:     ci-lock-gradle ci-lock-go"
 
 # --- 依存方向の検査 ---
 # check-layers: apps/ から暗号への import + サーバー(Go)の依存方向(Docker の go list -deps)
