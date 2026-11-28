@@ -1,0 +1,280 @@
+{
+  "format_version": 1,
+  "kind": "request_signature",
+  "description": "リクエスト署名の canonical 形式とヘッダ値。Go のサーバーと Kotlin のクライアントが同じ canonical と署名を作る・検証できること。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `ts` / `proto` は整数(canonical には 10 進文字列として入る)。`nonce_b64` はヘッダの文字列そのまま canonical に入れる。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 B.1",
+    "libsodium crypto_sign_detached / crypto_sign_verify_detached"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "req-get-me-empty-body",
+      "description": "本文なし(sha256 は空列の値)の GET",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "GET",
+        "path_and_query": "/v1/me",
+        "body_hex": "",
+        "ts": 1796000000,
+        "nonce_b64": "CY8M7SUfN/8PLa8PmPbchw==",
+        "proto": 1,
+        "device_id": "3f5952a5-ffb5-49f8-afb5-c2f1e8415e7e",
+        "device_seed_hex": "1e07bf2f742f6c3132febb2cc796deb8cf4322f3a09e57a4a6d9ae4388aaa3d8"
+      },
+      "expected": {
+        "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_utf8": "GET\n/v1/me\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1796000000\nCY8M7SUfN/8PLa8PmPbchw==\n1",
+        "canonical_hex": "4745540a2f76312f6d650a653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350a313739363030303030300a4359384d375355664e2f38504c6138506d50626368773d3d0a31",
+        "device_pk_hex": "5c1ce1d51a9a05c1bc68a08883bff6cfc91acdb2a673f21bb04ad8e6c5105175",
+        "signature_hex": "02b953a532f6d09211e2cf0c3d93b19623ea1277cb932ecd3c8a82b3055e545590ec605b1d1c557d692e5dcb6c8cea1ffafa39224f287128fe51afd72fe5340f",
+        "signature_b64": "ArlTpTL20JIR4s8MPZOxliPqEnfLky7NPIqCswVeVFWQ7GBbHRxVfWkuXctsjOof+vo5Ik8ocSj+Ua/XL+U0Dw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "req-get-sync-query",
+      "description": "クエリ付き GET。path+query は送信された文字列のまま(再エンコードしない)",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "GET",
+        "path_and_query": "/v1/sync?since=42&limit=200",
+        "body_hex": "",
+        "ts": 1796000123,
+        "nonce_b64": "JpfM+WBPkh34RU/lc2JRcA==",
+        "proto": 1,
+        "device_id": "ace6b6b6-594a-42b0-b109-5f25cbda417b",
+        "device_seed_hex": "8f4ab65ff0d76ec6f8275da04141a5e05be7a5c97d307185b25b961ecb6bb1ea"
+      },
+      "expected": {
+        "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_utf8": "GET\n/v1/sync?since=42&limit=200\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1796000123\nJpfM+WBPkh34RU/lc2JRcA==\n1",
+        "canonical_hex": "4745540a2f76312f73796e633f73696e63653d3432266c696d69743d3230300a653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350a313739363030303132330a4a70664d2b5742506b68333452552f6c63324a5263413d3d0a31",
+        "device_pk_hex": "86532c47e4960bbf0506add26aadb824afc744d41125582a8cb8c18f28dd5642",
+        "signature_hex": "961de0d87bb3355a23c1ce810b95c87abce668fe3de06ffbc48fd5369a77024c4bfc48f7582032e5e40b12814900245b75fd2cd5ca1b83f1416e15a27ccccd0f",
+        "signature_b64": "lh3g2HuzNVojwc6BC5XIerzmaP494G/7xI/VNpp3AkxL/Ej3WCAy5eQLEoFJACRbdf0s1cobg/FBbhWifMzNDw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "req-put-item-json",
+      "description": "JSON 本文の PUT",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d",
+        "ts": 1796000200,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 1,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "ac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd",
+        "canonical_utf8": "PUT\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93\nac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd\n1796000200\nPxwr1Ty0+pF8LdcapTGL4Q==\n1",
+        "canonical_hex": "5055540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539330a616339303333666532373530356361333839373962316664656365366365333864663335313034333762633239383366353338353333643333613132626462640a313739363030303230300a50787772315479302b7046384c6463617054474c34513d3d0a31",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "req-delete-item-query",
+      "description": "DELETE(本文なし、base_version はクエリ)",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "DELETE",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93?base_version=3",
+        "body_hex": "",
+        "ts": 1796000300,
+        "nonce_b64": "K0kFbynWKH6g42u+1yM2Ug==",
+        "proto": 1,
+        "device_id": "5044170e-f8f7-4bd3-84d5-836652b9e2a0",
+        "device_seed_hex": "e048047d7c500da31ef45ed3947b6406ba6bc1c6af7b057a77ffb1a584b33612"
+      },
+      "expected": {
+        "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "canonical_utf8": "DELETE\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93?base_version=3\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1796000300\nK0kFbynWKH6g42u+1yM2Ug==\n1",
+        "canonical_hex": "44454c4554450a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539333f626173655f76657273696f6e3d330a653362306334343239386663316331343961666266346338393936666239323432376165343165343634396239333463613439353939316237383532623835350a313739363030303330300a4b306b4662796e574b4836673432752b31794d3255673d3d0a31",
+        "device_pk_hex": "fb12149056dd4c9134ffeca7b46dabe9ca3aaeee057c1c9f516f8861a8e221ea",
+        "signature_hex": "6b23fc4c6141cad60dafe9193445b04b76ee48ab0887410dee9df0836e9e0e32aef40f82d83c14efa65eeb27459a36f2bc3c0ea642981d3f4034d1cd74be6b03",
+        "signature_b64": "ayP8TGFBytYNr+kZNEWwS3buSKsIh0EN7p3wg26eDjKu9A+C2DwU76Ze6ydFmjbyvDwOpkKYHT9ANNHNdL5rAw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "req-post-nonascii-body",
+      "description": "UTF-8 の非 ASCII を含む本文。ハッシュは本文のバイト列に対して取る",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "POST",
+        "path_and_query": "/v1/admin/members/b0435942-aef0-4ef6-b364-ff2383e25823/approve",
+        "body_hex": "7b22646973706c61795f6e616d65223a22e88ab1e5ad9020e298ba222c2278223a317d",
+        "ts": 1796000400,
+        "nonce_b64": "hlI9bVwmim21SzciLvcAhw==",
+        "proto": 1,
+        "device_id": "2eee98bb-f0c8-4cb8-8baf-3e1c7aadfd6c",
+        "device_seed_hex": "00b36ccd284cd19ad49736e6c31d1b37ab1ac161899175aa37faa833030429fd"
+      },
+      "expected": {
+        "body_sha256_hex": "d9ec17116338b5f189fdbd0d8e9a793c0deba12d362ac24e0a5e322c8f1d49ff",
+        "canonical_utf8": "POST\n/v1/admin/members/b0435942-aef0-4ef6-b364-ff2383e25823/approve\nd9ec17116338b5f189fdbd0d8e9a793c0deba12d362ac24e0a5e322c8f1d49ff\n1796000400\nhlI9bVwmim21SzciLvcAhw==\n1",
+        "canonical_hex": "504f53540a2f76312f61646d696e2f6d656d626572732f62303433353934322d616566302d346566362d623336342d6666323338336532353832332f617070726f76650a643965633137313136333338623566313839666462643064386539613739336330646562613132643336326163323465306135653332326338663164343966660a313739363030303430300a686c49396256776d696d3231537a63694c76634168773d3d0a31",
+        "device_pk_hex": "4966f486e76ed5f0b1446d0f6722dcad2870cf514cc17b63b010fbf39d5d8c6d",
+        "signature_hex": "30e53a9a9df11fad14495dbb90fd71856d6c6a5402aaf50e6cd44619f5f866fe63082ba4f41e7ef8ac63cc40b1dff31309f258186b92abdb75b2d8b309d6cf09",
+        "signature_b64": "MOU6mp3xH60USV27kP1xhW1salQCqvUObNRGGfX4Zv5jCCuk9B5++KxjzECx3/MTCfJYGGuSq9t1stizCdbPCQ==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "req-proto-2",
+      "description": "proto が 2 の canonical(末尾の proto が署名に入る)",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "POST",
+        "path_and_query": "/v1/admin/invites",
+        "body_hex": "7b7d",
+        "ts": 1796000500,
+        "nonce_b64": "HivcKebOazgHppFMfUqH0A==",
+        "proto": 2,
+        "device_id": "41e4464f-6a4e-4c29-a1c0-5d7cb468455b",
+        "device_seed_hex": "261f389bff5d167b4817f366a3d812cf3b5a5779d38788e988229e0ece6848f1"
+      },
+      "expected": {
+        "body_sha256_hex": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "canonical_utf8": "POST\n/v1/admin/invites\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n1796000500\nHivcKebOazgHppFMfUqH0A==\n2",
+        "canonical_hex": "504f53540a2f76312f61646d696e2f696e76697465730a343431333666613335356233363738613131343661643136663765383634396539346662346663323166653737653833313063303630663631636161666638610a313739363030303530300a486976634b65624f617a67487070464d6655714830413d3d0a32",
+        "device_pk_hex": "e4745a6c063ccc0892ff95544a8b59d1e60d7f43d1848ce7560f712bd6c2d533",
+        "signature_hex": "9a324f0716b7ebfd570e98ee2e2da4c239967496fd41eee3740d68e8946172b863274e6779beaec6754f55a56357ddeae13cb35577597351f2261c9a60377c0a",
+        "signature_b64": "mjJPBxa36/1XDpjuLi2kwjmWdJb9Qe7jdA1o6JRhcrhjJ05neb6uxnVPVaVjV93q4TyzVXdZc1HyJhyaYDd8Cg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-req-body-changed",
+      "description": "本文を変えた(署名は元の本文のもの)。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+      "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d20",
+        "ts": 1796000200,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 1,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "2f8f4ab8cfcf1f98dea1a27bdf78f736da47498c31334ed377dc0b600cfe6459",
+        "canonical_utf8": "PUT\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93\n2f8f4ab8cfcf1f98dea1a27bdf78f736da47498c31334ed377dc0b600cfe6459\n1796000200\nPxwr1Ty0+pF8LdcapTGL4Q==\n1",
+        "canonical_hex": "5055540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539330a326638663461623863666366316639386465613161323762646637386637333664613437343938633331333334656433373764633062363030636665363435390a313739363030303230300a50787772315479302b7046384c6463617054474c34513d3d0a31",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-req-path-changed",
+      "description": "別のアイテムのパスに変えた。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+      "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/9035dee8-f542-47f9-9234-2ab62cf9d525",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d",
+        "ts": 1796000200,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 1,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "ac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd",
+        "canonical_utf8": "PUT\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/9035dee8-f542-47f9-9234-2ab62cf9d525\nac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd\n1796000200\nPxwr1Ty0+pF8LdcapTGL4Q==\n1",
+        "canonical_hex": "5055540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f39303335646565382d663534322d343766392d393233342d3261623632636639643532350a616339303333666532373530356361333839373962316664656365366365333864663335313034333762633239383366353338353333643333613132626462640a313739363030303230300a50787772315479302b7046384c6463617054474c34513d3d0a31",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-req-ts-changed",
+      "description": "ts を 1 秒進めた。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+      "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d",
+        "ts": 1796000201,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 1,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "ac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd",
+        "canonical_utf8": "PUT\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93\nac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd\n1796000201\nPxwr1Ty0+pF8LdcapTGL4Q==\n1",
+        "canonical_hex": "5055540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539330a616339303333666532373530356361333839373962316664656365366365333864663335313034333762633239383366353338353333643333613132626462640a313739363030303230310a50787772315479302b7046384c6463617054474c34513d3d0a31",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-req-proto-changed",
+      "description": "proto を 2 に変えた(ダウングレード / 取り違えの防止)。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+      "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d",
+        "ts": 1796000200,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 2,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "ac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd",
+        "canonical_utf8": "PUT\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93\nac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd\n1796000200\nPxwr1Ty0+pF8LdcapTGL4Q==\n2",
+        "canonical_hex": "5055540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539330a616339303333666532373530356361333839373962316664656365366365333864663335313034333762633239383366353338353333643333613132626462640a313739363030303230300a50787772315479302b7046384c6463617054474c34513d3d0a32",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-req-method-changed",
+      "description": "メソッドを POST に変えた。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+      "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+      "input": {
+        "method": "POST",
+        "path_and_query": "/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93",
+        "body_hex": "7b22626173655f76657273696f6e223a322c22626c6f62223a22384f33726239344a707338704a382b2f476f3051517a7363346457742f616b6d3133695164517645744d2b6674453373696a5369314b326167315a4d486975747434495a495a74353154575a73385366227d",
+        "ts": 1796000200,
+        "nonce_b64": "Pxwr1Ty0+pF8LdcapTGL4Q==",
+        "proto": 1,
+        "device_id": "4fb06d09-d6e3-4fe3-9ebc-faadee4e6612",
+        "device_seed_hex": "0bf41a74f25f7fe5d189c18bc3b92169532b1e9ca9f13095b324699a4f920761"
+      },
+      "expected": {
+        "body_sha256_hex": "ac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd",
+        "canonical_utf8": "POST\n/v1/vaults/de10f9a2-68dc-4998-8203-b3b80f5dbfb7/items/e6be62c0-3d6b-48e6-bf39-050153363e93\nac9033fe27505ca38979b1fdece6ce38df3510437bc2983f538533d33a12bdbd\n1796000200\nPxwr1Ty0+pF8LdcapTGL4Q==\n1",
+        "canonical_hex": "504f53540a2f76312f7661756c74732f64653130663961322d363864632d343939382d383230332d6233623830663564626662372f6974656d732f65366265363263302d336436622d343865362d626633392d3035303135333336336539330a616339303333666532373530356361333839373962316664656365366365333864663335313034333762633239383366353338353333643333613132626462640a313739363030303230300a50787772315479302b7046384c6463617054474c34513d3d0a31",
+        "device_pk_hex": "f4227d9cf6a6e80a07ec219a68dc7dddbf5929e28d974f86911d9db272161129",
+        "signature_hex": "956da48eeb25ee62fd436f79ca0205372d68c56c1b7fca963fc7683cd1c0964a352b7f4582596fd541eededd574c3baade2d883fdacdfe3423ca22d9803fcb06",
+        "signature_b64": "lW2kjusl7mL9Q295ygIFNy1oxWwbf8qWP8doPNHAlko1K39Fgllv1UHu3t1XTDuq3i2IP9rN/jQjyiLZgD/LBg==",
+        "signature_verifies": false
+      }
+    }
+  ]
+}

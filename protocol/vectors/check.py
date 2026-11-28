@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""ベクタの検証(T3)。使い方: python check.py <vectors_dir>
+
+1. 全 JSON を schema/vector-file.schema.json で検証する(jsonschema)。
+2. ベクタの期待値を、生成に使った PyNaCl とは別経路の libsodium(Debian の libsodium23 を ctypes で直接呼ぶ)で再検証する。
+   - 署名の検証、鍵導出(crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key)、E_wrap・アイテム AEAD の復号、
+     crypto_box_seal_open、sodium_unpad。負例は「失敗すること」を確認する。
+3. version_sequence / rollback_detection / proto_negotiation を、生成器とは別に書いた小さなモデルで再生する。
+"""
+import ctypes
+import ctypes.util
+import glob
+import hashlib
+import json
+import os
+import sys
+import unicodedata
+
+import jsonschema
+
+vdir = sys.argv[1]
+errors = []
+
+
+def fail(msg):
+    errors.append(msg)
+    print("FAIL:", msg)
+
+
+# ---- 1. スキーマ検証
+schema = json.load(open(os.path.join(vdir, "schema", "vector-file.schema.json"), encoding="utf-8"))
+jsonschema.Draft202012Validator.check_schema(schema)
+validator = jsonschema.Draft202012Validator(schema)
+files = sorted(glob.glob(os.path.join(vdir, "*.json")))
+docs = {}
+for f in files:
+    d = json.load(open(f, encoding="utf-8"))
+    docs[d["kind"]] = d
+    errs = list(validator.iter_errors(d))
+    for e in errs[:5]:
+        fail(f"{os.path.basename(f)}: schema: {list(e.absolute_path)}: {e.message[:200]}")
+    ids = [v["id"] for v in d["vectors"]]
+    if len(ids) != len(set(ids)):
+        fail(f"{os.path.basename(f)}: id 重複")
+    if os.path.basename(f) != d["kind"] + ".json":
+        fail(f"{f}: ファイル名と kind が不一致")
+print(f"schema OK: {len(files)} files, {sum(len(d['vectors']) for d in docs.values())} vectors")
+expected_kinds = set(schema["properties"]["kind"]["enum"])
+if set(docs) != expected_kinds:
+    fail(f"kind 不足: {expected_kinds ^ set(docs)}")
+
+# ---- 2. libsodium(ctypes)
+libpath = ctypes.util.find_library("sodium") or (glob.glob("/usr/lib/*/libsodium.so.23") or [None])[0]
+S = ctypes.CDLL(libpath)
+assert S.sodium_init() >= 0
+S.sodium_version_string.restype = ctypes.c_char_p
+print("libsodium(ctypes):", S.sodium_version_string().decode(), libpath)
+B = ctypes.create_string_buffer
+U64 = ctypes.c_ulonglong
+H = bytes.fromhex
+
+
+def sign_verify(sig, msg, pk):
+    return S.crypto_sign_verify_detached(sig, msg, U64(len(msg)), pk) == 0
+
+
+def ed_pk(seed):
+    pk, sk = B(32), B(64)
+    S.crypto_sign_ed25519_seed_keypair(pk, sk, seed)
+    return pk.raw
+
+
+def box_kp(seed):
+    pk, sk = B(32), B(32)
+    S.crypto_box_seed_keypair(pk, sk, seed)
+    return pk.raw, sk.raw
+
+
+def gh(msg, n=32, key=b""):
+    out = B(n)
+    S.crypto_generichash(out, ctypes.c_size_t(n), msg, U64(len(msg)), key if key else None, ctypes.c_size_t(len(key)))
+    return out.raw
+
+
+def kdf(master, sid, ctx, n):
+    out = B(n)
+    assert S.crypto_kdf_derive_from_key(out, ctypes.c_size_t(n), U64(sid), ctx.encode(), master) == 0
+    return out.raw
+
+
+def pwhash(pw, salt, ops, mem):
+    out = B(32)
+    r = S.crypto_pwhash(out, U64(32), pw, U64(len(pw)), salt, U64(ops), ctypes.c_size_t(mem), ctypes.c_int(2))
+    assert r == 0, "pwhash failed"
+    return out.raw
+
+
+def aead_open(ct, ad, nonce, key):
+    out = B(max(len(ct), 1))
+    mlen = U64(0)
+    r = S.crypto_aead_xchacha20poly1305_ietf_decrypt(out, ctypes.byref(mlen), None, ct, U64(len(ct)), ad, U64(len(ad)), nonce, key)
+    return out.raw[:mlen.value] if r == 0 else None
+
+
+def seal_open(sealed, pk, sk):
+    if len(sealed) < 48:
+        return None
+    out = B(len(sealed) - 48 or 1)
+    r = S.crypto_box_seal_open(out, sealed, U64(len(sealed)), pk, sk)
+    return out.raw[:len(sealed) - 48] if r == 0 else None
+
+
+def unpad(buf, block):
+    n = ctypes.c_size_t(0)
+    b = B(len(buf))
+    b.raw = buf
+    r = S.sodium_unpad(ctypes.byref(n), b, ctypes.c_size_t(len(buf)), ctypes.c_size_t(block))
+    return b.raw[:n.value] if r == 0 else None
+
+
+def item_ad(i):
+    return (H(i["vault_id"].replace("-", "")) + H(i["item_id"].replace("-", "")) +
+            i["version"].to_bytes(8, "big") + i["schema_ver"].to_bytes(4, "big"))
+
+
+# request_signature
+for v in docs["request_signature"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    body = H(i["body_hex"])
+    sha = hashlib.sha256(body).hexdigest()
+    canon = f"{i['method']}\n{i['path_and_query']}\n{sha}\n{i['ts']}\n{i['nonce_b64']}\n{i['proto']}".encode()
+    if sha != e["body_sha256_hex"] or canon.hex() != e["canonical_hex"] or canon.decode() != e["canonical_utf8"]:
+        fail(f"{v['id']}: canonical 不一致")
+    pk = ed_pk(H(i["device_seed_hex"]))
+    if pk.hex() != e["device_pk_hex"]:
+        fail(f"{v['id']}: device_pk 不一致")
+    if sign_verify(H(e["signature_hex"]), canon, pk) != e["signature_verifies"]:
+        fail(f"{v['id']}: 署名検証の結果が期待と違う")
+    import base64
+    if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+        fail(f"{v['id']}: signature_b64")
+
+# enroll_signature
+import base64
+for v in docs["enroll_signature"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    msg = f"GKX-ENROLL-v1\n{i['member_id']}\n{i['challenge_b64']}\n{i['device_id']}\n{i['device_sign_pk_b64']}".encode()
+    pk = ed_pk(H(i["auth_seed_hex"]))
+    if msg.hex() != e["message_hex"] or pk.hex() != e["auth_pk_hex"] or not sign_verify(H(e["signature_hex"]), msg, pk):
+        fail(f"{v['id']}: enroll 署名")
+
+# e_wrap
+for v in docs["e_wrap"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "derive_and_wrap":
+        pw = unicodedata.normalize("NFC", i["password_input"]).strip(" \t\r\n").encode()
+        if pw.hex() != e["password_nfc_trimmed_utf8_hex"]:
+            fail(f"{v['id']}: NFC/trim")
+        p = i["kdf_params"]
+        k1 = pwhash(pw, H(i["kdf_salt_hex"]), p["opslimit"], p["memlimit"])
+        skx = gh(b"GKX-SK-v1" + i["account_id"].encode() + H(i["secret_key_hex"]))
+        ak = gh(b"GKX-AK-v1" + k1, 32, skx)
+        wk, aseed = kdf(ak, 1, "GKXwrap1", 32), kdf(ak, 2, "GKXauth1", 32)
+        ppk, psk = box_kp(H(i["personal_seed_hex"]))
+        got = dict(k1_hex=k1.hex(), sk_x_hex=skx.hex(), ak_hex=ak.hex(), wrap_key_hex=wk.hex(), auth_seed_hex=aseed.hex(),
+                   auth_pk_hex=ed_pk(aseed).hex(), personal_pk_hex=ppk.hex(), personal_sk_hex=psk.hex())
+        for k, x in got.items():
+            if x != e[k]:
+                fail(f"{v['id']}: {k} 不一致")
+        ew = H(e["e_wrap_hex"])
+        ad = b"GKX-EWRAP-v1" + i["account_id"].encode()
+        if ad.hex() != e["ad_hex"] or aead_open(ew[24:], ad, ew[:24], wk) != psk:
+            fail(f"{v['id']}: E_wrap を開けない")
+    else:
+        ew = H(i["e_wrap_hex"])
+        if aead_open(ew[24:], b"GKX-EWRAP-v1" + i["account_id"].encode(), ew[:24], H(i["wrap_key_hex"])) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+
+# item_aead
+for v in docs["item_aead"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "encrypt":
+        blob = H(e["blob_hex"])
+        ad = item_ad(i)
+        pt = aead_open(blob[24:], ad, blob[:24], H(i["vault_key_hex"]))
+        if ad.hex() != e["ad_hex"] or blob[:24].hex() != i["nonce_hex"] or len(blob) != e["blob_length"]:
+            fail(f"{v['id']}: AD / nonce / 長さ")
+        if pt is None or pt.hex() != e["padded_plaintext_hex"] or len(pt) % 32 != 0:
+            fail(f"{v['id']}: 復号またはパディング長")
+        elif unpad(pt, 32) != i["plaintext_utf8"].encode():
+            fail(f"{v['id']}: unpad")
+    else:
+        blob = H(i["blob_hex"])
+        if aead_open(blob[24:], item_ad(i), blob[:24], H(i["vault_key_hex"])) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+
+# seal
+for v in docs["seal"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "seal_open":
+        pk, sk = box_kp(H(i["recipient_seed_hex"]))
+        s = H(e["sealed_hex"])
+        if pk.hex() != e["recipient_pk_hex"] or sk.hex() != e["recipient_sk_hex"] or len(s) != e["sealed_length"]:
+            fail(f"{v['id']}: 鍵 / 長さ")
+        if seal_open(s, pk, sk) != H(i["message_hex"]):
+            fail(f"{v['id']}: crypto_box_seal_open で開けない")
+    else:
+        if seal_open(H(i["sealed_hex"]), H(i["recipient_pk_hex"]), H(i["recipient_sk_hex"])) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+
+# ---- 3. 別実装のモデルで再生
+for v in docs["version_sequence"]["vectors"]:
+    head, seq, hist = {}, 0, {}
+    for n, st in enumerate(v["input"]["steps"]):
+        it = st["item"]
+        exp = st["expected"]
+        if st["actor_role"] == "viewer":
+            got = {"status": 403, "error_code": "viewer_cannot_write"}
+        elif st["op"] == "delete" and it not in head:
+            got = {"status": 404, "error_code": "not_found"}
+        elif st["base_version"] != head.get(it, 0):
+            got = {"status": 409, "error_code": "version_conflict", "latest": hist[it][0]}
+        else:
+            seq += 1
+            head[it] = head.get(it, 0) + 1
+            rec = {"version": head[it], "seq": seq, "blob_hex": st["blob_hex"], "deleted": st["op"] == "delete"}
+            hist.setdefault(it, []).insert(0, rec)
+            got = {"status": 200, "version": head[it], "seq": seq}
+        if got != exp:
+            fail(f"{v['id']} step {n}: {got} != {exp}")
+        if st["op"] == "delete" and st["blob_hex"] != "":
+            fail(f"{v['id']} step {n}: tombstone の blob は空")
+    if hist != v["expected"]["histories"] or seq != v["expected"]["final_seq"]:
+        fail(f"{v['id']}: 最終状態")
+
+for v in docs["rollback_detection"]["vectors"]:
+    i = v["input"]
+    act = "warn_rollback" if (i["received_version"] < i["known_item_version"] or i["received_seq"] < i["known_cursor"]) else "apply"
+    if act != v["expected"]["action"]:
+        fail(f"{v['id']}: {act}")
+
+for v in docs["proto_negotiation"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    h = i["x_gk_proto"]
+    if h is None or not h.isdigit():
+        got = {"status": 426, "error_code": "invalid_proto", "client_action": None,
+               "body_proto": i["server_proto"], "body_min_proto": i["server_min_proto"]}
+    else:
+        c = int(h)
+        if i["server_min_proto"] <= c <= i["server_proto"]:
+            got = {"status": 200, "client_action": "ok"}
+        else:
+            got = {"status": 426, "error_code": "unsupported_proto", "body_proto": i["server_proto"],
+                   "body_min_proto": i["server_min_proto"],
+                   "client_action": "app_update_required" if c < i["server_min_proto"] else "server_update_required"}
+    if got != e:
+        fail(f"{v['id']}: {got} != {e}")
+
+print("FAILED" if errors else "ALL OK", len(errors))
+sys.exit(1 if errors else 0)

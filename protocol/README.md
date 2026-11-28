@@ -1,0 +1,25 @@
+# protocol/ — HTTP 契約と相互運用テストベクタ
+
+Go のサーバー(`server/`)と Kotlin のクライアント(`shared/`)が共有する契約。ここが仕様の正で、両側はここに合わせる。
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `openapi.yaml` | OpenAPI 3.1。M1 の全エンドポイント、ヘッダ(`X-GK-Proto` / `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig`)、共通エラー形式、409 / 426 / 403 の本文 |
+| `vectors/` | 相互運用テストベクタ(JSON)、JSON Schema、生成スクリプト。詳細は `vectors/README.md` |
+
+出典は `output/design/ARCH_GilKaxa.md`(§8.1、§12.4、付録 A・B・C)。設計に書かれていない決定は、OpenAPI の説明文とベクタの `source` に【仮定】と書いてある。
+
+## コマンド(Docker のみ。イメージのタグは Makefile で固定)
+
+```sh
+make protocol-validate   # openapitools/openapi-generator-cli:v7.12.0 で openapi.yaml を検証
+make vectors-gen         # 固定シードでベクタを再生成(PyNaCl 1.5.0 = libsodium)
+make vectors-check       # 再生成の一致 + JSON Schema 検証 + 別経路の libsodium での再検証
+```
+
+## 契約の要点
+
+- バイナリは標準 Base64(パディングあり)、ID は小文字 UUID、時刻は Unix 秒。
+- エラーは常に `{"error":{"code","message"}}`(JSON)。409 は `latest`(最新版)、426 は `proto` / `min_proto`、403 は `error.code` で理由(`viewer_cannot_write` など)を返す。
+- `X-GK-Proto` は `GET /v1/hello` 以外で必須。現行と一つ前を受理し、それ以外・欠落・非整数は 426。
+- 認証が「端末署名」の操作は、canonical `method \n path+query \n sha256(body) hex \n ts \n nonce \n proto` を Ed25519 で署名する。

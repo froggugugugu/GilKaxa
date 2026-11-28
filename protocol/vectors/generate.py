@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""GilKaxa 相互運用テストベクタの生成スクリプト(T3)。
+
+- 暗号処理はすべて libsodium(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で行う。
+- 乱数は `randombytes_buf_deterministic(size, seed)`(libsodium)で固定シードから作る。
+  シードは `generichash(label)` の 32 バイト。ラベルは各ベクタの `id` と用途から決まるので、
+  何回実行しても出力は同一(再現性は `make vectors-check` で確認する)。
+- 出力: <out_dir>/*.json(UTF-8、インデント 2、末尾改行)。
+
+使い方: python generate.py <out_dir>
+"""
+import base64
+import hashlib
+import json
+import os
+import sys
+import unicodedata
+
+import nacl
+import nacl.bindings as nb
+
+GENERATOR = {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl " + nacl.__version__ + " (bundled libsodium 1.0.18-stable)",
+}
+
+# ---------------------------------------------------------------- 基本部品
+
+
+def gh(data: bytes, digest_size: int = 32, key: bytes = b"") -> bytes:
+    """crypto_generichash(BLAKE2b)。salt / personal なしは libsodium の crypto_generichash と同一。"""
+    return nb.crypto_generichash_blake2b_salt_personal(data, digest_size=digest_size, key=key)
+
+
+def det(label: str, n: int) -> bytes:
+    """固定シードの決定論的乱数(libsodium の randombytes_buf_deterministic)。"""
+    seed = gh(label.encode("utf-8"))
+    return nb.randombytes_buf_deterministic(n, seed)
+
+
+def uuid(label: str) -> str:
+    b = bytearray(det("uuid:" + label, 16))
+    b[6] = (b[6] & 0x0F) | 0x40
+    b[8] = (b[8] & 0x3F) | 0x80
+    h = bytes(b).hex()
+    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+
+
+def uuid_bytes(u: str) -> bytes:
+    return bytes.fromhex(u.replace("-", ""))
+
+
+def b64(b: bytes) -> str:
+    return base64.b64encode(b).decode("ascii")
+
+
+def ed_keypair(seed: bytes):
+    pk, sk = nb.crypto_sign_seed_keypair(seed)
+    return pk, sk
+
+
+def ed_sign(msg: bytes, sk: bytes) -> bytes:
+    return nb.crypto_sign(msg, sk)[:64]  # 分離署名 = 結合署名の先頭 64 バイト(libsodium crypto_sign_detached と同一)
+
+
+def ed_verify(sig: bytes, msg: bytes, pk: bytes) -> bool:
+    try:
+        nb.crypto_sign_open(sig + msg, pk)
+        return True
+    except Exception:
+        return False
+
+
+def kdf_derive(master: bytes, subkey_id: int, ctx: str, length: int) -> bytes:
+    """crypto_kdf_derive_from_key と同一の定義(libsodium の crypto_kdf_blake2b.c)。
+
+    BLAKE2b(out=length, key=master, salt=LE64(id) を 16 バイトにゼロ詰め, personal=ctx を 16 バイトにゼロ詰め, 入力なし)。
+    PyNaCl は crypto_kdf を公開していないため、同じ libsodium の BLAKE2b プリミティブで組む。
+    `check.py` が Debian の libsodium 本体の crypto_kdf_derive_from_key と一致することを確認する。
+    """
+    c = ctx.encode("ascii")
+    assert len(c) == 8 and len(master) == 32
+    salt = subkey_id.to_bytes(8, "little") + b"\x00" * 8
+    person = c + b"\x00" * 8
+    return nb.crypto_generichash_blake2b_salt_personal(
+        b"", digest_size=length, key=master, salt=salt, person=person
+    )
+
+
+def blake2b256(msg: bytes, key: bytes = b"") -> bytes:
+    return gh(msg, 32, key)
+
+
+def aead_enc(pt: bytes, ad: bytes, nonce: bytes, key: bytes) -> bytes:
+    return nb.crypto_aead_xchacha20poly1305_ietf_encrypt(pt, ad, nonce, key)
+
+
+def aead_dec(ct: bytes, ad: bytes, nonce: bytes, key: bytes):
+    try:
+        return nb.crypto_aead_xchacha20poly1305_ietf_decrypt(ct, ad, nonce, key)
+    except Exception:
+        return None
+
+
+def box_keypair(seed: bytes):
+    return nb.crypto_box_seed_keypair(seed)
+
+
+def seal_deterministic(msg: bytes, rpk: bytes, eph_seed: bytes) -> bytes:
+    """crypto_box_seal と同じ構成を、エフェメラル鍵だけ固定シードにして作る。
+
+    libsodium の定義: nonce = BLAKE2b-24(eph_pk ‖ recipient_pk)、box = crypto_box(msg, nonce, recipient_pk, eph_sk)、
+    出力 = eph_pk ‖ box。出力は本物の crypto_box_seal_open で開けることを確認してから採用する。
+    """
+    epk, esk = nb.crypto_box_seed_keypair(eph_seed)
+    nonce = gh(epk + rpk, 24)
+    return epk + nb.crypto_box(msg, nonce, rpk, esk)
+
+
+def seal_open(sealed: bytes, pk: bytes, sk: bytes):
+    try:
+        return nb.crypto_box_seal_open(sealed, pk, sk)
+    except Exception:
+        return None
+
+
+def nfc_trim(s: str) -> str:
+    # 仕様(付録 A.2): NFC 正規化 → 前後空白除去(空白 = SPACE / TAB / LF / CR)
+    return unicodedata.normalize("NFC", s).strip(" \t\r\n")
+
+
+def write(out_dir: str, name: str, kind: str, description: str, sources: list, vectors: list, encoding: str):
+    doc = {
+        "format_version": 1,
+        "kind": kind,
+        "description": description,
+        "encoding": encoding,
+        "source": sources,
+        "generator": GENERATOR,
+        "vectors": vectors,
+    }
+    with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+
+
+ENC_COMMON = (
+    "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。"
+    "UUID は小文字ハイフン区切りの文字列。"
+)
+
+# ---------------------------------------------------------------- request_signature
+
+
+def req_vector(vid, desc, method, pq, body: bytes, ts, proto, label):
+    dev_seed = det(f"{label}:device-seed", 32)
+    pk, sk = ed_keypair(dev_seed)
+    nonce = det(f"{label}:nonce", 16)
+    nonce_b64 = b64(nonce)
+    body_sha = hashlib.sha256(body).hexdigest()
+    canonical = f"{method}\n{pq}\n{body_sha}\n{ts}\n{nonce_b64}\n{proto}".encode("utf-8")
+    sig = ed_sign(canonical, sk)
+    assert ed_verify(sig, canonical, pk)
+    return {
+        "id": vid,
+        "description": desc,
+        "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+        "input": {
+            "method": method,
+            "path_and_query": pq,
+            "body_hex": body.hex(),
+            "ts": ts,
+            "nonce_b64": nonce_b64,
+            "proto": proto,
+            "device_id": uuid(label + ":device"),
+            "device_seed_hex": dev_seed.hex(),
+        },
+        "expected": {
+            "body_sha256_hex": body_sha,
+            "canonical_utf8": canonical.decode("utf-8"),
+            "canonical_hex": canonical.hex(),
+            "device_pk_hex": pk.hex(),
+            "signature_hex": sig.hex(),
+            "signature_b64": b64(sig),
+            "signature_verifies": True,
+        },
+    }, (pk, sk, canonical)
+
+
+def gen_request_signature(out):
+    vs = []
+    jb = json.dumps({"base_version": 2, "blob": b64(det("req-put-blob", 60))}, separators=(",", ":")).encode()
+    jb_u = json.dumps({"display_name": "花子 ☺", "x": 1}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    cases = [
+        ("req-get-me-empty-body", "本文なし(sha256 は空列の値)の GET", "GET", "/v1/me", b"", 1796000000, 1),
+        ("req-get-sync-query", "クエリ付き GET。path+query は送信された文字列のまま(再エンコードしない)", "GET", "/v1/sync?since=42&limit=200", b"", 1796000123, 1),
+        ("req-put-item-json", "JSON 本文の PUT", "PUT", f"/v1/vaults/{uuid('v1')}/items/{uuid('i1')}", jb, 1796000200, 1),
+        ("req-delete-item-query", "DELETE(本文なし、base_version はクエリ)", "DELETE", f"/v1/vaults/{uuid('v1')}/items/{uuid('i1')}?base_version=3", b"", 1796000300, 1),
+        ("req-post-nonascii-body", "UTF-8 の非 ASCII を含む本文。ハッシュは本文のバイト列に対して取る", "POST", f"/v1/admin/members/{uuid('m2')}/approve", jb_u, 1796000400, 1),
+        ("req-proto-2", "proto が 2 の canonical(末尾の proto が署名に入る)", "POST", "/v1/admin/invites", b"{}", 1796000500, 2),
+    ]
+    first = None
+    for vid, desc, m, pq, body, ts, proto in cases:
+        v, ctx = req_vector(vid, desc, m, pq, body, ts, proto, vid)
+        vs.append(v)
+        if first is None:
+            first = (v, ctx)
+    # 負例: 提示された署名は「改ざん前」の canonical に対するもの。入力を 1 か所変えると検証は失敗する
+    base, (pk, sk, canon) = req_vector("neg-base", "", "PUT", f"/v1/vaults/{uuid('v1')}/items/{uuid('i1')}", jb, 1796000200, 1, "req-put-item-json")
+    sig_good = ed_sign(canon, sk)
+    mutations = [
+        ("neg-req-body-changed", "本文を変えた(署名は元の本文のもの)", {"body_hex": (jb + b" ").hex()}),
+        ("neg-req-path-changed", "別のアイテムのパスに変えた", {"path_and_query": f"/v1/vaults/{uuid('v1')}/items/{uuid('i2')}"}),
+        ("neg-req-ts-changed", "ts を 1 秒進めた", {"ts": 1796000201}),
+        ("neg-req-proto-changed", "proto を 2 に変えた(ダウングレード / 取り違えの防止)", {"proto": 2}),
+        ("neg-req-method-changed", "メソッドを POST に変えた", {"method": "POST"}),
+    ]
+    for vid, desc, mut in mutations:
+        inp = dict(base["input"])
+        inp.update(mut)
+        body = bytes.fromhex(inp["body_hex"])
+        sha = hashlib.sha256(body).hexdigest()
+        canonical = f"{inp['method']}\n{inp['path_and_query']}\n{sha}\n{inp['ts']}\n{inp['nonce_b64']}\n{inp['proto']}".encode()
+        assert not ed_verify(sig_good, canonical, pk)
+        vs.append({
+            "id": vid,
+            "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
+            "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",
+            "input": inp,
+            "expected": {
+                "body_sha256_hex": sha,
+                "canonical_utf8": canonical.decode("utf-8"),
+                "canonical_hex": canonical.hex(),
+                "device_pk_hex": pk.hex(),
+                "signature_hex": sig_good.hex(),
+                "signature_b64": b64(sig_good),
+                "signature_verifies": False,
+            },
+        })
+    write(out, "request_signature.json", "request_signature",
+          "リクエスト署名の canonical 形式とヘッダ値。Go のサーバーと Kotlin のクライアントが同じ canonical と署名を作る・検証できること。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.1", "libsodium crypto_sign_detached / crypto_sign_verify_detached"],
+          vs, ENC_COMMON + " `ts` / `proto` は整数(canonical には 10 進文字列として入る)。`nonce_b64` はヘッダの文字列そのまま canonical に入れる。")
+
+
+# ---------------------------------------------------------------- enroll_signature
+
+
+def gen_enroll_signature(out):
+    vs = []
+    for vid in ["enroll-1", "enroll-2"]:
+        member_id = uuid(vid + ":member")
+        device_id = uuid(vid + ":device")
+        auth_seed = det(vid + ":auth-seed", 32)
+        apk, ask = ed_keypair(auth_seed)
+        dpk, _ = ed_keypair(det(vid + ":device-seed", 32))
+        challenge = det(vid + ":challenge", 32)
+        msg = f"GKX-ENROLL-v1\n{member_id}\n{b64(challenge)}\n{device_id}\n{b64(dpk)}".encode()
+        sig = ed_sign(msg, ask)
+        assert ed_verify(sig, msg, apk)
+        vs.append({
+            "id": vid,
+            "description": "enroll-device の account_auth 署名(署名対象の組み立てを固定する)",
+            "source": "OpenAPI protocol/openapi.yaml enrollDevice【仮定】。署名は libsodium crypto_sign_detached",
+            "input": {
+                "member_id": member_id,
+                "challenge_b64": b64(challenge),
+                "device_id": device_id,
+                "device_sign_pk_b64": b64(dpk),
+                "auth_seed_hex": auth_seed.hex(),
+            },
+            "expected": {
+                "message_utf8": msg.decode(),
+                "message_hex": msg.hex(),
+                "auth_pk_hex": apk.hex(),
+                "signature_hex": sig.hex(),
+                "signature_b64": b64(sig),
+            },
+        })
+    write(out, "enroll_signature.json", "enroll_signature",
+          "新端末登録(enroll-device)の account_auth 署名の署名対象。",
+          ["protocol/openapi.yaml enrollDevice", "ARCH 付録 A.4 / A.2(authSeed)"], vs, ENC_COMMON)
+
+
+# ---------------------------------------------------------------- e_wrap
+
+
+def ewrap_vector(vid, desc, password_input, opslimit, memlimit, params_note):
+    account_id = uuid(vid + ":account")
+    sk_secret = det(vid + ":secret-key", 16)
+    salt = det(vid + ":salt", 16)
+    pw = nfc_trim(password_input).encode("utf-8")
+    k1 = nb.crypto_pwhash_alg(32, pw, salt, opslimit, memlimit, nb.crypto_pwhash_ALG_ARGON2ID13)
+    sk_x = blake2b256(b"GKX-SK-v1" + account_id.encode("ascii") + sk_secret)
+    ak = blake2b256(b"GKX-AK-v1" + k1, key=sk_x)
+    wrap_key = kdf_derive(ak, 1, "GKXwrap1", 32)
+    auth_seed = kdf_derive(ak, 2, "GKXauth1", 32)
+    auth_pk, _ = ed_keypair(auth_seed)
+    personal_seed = det(vid + ":personal-seed", 32)
+    ppk, psk = box_keypair(personal_seed)
+    nonce = det(vid + ":wrap-nonce", 24)
+    ad = b"GKX-EWRAP-v1" + account_id.encode("ascii")
+    ct = aead_enc(psk, ad, nonce, wrap_key)
+    e_wrap = nonce + ct
+    assert aead_dec(ct, ad, nonce, wrap_key) == psk
+    return {
+        "id": vid,
+        "mode": "derive_and_wrap",
+        "description": desc,
+        "source": "ARCH 付録 A.2(2SKD)/ A.3(E_wrap)。E_wrap の AD と UUID・SK のバイト表現は【仮定】(README 参照)。計算はすべて libsodium",
+        "input": {
+            "password_input": password_input,
+            "secret_key_hex": sk_secret.hex(),
+            "account_id": account_id,
+            "kdf_salt_hex": salt.hex(),
+            "kdf_params": {"alg": "argon2id13", "opslimit": opslimit, "memlimit": memlimit, "note": params_note},
+            "personal_seed_hex": personal_seed.hex(),
+            "wrap_nonce_hex": nonce.hex(),
+        },
+        "expected": {
+            "password_nfc_trimmed_utf8_hex": pw.hex(),
+            "k1_hex": k1.hex(),
+            "sk_x_hex": sk_x.hex(),
+            "ak_hex": ak.hex(),
+            "wrap_key_hex": wrap_key.hex(),
+            "auth_seed_hex": auth_seed.hex(),
+            "auth_pk_hex": auth_pk.hex(),
+            "personal_pk_hex": ppk.hex(),
+            "personal_sk_hex": psk.hex(),
+            "ad_hex": ad.hex(),
+            "e_wrap_hex": e_wrap.hex(),
+            "e_wrap_b64": b64(e_wrap),
+        },
+    }
+
+
+def gen_e_wrap(out):
+    vs = []
+    vs.append(ewrap_vector("ewrap-fast-ascii", "鍵導出の全段(高速パラメータ: ops 1 / mem 8 KiB の下限)。ASCII のパスワード",
+                           "correct horse battery staple", 1, 8192, "libsodium の最小値。テスト用の高速値で本番値ではない"))
+    vs.append(ewrap_vector("ewrap-fast-nfc-trim", "NFC 正規化と前後空白除去: 入力は結合文字(e + U+0301)と前後の空白・改行を含む",
+                           "  Café über-paßwort \n", 1, 8192, "libsodium の最小値。テスト用の高速値で本番値ではない"))
+    vs.append(ewrap_vector("ewrap-a2-target", "付録 A.2 の目標パラメータ(ops 3 / 256 MiB)。実機・CI で重い場合は省略してよいが、1 回は通すこと",
+                           "correct horse battery staple", 3, 268435456, "付録 A.2 の既定の目標(MODERATE 相当)。S-3 で確定するまで【仮定】"))
+    # 負例
+    base = vs[0]
+    wk = bytes.fromhex(base["expected"]["wrap_key_hex"])
+    ew = bytes.fromhex(base["expected"]["e_wrap_hex"])
+    nonce, ct = ew[:24], ew[24:]
+    acc = base["input"]["account_id"]
+    other_acc = uuid("ewrap-other-account")
+    assert aead_dec(ct, b"GKX-EWRAP-v1" + other_acc.encode(), nonce, wk) is None
+    tampered = bytearray(ew)
+    tampered[30] ^= 1
+    assert aead_dec(bytes(tampered[24:]), b"GKX-EWRAP-v1" + acc.encode(), nonce, wk) is None
+    wrong_key = det("ewrap-wrong-key", 32)
+    assert aead_dec(ct, b"GKX-EWRAP-v1" + acc.encode(), nonce, wrong_key) is None
+    for vid, desc, inp in [
+        ("neg-ewrap-other-account", "別のアカウント ID の AD では開けない(E_wrap の差し替え防止)",
+         {"wrap_key_hex": wk.hex(), "e_wrap_hex": ew.hex(), "account_id": other_acc}),
+        ("neg-ewrap-tampered", "暗号文を 1 ビット反転すると開けない",
+         {"wrap_key_hex": wk.hex(), "e_wrap_hex": bytes(tampered).hex(), "account_id": acc}),
+        ("neg-ewrap-wrong-key", "別の wrapKey では開けない(マスターパスワードまたはシークレットキーが違う場合)",
+         {"wrap_key_hex": wrong_key.hex(), "e_wrap_hex": ew.hex(), "account_id": acc}),
+    ]:
+        vs.append({"id": vid, "mode": "open_fails", "description": desc,
+                   "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+                   "input": inp, "expected": {"opens": False}})
+    write(out, "e_wrap.json", "e_wrap",
+          "アカウント鍵の導出(2SKD)から wrapKey / authSeed を経て E_wrap(personal_sk) を作るまでの全段と負例。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.2, A.3", "libsodium crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
+          vs,
+          ENC_COMMON + " 入力 `password_input` は正規化前の文字列。`derive_and_wrap` は入力から期待値をすべて再計算できる。`open_fails` は復号が失敗すること。")
+
+
+# ---------------------------------------------------------------- item_aead
+
+
+def item_ad(vault_id, item_id, version, schema_ver) -> bytes:
+    return uuid_bytes(vault_id) + uuid_bytes(item_id) + version.to_bytes(8, "big") + schema_ver.to_bytes(4, "big")
+
+
+def item_vector(vid, desc, plaintext: str, version, schema_ver, vault_label="vault-A", item_label="item-A", key_label="vk-A"):
+    vault_id, item_id = uuid(vault_label), uuid(item_label)
+    key = det(key_label, 32)
+    nonce = det(f"{vid}:nonce", 24)
+    padded = nb.sodium_pad(plaintext.encode("utf-8"), 32)
+    ad = item_ad(vault_id, item_id, version, schema_ver)
+    ct = aead_enc(padded, ad, nonce, key)
+    blob = nonce + ct
+    assert aead_dec(ct, ad, nonce, key) == padded
+    assert nb.sodium_unpad(padded, 32) == plaintext.encode("utf-8")
+    return {
+        "id": vid,
+        "mode": "encrypt",
+        "description": desc,
+        "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+        "input": {
+            "vault_key_hex": key.hex(),
+            "vault_id": vault_id,
+            "item_id": item_id,
+            "version": version,
+            "schema_ver": schema_ver,
+            "nonce_hex": nonce.hex(),
+            "plaintext_utf8": plaintext,
+            "pad_block_size": 32,
+        },
+        "expected": {
+            "ad_hex": ad.hex(),
+            "padded_plaintext_hex": padded.hex(),
+            "blob_hex": blob.hex(),
+            "blob_b64": b64(blob),
+            "blob_length": len(blob),
+        },
+    }
+
+
+def gen_item_aead(out):
+    vs = []
+    js1 = json.dumps({"type": "login", "name": "Example", "username": "alice", "password": "p@ss"}, separators=(",", ":"), ensure_ascii=False)
+    js2 = json.dumps({"type": "login", "name": "例", "username": "花子", "password": "x" * 40}, separators=(",", ":"), ensure_ascii=False)
+    vs.append(item_vector("item-v1", "版 1。本文は 32 バイト境界に収まらず ISO/IEC 7816-4 方式でパディングされる", js1, 1, 1))
+    vs.append(item_vector("item-v2-same-plaintext", "同じ本文の版 2(版が違うので AD も暗号文も別になる)", js1, 2, 1))
+    vs.append(item_vector("item-v1-nonascii", "非 ASCII を含む本文(UTF-8 のバイト長でパディング)", js2, 1, 1))
+    # 本文がちょうど 32 バイトの倍数(さらに 32 バイトのパディングブロックが付く)
+    exact = "a" * 32
+    vs.append(item_vector("item-exact-block", "本文がちょうど 32 バイト。末尾に 32 バイトのパディングブロックが追加される", exact, 3, 1))
+    vs.append(item_vector("item-large-version-schema", "大きな版番号とスキーマ版(AD の整数は固定幅のビッグエンディアン)", js1, 4294967297, 7))
+    # 負例: 正しい blob を AD の 1 要素だけ変えて開く
+    p = vs[0]
+    key = bytes.fromhex(p["input"]["vault_key_hex"])
+    blob = p["expected"]["blob_hex"]
+    nonce_b, ct_b = bytes.fromhex(blob)[:24], bytes.fromhex(blob)[24:]
+    base_in = {"vault_key_hex": key.hex(), "blob_hex": blob, "vault_id": p["input"]["vault_id"],
+               "item_id": p["input"]["item_id"], "version": 1, "schema_ver": 1}
+    muts = [
+        ("neg-item-version-swapped", "版を 2 に差し替えて開く(古い暗号文を新しい版として渡す入れ替えの検出)", {"version": 2}),
+        ("neg-item-schema-ver", "schema_ver を変えて開く", {"schema_ver": 2}),
+        ("neg-item-other-item", "別のアイテム ID で開く(アイテム間の差し替え)", {"item_id": uuid("item-B")}),
+        ("neg-item-other-vault", "別の保管庫 ID で開く", {"vault_id": uuid("vault-B")}),
+        ("neg-item-wrong-key", "別の保管庫の鍵で開く", {"vault_key_hex": det("vk-B", 32).hex()}),
+    ]
+    for vid, desc, mut in muts:
+        inp = dict(base_in)
+        inp.update(mut)
+        ad = item_ad(inp["vault_id"], inp["item_id"], inp["version"], inp["schema_ver"])
+        assert aead_dec(ct_b, ad, nonce_b, bytes.fromhex(inp["vault_key_hex"])) is None
+        vs.append({"id": vid, "mode": "open_fails", "description": desc,
+                   "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+                   "input": inp, "expected": {"opens": False}})
+    t = bytearray(bytes.fromhex(blob))
+    t[-1] ^= 1
+    inp = dict(base_in)
+    inp["blob_hex"] = bytes(t).hex()
+    vs.append({"id": "neg-item-tag-flipped", "mode": "open_fails", "description": "タグの末尾 1 ビットを反転すると開けない",
+               "source": "ARCH 付録 A.3。負例", "input": inp, "expected": {"opens": False}})
+    write(out, "item_aead.json", "item_aead",
+          "アイテム AEAD(XChaCha20-Poly1305-IETF)。AD = vault_id(16B)‖ item_id(16B)‖ version(u64 BE)‖ schema_ver(u32 BE)、平文は sodium_pad(ブロック 32)。blob = nonce(24) ‖ ct ‖ tag(16)。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_aead_xchacha20poly1305_ietf_* / sodium_pad"],
+          vs,
+          ENC_COMMON + " `encrypt` は入力から blob を再計算できる(ノンスは入力で与える固定値。本番はランダム)。`open_fails` は復号が失敗すること。復号の成功側は `encrypt` の blob を同じ入力で開いて `plaintext_utf8` に戻ること。")
+
+
+# ---------------------------------------------------------------- seal
+
+
+def gen_seal(out):
+    vs = []
+    for vid, msg_label, n in [("seal-vk-32", "vk-seal-1", 32), ("seal-64", "msg-seal-2", 64)]:
+        rseed = det(vid + ":recipient-seed", 32)
+        rpk, rsk = box_keypair(rseed)
+        eseed = det(vid + ":ephemeral-seed", 32)
+        msg = det(msg_label, n)
+        sealed = seal_deterministic(msg, rpk, eseed)
+        assert seal_open(sealed, rpk, rsk) == msg  # 本物の crypto_box_seal_open で開く
+        assert len(sealed) == n + 48
+        vs.append({
+            "id": vid, "mode": "seal_open",
+            "description": f"{n} バイトを受信者の公開鍵で包んだ封筒。固定鍵で開けること(Kotlin は開く側のみ必須)",
+            "source": "ARCH 付録 A.1 / A.3(vault_key_wrap = crypto_box_seal)。封筒は crypto_box_seal と同じ構成(README 参照)で作り、libsodium の crypto_box_seal_open で開けることを生成時に確認",
+            "input": {"recipient_seed_hex": rseed.hex(), "ephemeral_seed_hex": eseed.hex(), "message_hex": msg.hex()},
+            "expected": {"recipient_pk_hex": rpk.hex(), "recipient_sk_hex": rsk.hex(), "sealed_hex": sealed.hex(),
+                         "sealed_length": len(sealed), "opens": True},
+        })
+    p = vs[0]
+    rpk, rsk = bytes.fromhex(p["expected"]["recipient_pk_hex"]), bytes.fromhex(p["expected"]["recipient_sk_hex"])
+    sealed = bytes.fromhex(p["expected"]["sealed_hex"])
+    opk, osk = box_keypair(det("seal-other-recipient", 32))
+    assert seal_open(sealed, opk, osk) is None
+    t = bytearray(sealed)
+    t[-1] ^= 1
+    assert seal_open(bytes(t), rpk, rsk) is None
+    t2 = bytearray(sealed)
+    t2[0] ^= 1
+    assert seal_open(bytes(t2), rpk, rsk) is None
+    vs.append({"id": "neg-seal-other-recipient", "mode": "open_fails", "description": "別の受信者の鍵では開けない",
+               "source": "libsodium crypto_box_seal_open。負例",
+               "input": {"recipient_pk_hex": opk.hex(), "recipient_sk_hex": osk.hex(), "sealed_hex": sealed.hex()},
+               "expected": {"opens": False}})
+    vs.append({"id": "neg-seal-tampered-tail", "mode": "open_fails", "description": "暗号文の末尾を 1 ビット反転すると開けない",
+               "source": "libsodium crypto_box_seal_open。負例",
+               "input": {"recipient_pk_hex": rpk.hex(), "recipient_sk_hex": rsk.hex(), "sealed_hex": bytes(t).hex()},
+               "expected": {"opens": False}})
+    vs.append({"id": "neg-seal-tampered-ephemeral-pk", "mode": "open_fails", "description": "エフェメラル公開鍵の先頭を 1 ビット反転すると開けない",
+               "source": "libsodium crypto_box_seal_open。負例",
+               "input": {"recipient_pk_hex": rpk.hex(), "recipient_sk_hex": rsk.hex(), "sealed_hex": bytes(t2).hex()},
+               "expected": {"opens": False}})
+    write(out, "seal.json", "seal",
+          "crypto_box_seal の入出力。封筒 = エフェメラル公開鍵(32) ‖ crypto_box(msg)(msg+16)。エフェメラル鍵を固定シードにして決定論的に再生成できる。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_box_seal / crypto_box_seal_open / crypto_box_seed_keypair"],
+          vs,
+          ENC_COMMON + " 受信者の鍵は `crypto_box_seed_keypair(recipient_seed)`。`seal_open` の封筒は受信者の鍵で開けて `message_hex` に戻ること(ランダムなエフェメラル鍵を使う本番の seal と同じ形式)。")
+
+
+# ---------------------------------------------------------------- version_sequence / rollback / proto
+
+
+class Server:
+    """付録 B.3 の参照モデル(1 保管庫、seq は全体で単調増加)。"""
+
+    def __init__(self):
+        self.seq = 0
+        self.items = {}  # item -> list of dict
+
+    def put(self, role, item, base, blob, deleted=False):
+        if role == "viewer":
+            return {"status": 403, "error_code": "viewer_cannot_write"}
+        hist = self.items.get(item)
+        if hist is None and deleted:
+            return {"status": 404, "error_code": "not_found"}
+        head = hist[-1]["version"] if hist else 0
+        if base != head:
+            return {"status": 409, "error_code": "version_conflict", "latest": dict(hist[-1])} if hist else \
+                {"status": 409, "error_code": "version_conflict", "latest": None}
+        self.seq += 1
+        rec = {"version": head + 1, "seq": self.seq, "blob_hex": blob, "deleted": deleted}
+        self.items.setdefault(item, []).append(rec)
+        return {"status": 200, "version": rec["version"], "seq": rec["seq"]}
+
+
+def gen_version_sequence(out):
+    vs = []
+
+    def scenario(vid, desc, steps, source):
+        srv = Server()
+        outsteps = []
+        for i, s in enumerate(steps):
+            blob = "" if s["op"] == "delete" else det(f"{vid}:blob:{i}", 40).hex()
+            res = srv.put(s["role"], s["item"], s["base_version"], blob, deleted=(s["op"] == "delete"))
+            st = {"op": s["op"], "actor_role": s["role"], "item": s["item"], "base_version": s["base_version"],
+                  "blob_hex": blob}
+            exp = {"status": res["status"]}
+            for k in ("version", "seq", "error_code"):
+                if k in res:
+                    exp[k] = res[k]
+            if "latest" in res:
+                exp["latest"] = res["latest"]
+            st["expected"] = exp
+            outsteps.append(st)
+        hist = {k: list(reversed(v)) for k, v in srv.items.items()}  # version 降順(GET .../versions の順)
+        vs.append({"id": vid, "description": desc, "source": source,
+                   "input": {"steps": outsteps},
+                   "expected": {"final_seq": srv.seq, "histories": hist}})
+
+    E, V = "editor", "viewer"
+    scenario("seq-basic-append", "新規作成(base 0)→ 更新 → 更新。version は 1,2,3、seq は全アイテム通しで増える",
+             [dict(op="put", role=E, item="i1", base_version=0), dict(op="put", role=E, item="i2", base_version=0),
+              dict(op="put", role=E, item="i1", base_version=1), dict(op="put", role=E, item="i1", base_version=2)],
+             "ARCH 付録 B.3(version = head + 1、seq 採番)")
+    scenario("seq-conflict-lww", "別端末が先に更新した後の PUT は 409 で最新版を返す。M1 のクライアントは base を最新にして再投稿(LWW)し、上書きされた版は履歴に残る",
+             [dict(op="put", role=E, item="i1", base_version=0), dict(op="put", role=E, item="i1", base_version=1),
+              dict(op="put", role=E, item="i1", base_version=1),
+              dict(op="put", role=E, item="i1", base_version=2)],
+             "ARCH 付録 B.3(不一致 → 409 + 最新版。M1: 最新の上に再投稿 = LWW)")
+    scenario("seq-conflict-edges", "base_version が古い・未来・新規なのに既存、はいずれも 409(一致のみ受理)",
+             [dict(op="put", role=E, item="i1", base_version=0), dict(op="put", role=E, item="i1", base_version=0),
+              dict(op="put", role=E, item="i1", base_version=5), dict(op="put", role=E, item="i1", base_version=1)],
+             "ARCH 付録 B.3")
+    scenario("seq-viewer-forbidden", "role=viewer の PUT / DELETE は 403(版も seq も進まない)",
+             [dict(op="put", role=E, item="i1", base_version=0), dict(op="put", role=V, item="i1", base_version=1),
+              dict(op="delete", role=V, item="i1", base_version=1), dict(op="put", role=E, item="i1", base_version=1)],
+             "ARCH 付録 B.3(見るだけ権限)/ §12.4")
+    scenario("seq-delete-restore", "削除は deleted=true で空 blob の版を追加(version 3)。復元は deleted=false の新しい版(version 4)。未知のアイテムの削除は 404、古い base の削除は 409",
+             [dict(op="put", role=E, item="i1", base_version=0), dict(op="put", role=E, item="i1", base_version=1),
+              dict(op="delete", role=E, item="i1", base_version=1), dict(op="delete", role=E, item="i1", base_version=2),
+              dict(op="put", role=E, item="i1", base_version=3), dict(op="delete", role=E, item="nope", base_version=1)],
+             "ARCH 付録 B.3(tombstone)/ protocol/openapi.yaml deleteItem【仮定: DELETE の blob は空】")
+    write(out, "version_sequence.json", "version_sequence",
+          "版管理(base_version / version / seq / 409 / 403 / tombstone)の操作列と期待結果。空のサーバーに steps を順に適用する。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.3", "protocol/openapi.yaml putItem / deleteItem / listItemVersions"],
+          vs,
+          "`blob_hex` は不透明なバイト列(サーバーは中身を見ない)。`actor_role` は保管庫での役割(editor / viewer)。`op=delete` の blob は空。`latest` は 409 の本文の `latest`(vault_id / item_id / author_member / created_at は省略)。`histories` は `GET .../versions` と同じ version 降順。")
+
+
+def gen_rollback(out):
+    vs = []
+    cases = [
+        ("rb-apply-next", "既知の次の版・進んだ seq は適用", 3, 100, 4, 101, "apply"),
+        ("rb-apply-skip", "版が飛んでも(他端末が複数回更新)進んでいれば適用", 3, 100, 7, 130, "apply"),
+        ("rb-version-regress", "受信した version が既知より小さい(ロールバック)→ 警告して適用しない", 3, 100, 2, 101, "warn_rollback"),
+        ("rb-seq-regress", "seq が既知のカーソルより小さい(サーバーの巻き戻し)→ 警告して適用しない", 3, 100, 4, 99, "warn_rollback"),
+        ("rb-both-regress", "version も seq も逆行 → 警告して適用しない", 5, 200, 4, 150, "warn_rollback"),
+        ("rb-new-item", "未知のアイテム(known_version = 0)の version 1 は適用", 0, 100, 1, 101, "apply"),
+    ]
+    for vid, desc, kv, kc, rv, rs, act in cases:
+        vs.append({"id": vid, "description": desc, "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+                   "input": {"known_item_version": kv, "known_cursor": kc, "received_version": rv, "received_seq": rs},
+                   "expected": {"action": act}})
+    write(out, "rollback_detection.json", "rollback_detection",
+          "クライアントの受信側の版逆行・seq 逆行の検出。version < 既知 または seq < カーソル なら警告して適用しない。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.3, §7.2"], vs,
+          "整数のみ。`known_cursor` は最後に適用した seq。")
+
+
+def gen_proto(out):
+    vs = []
+    cases = [
+        ("proto-current", 2, 1, "2", 200, None, "ok"),
+        ("proto-previous", 2, 1, "1", 200, None, "ok"),
+        ("proto-too-old", 2, 1, "0", 426, "unsupported_proto", "app_update_required"),
+        ("proto-too-new", 2, 1, "3", 426, "unsupported_proto", "server_update_required"),
+        ("proto-m1-current", 1, 1, "1", 200, None, "ok"),
+        ("proto-m1-too-new", 1, 1, "2", 426, "unsupported_proto", "server_update_required"),
+        ("proto-m1-too-old", 1, 1, "0", 426, "unsupported_proto", "app_update_required"),
+        ("proto-missing", 1, 1, None, 426, "invalid_proto", None),
+        ("proto-not-integer", 1, 1, "one", 426, "invalid_proto", None),
+        ("proto-empty", 1, 1, "", 426, "invalid_proto", None),
+    ]
+    for vid, sp, smin, hv, status, code, action in cases:
+        e = {"status": status}
+        if code:
+            e["error_code"] = code
+            e["body_proto"] = sp
+            e["body_min_proto"] = smin
+        e["client_action"] = action
+        vs.append({"id": vid, "description": f"サーバー proto={sp} / min_proto={smin}、X-GK-Proto={hv!r}",
+                   "source": "ARCH 付録 B.2",
+                   "input": {"server_proto": sp, "server_min_proto": smin, "x_gk_proto": hv}, "expected": e})
+    write(out, "proto_negotiation.json", "proto_negotiation",
+          "X-GK-Proto の受理判定(サーバー)とクライアントの表示判定。[min_proto, proto] に入れば受理、外れれば 426。",
+          ["output/design/ARCH_GilKaxa.md 付録 B.2"], vs,
+          "`x_gk_proto` はヘッダの生文字列(null はヘッダなし)。`client_action` は 426 を受けたクライアントの表示(自分の版 < min_proto → app_update_required、自分の版 > proto → server_update_required)。ヘッダ不正は null。")
+
+
+def main():
+    out = sys.argv[1]
+    os.makedirs(out, exist_ok=True)
+    gen_request_signature(out)
+    gen_enroll_signature(out)
+    gen_e_wrap(out)
+    gen_item_aead(out)
+    gen_seal(out)
+    gen_version_sequence(out)
+    gen_rollback(out)
+    gen_proto(out)
+
+
+if __name__ == "__main__":
+    main()

@@ -52,3 +52,22 @@ server-up:
 server-fuzz:
 	$(call require_server,server-fuzz)
 	$(DOCKER_GO) go test -run '^$$' -fuzz . -fuzztime 30s ./...
+
+# --- protocol/(HTTP 契約とテストベクタ。Docker のみで動く。イメージのタグは固定) ---
+OPENAPI_IMAGE ?= openapitools/openapi-generator-cli:v7.12.0
+PY_IMAGE      ?= python:3.13.1-slim-bookworm
+
+.PHONY: protocol-validate vectors-gen vectors-check
+
+protocol-validate:
+	docker run --rm -v "$(CURDIR)/protocol":/p:ro $(OPENAPI_IMAGE) validate -i /p/openapi.yaml
+
+# 固定シードでベクタを再生成する(PyNaCl 1.5.0 = libsodium)。2 回実行して git diff が空なら再現性あり
+vectors-gen:
+	docker run --rm --user "$$(id -u):$$(id -g)" -e HOME=/tmp -e PIP_DISABLE_PIP_VERSION_CHECK=1 -e PYTHONDONTWRITEBYTECODE=1 \
+	  -v "$(CURDIR)/protocol/vectors":/v $(PY_IMAGE) \
+	  sh -c 'pip install -q --target /tmp/l pynacl==1.5.0 >/dev/null && PYTHONPATH=/tmp/l python /v/generate.py /v'
+
+# 再生成の一致 + JSON Schema 検証 + 別経路の libsodium での再検証(ベクタは読み取り専用でマウント)
+vectors-check:
+	docker run --rm -v "$(CURDIR)/protocol/vectors":/v:ro $(PY_IMAGE) sh /v/check.sh

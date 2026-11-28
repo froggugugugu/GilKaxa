@@ -1,0 +1,383 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gilkaxa.invalid/protocol/vectors/vector-file.schema.json",
+  "title": "GilKaxa 相互運用テストベクタファイル",
+  "description": "protocol/vectors/*.json の共通形式。`kind` で本文の形が決まる。Go(T12)と Kotlin(T30 / T39)の両方が同じファイルを読む。",
+  "type": "object",
+  "required": ["format_version", "kind", "description", "encoding", "source", "generator", "vectors"],
+  "additionalProperties": false,
+  "properties": {
+    "format_version": { "const": 1 },
+    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation"] },
+    "description": { "type": "string", "minLength": 1 },
+    "encoding": { "type": "string", "minLength": 1 },
+    "source": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "generator": {
+      "type": "object",
+      "required": ["script", "library"],
+      "additionalProperties": false,
+      "properties": { "script": { "type": "string" }, "library": { "type": "string" } }
+    },
+    "vectors": { "type": "array", "minItems": 1 }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "request_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/request_signature" } } } } },
+    { "if": { "properties": { "kind": { "const": "enroll_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/enroll_signature" } } } } },
+    { "if": { "properties": { "kind": { "const": "e_wrap" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/e_wrap" } } } } },
+    { "if": { "properties": { "kind": { "const": "item_aead" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/item_aead" } } } } },
+    { "if": { "properties": { "kind": { "const": "seal" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/seal" } } } } },
+    { "if": { "properties": { "kind": { "const": "version_sequence" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/version_sequence" } } } } },
+    { "if": { "properties": { "kind": { "const": "rollback_detection" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/rollback_detection" } } } } },
+    { "if": { "properties": { "kind": { "const": "proto_negotiation" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/proto_negotiation" } } } } }
+  ],
+  "$defs": {
+    "hex": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
+    "hex32": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+    "b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]*={0,2}$" },
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "uint": { "type": "integer", "minimum": 0 },
+    "vector_base": {
+      "type": "object",
+      "required": ["id", "description", "source", "input", "expected"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "description": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "input": { "type": "object" },
+        "expected": { "type": "object" }
+      }
+    },
+    "request_signature": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["method", "path_and_query", "body_hex", "ts", "nonce_b64", "proto", "device_id", "device_seed_hex"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "enum": ["GET", "POST", "PUT", "DELETE"] },
+            "path_and_query": { "type": "string", "pattern": "^/" },
+            "body_hex": { "$ref": "#/$defs/hex" },
+            "ts": { "$ref": "#/$defs/uint" },
+            "nonce_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{22}==$" },
+            "proto": { "$ref": "#/$defs/uint" },
+            "device_id": { "$ref": "#/$defs/uuid" },
+            "device_seed_hex": { "$ref": "#/$defs/hex32" }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["body_sha256_hex", "canonical_utf8", "canonical_hex", "device_pk_hex", "signature_hex", "signature_b64", "signature_verifies"],
+          "additionalProperties": false,
+          "properties": {
+            "body_sha256_hex": { "$ref": "#/$defs/hex32" },
+            "canonical_utf8": { "type": "string" },
+            "canonical_hex": { "$ref": "#/$defs/hex" },
+            "device_pk_hex": { "$ref": "#/$defs/hex32" },
+            "signature_hex": { "$ref": "#/$defs/hex64" },
+            "signature_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" },
+            "signature_verifies": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "enroll_signature": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["member_id", "challenge_b64", "device_id", "device_sign_pk_b64", "auth_seed_hex"],
+          "additionalProperties": false,
+          "properties": {
+            "member_id": { "$ref": "#/$defs/uuid" },
+            "challenge_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+            "device_id": { "$ref": "#/$defs/uuid" },
+            "device_sign_pk_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+            "auth_seed_hex": { "$ref": "#/$defs/hex32" }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["message_utf8", "message_hex", "auth_pk_hex", "signature_hex", "signature_b64"],
+          "additionalProperties": false,
+          "properties": {
+            "message_utf8": { "type": "string" },
+            "message_hex": { "$ref": "#/$defs/hex" },
+            "auth_pk_hex": { "$ref": "#/$defs/hex32" },
+            "signature_hex": { "$ref": "#/$defs/hex64" },
+            "signature_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{86}==$" }
+          }
+        }
+      }
+    },
+    "e_wrap": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": { "const": "derive_and_wrap" },
+            "input": {
+              "type": "object",
+              "required": ["password_input", "secret_key_hex", "account_id", "kdf_salt_hex", "kdf_params", "personal_seed_hex", "wrap_nonce_hex"],
+              "additionalProperties": false,
+              "properties": {
+                "password_input": { "type": "string" },
+                "secret_key_hex": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+                "account_id": { "$ref": "#/$defs/uuid" },
+                "kdf_salt_hex": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+                "kdf_params": {
+                  "type": "object",
+                  "required": ["alg", "opslimit", "memlimit", "note"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "alg": { "const": "argon2id13" },
+                    "opslimit": { "type": "integer", "minimum": 1 },
+                    "memlimit": { "type": "integer", "minimum": 8192 },
+                    "note": { "type": "string" }
+                  }
+                },
+                "personal_seed_hex": { "$ref": "#/$defs/hex32" },
+                "wrap_nonce_hex": { "type": "string", "pattern": "^[0-9a-f]{48}$" }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "required": ["password_nfc_trimmed_utf8_hex", "k1_hex", "sk_x_hex", "ak_hex", "wrap_key_hex", "auth_seed_hex", "auth_pk_hex", "personal_pk_hex", "personal_sk_hex", "ad_hex", "e_wrap_hex", "e_wrap_b64"],
+              "additionalProperties": false,
+              "properties": {
+                "password_nfc_trimmed_utf8_hex": { "$ref": "#/$defs/hex" },
+                "k1_hex": { "$ref": "#/$defs/hex32" },
+                "sk_x_hex": { "$ref": "#/$defs/hex32" },
+                "ak_hex": { "$ref": "#/$defs/hex32" },
+                "wrap_key_hex": { "$ref": "#/$defs/hex32" },
+                "auth_seed_hex": { "$ref": "#/$defs/hex32" },
+                "auth_pk_hex": { "$ref": "#/$defs/hex32" },
+                "personal_pk_hex": { "$ref": "#/$defs/hex32" },
+                "personal_sk_hex": { "$ref": "#/$defs/hex32" },
+                "ad_hex": { "$ref": "#/$defs/hex" },
+                "e_wrap_hex": { "type": "string", "pattern": "^([0-9a-f]{2}){72}$" },
+                "e_wrap_b64": { "$ref": "#/$defs/b64" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": { "const": "open_fails" },
+            "input": {
+              "type": "object",
+              "required": ["wrap_key_hex", "e_wrap_hex", "account_id"],
+              "additionalProperties": false,
+              "properties": { "wrap_key_hex": { "$ref": "#/$defs/hex32" }, "e_wrap_hex": { "$ref": "#/$defs/hex" }, "account_id": { "$ref": "#/$defs/uuid" } }
+            },
+            "expected": { "type": "object", "required": ["opens"], "additionalProperties": false, "properties": { "opens": { "const": false } } }
+          }
+        }
+      ]
+    },
+    "item_aead": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": { "const": "encrypt" },
+            "input": {
+              "type": "object",
+              "required": ["vault_key_hex", "vault_id", "item_id", "version", "schema_ver", "nonce_hex", "plaintext_utf8", "pad_block_size"],
+              "additionalProperties": false,
+              "properties": {
+                "vault_key_hex": { "$ref": "#/$defs/hex32" },
+                "vault_id": { "$ref": "#/$defs/uuid" },
+                "item_id": { "$ref": "#/$defs/uuid" },
+                "version": { "type": "integer", "minimum": 1 },
+                "schema_ver": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+                "nonce_hex": { "type": "string", "pattern": "^[0-9a-f]{48}$" },
+                "plaintext_utf8": { "type": "string" },
+                "pad_block_size": { "const": 32 }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "required": ["ad_hex", "padded_plaintext_hex", "blob_hex", "blob_b64", "blob_length"],
+              "additionalProperties": false,
+              "properties": {
+                "ad_hex": { "type": "string", "pattern": "^([0-9a-f]{2}){44}$" },
+                "padded_plaintext_hex": { "$ref": "#/$defs/hex" },
+                "blob_hex": { "$ref": "#/$defs/hex" },
+                "blob_b64": { "$ref": "#/$defs/b64" },
+                "blob_length": { "type": "integer", "minimum": 40 }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": { "const": "open_fails" },
+            "input": {
+              "type": "object",
+              "required": ["vault_key_hex", "blob_hex", "vault_id", "item_id", "version", "schema_ver"],
+              "additionalProperties": false,
+              "properties": {
+                "vault_key_hex": { "$ref": "#/$defs/hex32" },
+                "blob_hex": { "$ref": "#/$defs/hex" },
+                "vault_id": { "$ref": "#/$defs/uuid" },
+                "item_id": { "$ref": "#/$defs/uuid" },
+                "version": { "type": "integer", "minimum": 1 },
+                "schema_ver": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+              }
+            },
+            "expected": { "type": "object", "required": ["opens"], "additionalProperties": false, "properties": { "opens": { "const": false } } }
+          }
+        }
+      ]
+    },
+    "seal": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": { "const": "seal_open" },
+            "input": {
+              "type": "object",
+              "required": ["recipient_seed_hex", "ephemeral_seed_hex", "message_hex"],
+              "additionalProperties": false,
+              "properties": { "recipient_seed_hex": { "$ref": "#/$defs/hex32" }, "ephemeral_seed_hex": { "$ref": "#/$defs/hex32" }, "message_hex": { "$ref": "#/$defs/hex" } }
+            },
+            "expected": {
+              "type": "object",
+              "required": ["recipient_pk_hex", "recipient_sk_hex", "sealed_hex", "sealed_length", "opens"],
+              "additionalProperties": false,
+              "properties": {
+                "recipient_pk_hex": { "$ref": "#/$defs/hex32" },
+                "recipient_sk_hex": { "$ref": "#/$defs/hex32" },
+                "sealed_hex": { "$ref": "#/$defs/hex" },
+                "sealed_length": { "type": "integer", "minimum": 48 },
+                "opens": { "const": true }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": { "const": "open_fails" },
+            "input": {
+              "type": "object",
+              "required": ["recipient_pk_hex", "recipient_sk_hex", "sealed_hex"],
+              "additionalProperties": false,
+              "properties": { "recipient_pk_hex": { "$ref": "#/$defs/hex32" }, "recipient_sk_hex": { "$ref": "#/$defs/hex32" }, "sealed_hex": { "$ref": "#/$defs/hex" } }
+            },
+            "expected": { "type": "object", "required": ["opens"], "additionalProperties": false, "properties": { "opens": { "const": false } } }
+          }
+        }
+      ]
+    },
+    "version_sequence": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["steps"],
+          "additionalProperties": false,
+          "properties": {
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["op", "actor_role", "item", "base_version", "blob_hex", "expected"],
+                "additionalProperties": false,
+                "properties": {
+                  "op": { "enum": ["put", "delete"] },
+                  "actor_role": { "enum": ["editor", "viewer"] },
+                  "item": { "type": "string", "minLength": 1 },
+                  "base_version": { "$ref": "#/$defs/uint" },
+                  "blob_hex": { "$ref": "#/$defs/hex" },
+                  "expected": {
+                    "type": "object",
+                    "required": ["status"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "status": { "enum": [200, 403, 404, 409] },
+                      "version": { "type": "integer", "minimum": 1 },
+                      "seq": { "type": "integer", "minimum": 1 },
+                      "error_code": { "enum": ["viewer_cannot_write", "not_found", "version_conflict"] },
+                      "latest": { "$ref": "#/$defs/version_rec" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["final_seq", "histories"],
+          "additionalProperties": false,
+          "properties": {
+            "final_seq": { "$ref": "#/$defs/uint" },
+            "histories": { "type": "object", "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/version_rec" } } }
+          }
+        }
+      }
+    },
+    "version_rec": {
+      "type": "object",
+      "required": ["version", "seq", "blob_hex", "deleted"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "integer", "minimum": 1 },
+        "seq": { "type": "integer", "minimum": 1 },
+        "blob_hex": { "$ref": "#/$defs/hex" },
+        "deleted": { "type": "boolean" }
+      }
+    },
+    "rollback_detection": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["known_item_version", "known_cursor", "received_version", "received_seq"],
+          "additionalProperties": false,
+          "properties": {
+            "known_item_version": { "$ref": "#/$defs/uint" },
+            "known_cursor": { "$ref": "#/$defs/uint" },
+            "received_version": { "type": "integer", "minimum": 1 },
+            "received_seq": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "expected": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": { "action": { "enum": ["apply", "warn_rollback"] } } }
+      }
+    },
+    "proto_negotiation": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["server_proto", "server_min_proto", "x_gk_proto"],
+          "additionalProperties": false,
+          "properties": {
+            "server_proto": { "$ref": "#/$defs/uint" },
+            "server_min_proto": { "$ref": "#/$defs/uint" },
+            "x_gk_proto": { "type": ["string", "null"] }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["status", "client_action"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "enum": [200, 426] },
+            "error_code": { "enum": ["unsupported_proto", "invalid_proto"] },
+            "body_proto": { "$ref": "#/$defs/uint" },
+            "body_min_proto": { "$ref": "#/$defs/uint" },
+            "client_action": { "enum": ["ok", "app_update_required", "server_update_required", null] }
+          }
+        }
+      }
+    }
+  }
+}

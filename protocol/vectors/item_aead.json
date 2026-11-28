@@ -1,0 +1,233 @@
+{
+  "format_version": 1,
+  "kind": "item_aead",
+  "description": "アイテム AEAD(XChaCha20-Poly1305-IETF)。AD = vault_id(16B)‖ item_id(16B)‖ version(u64 BE)‖ schema_ver(u32 BE)、平文は sodium_pad(ブロック 32)。blob = nonce(24) ‖ ct ‖ tag(16)。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `encrypt` は入力から blob を再計算できる(ノンスは入力で与える固定値。本番はランダム)。`open_fails` は復号が失敗すること。復号の成功側は `encrypt` の blob を同じ入力で開いて `plaintext_utf8` に戻ること。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 A.1, A.3",
+    "libsodium crypto_aead_xchacha20poly1305_ietf_* / sodium_pad"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "item-v1",
+      "mode": "encrypt",
+      "description": "版 1。本文は 32 バイト境界に収まらず ISO/IEC 7816-4 方式でパディングされる",
+      "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 1,
+        "nonce_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff42",
+        "plaintext_utf8": "{\"type\":\"login\",\"name\":\"Example\",\"username\":\"alice\",\"password\":\"p@ss\"}",
+        "pad_block_size": 32
+      },
+      "expected": {
+        "ad_hex": "d4ce05956bdf46cc9a09ac0442dd67898791b12677384d3b8cf3ec38a64a9a18000000000000000100000001",
+        "padded_plaintext_hex": "7b2274797065223a226c6f67696e222c226e616d65223a224578616d706c65222c22757365726e616d65223a22616c696365222c2270617373776f7264223a2270407373227d8000000000000000000000000000000000000000000000000000",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "blob_b64": "FjUYMALJ3Ytfik79HolESYDPDadvhv9CP6A05l4PM/192QSKJUdAH5exyZh5O4Oo2TV2hj0aJaqMqFWMyqlFlVbrY7eWWxebEZXITvkSZmIUp5YcGicDW88+I7tq59E+mLS6+BprY7UuZSU4nWKJtLkCYekCfq2pdqQN9ZB4JBxCxb/4GpOzGA==",
+        "blob_length": 136
+      }
+    },
+    {
+      "id": "item-v2-same-plaintext",
+      "mode": "encrypt",
+      "description": "同じ本文の版 2(版が違うので AD も暗号文も別になる)",
+      "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 2,
+        "schema_ver": 1,
+        "nonce_hex": "a392168cbb619a017690d16f7bc3c1f926ee0220e99a212e",
+        "plaintext_utf8": "{\"type\":\"login\",\"name\":\"Example\",\"username\":\"alice\",\"password\":\"p@ss\"}",
+        "pad_block_size": 32
+      },
+      "expected": {
+        "ad_hex": "d4ce05956bdf46cc9a09ac0442dd67898791b12677384d3b8cf3ec38a64a9a18000000000000000200000001",
+        "padded_plaintext_hex": "7b2274797065223a226c6f67696e222c226e616d65223a224578616d706c65222c22757365726e616d65223a22616c696365222c2270617373776f7264223a2270407373227d8000000000000000000000000000000000000000000000000000",
+        "blob_hex": "a392168cbb619a017690d16f7bc3c1f926ee0220e99a212e7463dc04ce96c7bf855340d503b36225aa4d07fed3672bfa9dca7e7d657f2934f532d19a79641625e11e8205546396683f213f4260a701f099e49cc22b2d8c9114c55a7b1e61bc44133791167b5d1390d85a8965eb3fd4819d2d6089348a0a23748ae91ba984559c0ffb3700c1058ac0",
+        "blob_b64": "o5IWjLthmgF2kNFve8PB+SbuAiDpmiEudGPcBM6Wx7+FU0DVA7NiJapNB/7TZyv6ncp+fWV/KTT1MtGaeWQWJeEeggVUY5ZoPyE/QmCnAfCZ5JzCKy2MkRTFWnseYbxEEzeRFntdE5DYWoll6z/UgZ0tYIk0igojdIrpG6mEVZwP+zcAwQWKwA==",
+        "blob_length": 136
+      }
+    },
+    {
+      "id": "item-v1-nonascii",
+      "mode": "encrypt",
+      "description": "非 ASCII を含む本文(UTF-8 のバイト長でパディング)",
+      "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 1,
+        "nonce_hex": "b88035826530bf3ae7ebe7d3c6dc9d51bcbd43d7fdfec01c",
+        "plaintext_utf8": "{\"type\":\"login\",\"name\":\"例\",\"username\":\"花子\",\"password\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+        "pad_block_size": 32
+      },
+      "expected": {
+        "ad_hex": "d4ce05956bdf46cc9a09ac0442dd67898791b12677384d3b8cf3ec38a64a9a18000000000000000100000001",
+        "padded_plaintext_hex": "7b2274797065223a226c6f67696e222c226e616d65223a22e4be8b222c22757365726e616d65223a22e88ab1e5ad90222c2270617373776f7264223a2278787878787878787878787878787878787878787878787878787878787878787878787878787878227d80000000000000000000000000000000000000000000000000",
+        "blob_hex": "b88035826530bf3ae7ebe7d3c6dc9d51bcbd43d7fdfec01cfa05d814e76f85f8e68fa0aa323efda33c41652e5bcf82bcf7936e757b0e7aa999c637fd7b73a2cc337aa0488c66cdcceb59e411bdd3edef573c645a7b7ee3f741b4a209e570d4a81cddbd7fdb0d7e3a92562e4d7d9a123fd0ff008690580e361094e6685f81caa4db466cd2f640be62d9a7b2666f042337584ca0582f8bced85932f33f87ef46f7be06f51fa3786adc",
+        "blob_b64": "uIA1gmUwvzrn6+fTxtydUby9Q9f9/sAc+gXYFOdvhfjmj6CqMj79ozxBZS5bz4K895NudXsOeqmZxjf9e3OizDN6oEiMZs3M61nkEb3T7e9XPGRae37j90G0ognlcNSoHN29f9sNfjqSVi5NfZoSP9D/AIaQWA42EJTmaF+ByqTbRmzS9kC+YtmnsmZvBCM3WEygWC+LzthZMvM/h+9G974G9R+jeGrc",
+        "blob_length": 168
+      }
+    },
+    {
+      "id": "item-exact-block",
+      "mode": "encrypt",
+      "description": "本文がちょうど 32 バイト。末尾に 32 バイトのパディングブロックが追加される",
+      "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 3,
+        "schema_ver": 1,
+        "nonce_hex": "428eca669bdb095cd65b99b6f6d7e6779b5082873de65ca5",
+        "plaintext_utf8": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pad_block_size": 32
+      },
+      "expected": {
+        "ad_hex": "d4ce05956bdf46cc9a09ac0442dd67898791b12677384d3b8cf3ec38a64a9a18000000000000000300000001",
+        "padded_plaintext_hex": "61616161616161616161616161616161616161616161616161616161616161618000000000000000000000000000000000000000000000000000000000000000",
+        "blob_hex": "428eca669bdb095cd65b99b6f6d7e6779b5082873de65ca54e00874f1d00f7181620ca739e6ab678bc270663c7b8f7ff4db1479e788298d1c013b20eb8d4b7093135f8c720e37cd59e3cb656e2c599d22dda6c74e0d4764f648769077a3222d28fcd0c48f3ff7b07",
+        "blob_b64": "Qo7KZpvbCVzWW5m29tfmd5tQgoc95lylTgCHTx0A9xgWIMpznmq2eLwnBmPHuPf/TbFHnniCmNHAE7IOuNS3CTE1+Mcg43zVnjy2VuLFmdIt2mx04NR2T2SHaQd6MiLSj80MSPP/ewc=",
+        "blob_length": 104
+      }
+    },
+    {
+      "id": "item-large-version-schema",
+      "mode": "encrypt",
+      "description": "大きな版番号とスキーマ版(AD の整数は固定幅のビッグエンディアン)",
+      "source": "ARCH 付録 A.3(AEAD(key=VK, ad = vault_id ‖ item_id ‖ version ‖ schema_ver, pt = pad(JSON)))。AD のバイト表現は【仮定】(README 参照)。libsodium crypto_aead_xchacha20poly1305_ietf_encrypt / sodium_pad",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 4294967297,
+        "schema_ver": 7,
+        "nonce_hex": "c1f6c56b74405bcb5b1ce536b05860484867d8622711fc8f",
+        "plaintext_utf8": "{\"type\":\"login\",\"name\":\"Example\",\"username\":\"alice\",\"password\":\"p@ss\"}",
+        "pad_block_size": 32
+      },
+      "expected": {
+        "ad_hex": "d4ce05956bdf46cc9a09ac0442dd67898791b12677384d3b8cf3ec38a64a9a18000000010000000100000007",
+        "padded_plaintext_hex": "7b2274797065223a226c6f67696e222c226e616d65223a224578616d706c65222c22757365726e616d65223a22616c696365222c2270617373776f7264223a2270407373227d8000000000000000000000000000000000000000000000000000",
+        "blob_hex": "c1f6c56b74405bcb5b1ce536b05860484867d8622711fc8f3448eae7e348f72e1e859a21542bc1619ce94496c9aabc389501b876102644af477f9b5dd8a999640e97d06ee1b80cc7d74548d99d49a096bef22325bb72e96fd72752376fb6cabbedee6dd9074159f889790bb47989604d57f5714b409a5b677d5e2b794c8ba6cfef708459e4d973cb",
+        "blob_b64": "wfbFa3RAW8tbHOU2sFhgSEhn2GInEfyPNEjq5+NI9y4ehZohVCvBYZzpRJbJqrw4lQG4dhAmRK9Hf5td2KmZZA6X0G7huAzH10VI2Z1JoJa+8iMlu3Lpb9cnUjdvtsq77e5t2QdBWfiJeQu0eYlgTVf1cUtAmltnfV4reUyLps/vcIRZ5Nlzyw==",
+        "blob_length": 136
+      }
+    },
+    {
+      "id": "neg-item-version-swapped",
+      "mode": "open_fails",
+      "description": "版を 2 に差し替えて開く(古い暗号文を新しい版として渡す入れ替えの検出)",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 2,
+        "schema_ver": 1
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-item-schema-ver",
+      "mode": "open_fails",
+      "description": "schema_ver を変えて開く",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 2
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-item-other-item",
+      "mode": "open_fails",
+      "description": "別のアイテム ID で開く(アイテム間の差し替え)",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "d5f11406-13ee-4287-b299-e543715d140e",
+        "version": 1,
+        "schema_ver": 1
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-item-other-vault",
+      "mode": "open_fails",
+      "description": "別の保管庫 ID で開く",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "vault_id": "ed273100-e057-44d0-814b-b11a0a0b2bf6",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 1
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-item-wrong-key",
+      "mode": "open_fails",
+      "description": "別の保管庫の鍵で開く",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "vault_key_hex": "e5a74282c4148800332c7d6f3dad8c2a70885b96b4671e4d9a100ec663b5a031",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b318",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 1
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-item-tag-flipped",
+      "mode": "open_fails",
+      "description": "タグの末尾 1 ビットを反転すると開けない",
+      "source": "ARCH 付録 A.3。負例",
+      "input": {
+        "vault_key_hex": "37d542c0d1d80e7bda98a96de46338ccd64d2812819928f493f9c831ff483797",
+        "blob_hex": "1635183002c9dd8b5f8a4efd1e89444980cf0da76f86ff423fa034e65e0f33fd7dd9048a2547401f97b1c998793b83a8d93576863d1a25aa8ca8558ccaa9459556eb63b7965b179b1195c84ef912666214a7961c1a27035bcf3e23bb6ae7d13e98b4baf81a6b63b52e6525389d6289b4b90261e9027eada976a40df59078241c42c5bff81a93b319",
+        "vault_id": "d4ce0595-6bdf-46cc-9a09-ac0442dd6789",
+        "item_id": "8791b126-7738-4d3b-8cf3-ec38a64a9a18",
+        "version": 1,
+        "schema_ver": 1
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

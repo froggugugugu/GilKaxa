@@ -1,0 +1,73 @@
+# protocol/vectors — 相互運用テストベクタ
+
+Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON を読んで**、同じ結果になることを確認するためのベクタ。
+値はすべて **libsodium 本体**(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で生成した。本物の秘密は入っていない(固定シードのテスト値のみ)。
+
+## ファイル
+
+| ファイル(`kind`) | 内容 | 主な利用者 |
+| ------------------ | ---- | ---------- |
+| `request_signature.json` | リクエスト署名の canonical とヘッダ値(正例 6 + 負例 5) | Go: 検証 / Kotlin: 署名 |
+| `enroll_signature.json` | `enroll-device` の account_auth 署名の署名対象 | Go: 検証 / Kotlin: 署名 |
+| `e_wrap.json` | パスワード → k1 → SKx → AK → wrapKey / authSeed → `E_wrap(personal_sk)`(正例 3 + 負例 3) | Kotlin |
+| `item_aead.json` | アイテム AEAD の AD 結合とパディング(正例 5 + 負例 6) | Kotlin |
+| `seal.json` | `crypto_box_seal` の入出力(正例 2 + 負例 3) | Kotlin(開く側) |
+| `version_sequence.json` | 版管理: `base_version` / `version` / `seq` / 409 / 403 / tombstone の操作列(5 シナリオ) | Go: サーバーの結合テスト |
+| `rollback_detection.json` | クライアント受信側の版・seq の逆行検出 | Kotlin(同期エンジン) |
+| `proto_negotiation.json` | `X-GK-Proto` の受理判定(200 / 426)とクライアントの表示判定 | Go + Kotlin |
+| `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
+
+## 形式
+
+```jsonc
+{ "format_version": 1, "kind": "...", "description": "...", "encoding": "...", "source": ["..."],
+  "generator": {"script": "...", "library": "..."},
+  "vectors": [ { "id": "...", "mode": "...(種類による)", "description": "...", "source": "出典", "input": {...}, "expected": {...} } ] }
+```
+
+- バイナリは小文字 16 進(`*_hex`)または標準 Base64(`*_b64`)。`*_utf8` は UTF-8 文字列。UUID は小文字ハイフン区切り。整数は JSON の数値(`version` は 2^53 未満)。
+- `mode` を持つ種類(`e_wrap` / `item_aead` / `seal`)は、正例(`derive_and_wrap` / `encrypt` / `seal_open`)と負例(`open_fails`: 復号が失敗すること)がある。
+- `request_signature` の `signature_verifies: false` は負例(`signature_hex` は変更前の入力に対する署名。検証は失敗しなければならない)。
+- 負例では **例外 / 検証失敗が起きること**を確認する(値の比較ではない)。
+
+## 各ベクタの使い方
+
+- **request_signature**: `input` から canonical(`method\npath_and_query\nsha256hex(body)\nts\nnonce_b64\nproto`、末尾改行なし)を組み立てて `expected.canonical_utf8` と一致すること。`device_seed_hex` から `crypto_sign_seed_keypair` した鍵で署名して `signature_hex` と一致すること(Ed25519 は決定論)。`signature_verifies` どおりに `crypto_sign_verify_detached` が true / false になること。
+- **e_wrap(`derive_and_wrap`)**: パスワードを NFC 正規化 → 前後の空白(SPACE / TAB / LF / CR)除去 → UTF-8 → `crypto_pwhash`(Argon2id13、`kdf_params`)で k1。以降は付録 A.2 のとおり。`wrap_nonce_hex` を使って AEAD し、`e_wrap_hex`(nonce ‖ ct ‖ tag)と一致すること。`ewrap-a2-target` は ops 3 / 256 MiB で重いので、遅い環境では省略してよい(1 回は通す)。
+- **item_aead(`encrypt`)**: AD を作り、`sodium_pad`(ブロック 32)した平文を `nonce_hex` で暗号化して `blob_hex`(nonce ‖ ct ‖ tag)と一致すること。その blob を開くと `padded_plaintext_hex` になり、`sodium_unpad` で `plaintext_utf8` に戻ること。
+- **seal**: `recipient_seed_hex` から `crypto_box_seed_keypair` で受信者の鍵を作り、`sealed_hex` を `crypto_box_seal_open` で開くと `message_hex` に戻ること。
+- **version_sequence**: 空のサーバー(1 保管庫)に `steps` を順に適用し、各 `expected`(`status` / `version` / `seq` / `error_code` / `latest`)と最終の `histories`(`GET .../versions` と同じ version 降順)が一致すること。`seq` は全アイテム通しで 1 から増える。403 と 404 と 409 では版も seq も進まない。
+- **rollback_detection**: `received_version < known_item_version` または `received_seq < known_cursor` なら `warn_rollback`、それ以外は `apply`。
+- **proto_negotiation**: `x_gk_proto` がない・非整数・空は 426 `invalid_proto`、`[server_min_proto, server_proto]` 外は 426 `unsupported_proto`、内は 200。
+
+## 設計に書かれていない形式(【仮定】。変えるときは設計とベクタを同時に更新)
+
+1. **UUID のバイト表現**: `accountId` を SKx に入れるときは小文字ハイフン区切り 36 文字の ASCII 文字列。AEAD の AD に入れるときは 16 バイトの生値。
+2. **SK(シークレットキー)**: 生の 16 バイト(表記用の Base32 は含めない)。
+3. **`SKx`** = `BLAKE2b-256("GKX-SK-v1" ‖ accountId(ASCII) ‖ SK)`、**`AK`** = `BLAKE2b-256(key=SKx, "GKX-AK-v1" ‖ k1)`(付録 A.2 のとおり)。
+4. **E_wrap**: `nonce(24) ‖ XChaCha20-Poly1305(key=wrapKey, ad="GKX-EWRAP-v1" ‖ accountId(ASCII), pt=personal_sk 32B)`。
+5. **アイテム AD**: `vault_id(16B) ‖ item_id(16B) ‖ version(u64 ビッグエンディアン) ‖ schema_ver(u32 ビッグエンディアン)`(44 バイト)。固定幅なので連結に曖昧さがない。
+6. **enroll-device の署名対象**: `"GKX-ENROLL-v1\n" ‖ member_id ‖ "\n" ‖ challenge_b64 ‖ "\n" ‖ device_id ‖ "\n" ‖ device_sign_pk_b64`(UTF-8)。
+7. **canonical の `nonce`** はヘッダの Base64 文字列そのまま(デコードしない)。`ts` / `proto` は 10 進整数の文字列。
+8. **tombstone** は `deleted=true` かつ空の blob。
+9. **`min_proto`**: M1 は現行(1)のみなので `min_proto = 1`。受理判定は `min_proto <= X-GK-Proto <= proto`。
+
+## crypto_box_seal を決定論的に作る方法
+
+`crypto_box_seal` は内部でランダムなエフェメラル鍵を作るため、同じ入力でも出力が毎回変わる。そのため生成器は libsodium の定義どおりに組み立てる。
+
+```text
+(epk, esk) = crypto_box_seed_keypair(ephemeral_seed)       # 固定シード
+nonce      = crypto_generichash(epk ‖ recipient_pk, 24)    # BLAKE2b-24
+sealed     = epk ‖ crypto_box(message, nonce, recipient_pk, esk)
+```
+
+これは libsodium の `crypto_box_seal` と同一の構成で、出力は本物の `crypto_box_seal_open` で開ける(生成時と `check.py` で確認)。
+クライアントは `seal_open` ベクタを**開く**ことだけが必須(暗号化側はランダムで構わない)。
+
+## 再生成と再現性
+
+- 乱数は libsodium の `randombytes_buf_deterministic(size, seed)`。`seed = crypto_generichash(label)` で、ラベルはベクタの `id` と用途から決まる。何度実行しても出力は同一。
+- PyNaCl は `crypto_sign_detached`(先頭 64 バイトは結合署名と同一)と `crypto_kdf_derive_from_key` を公開していない。前者は `crypto_sign` の先頭 64 バイト、後者は libsodium の定義(`BLAKE2b(key=master, salt=LE64(id)‖0..., personal=ctx‖0...)`)どおりに組む。`check.py` が Debian の libsodium 本体の `crypto_kdf_derive_from_key` と一致することを確認する。
+- `make vectors-gen` を 2 回実行しても `git diff --exit-code protocol/vectors` は空(コミット後に確認)。`make vectors-check` はコンテナ内で、2 回の生成の一致、コミット済みファイルとの一致、スキーマ検証、別経路の libsodium(ctypes で Debian の libsodium23)による再検証を行う。
+- ベクタを増やす・変えるときは `generate.py` を直し、`make vectors-gen` → `make vectors-check`。JSON を手で編集しない。
