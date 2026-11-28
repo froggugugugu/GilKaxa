@@ -167,10 +167,13 @@ class CredentialChangeUseCase(
         }
     }
 
-    /** 401(端末署名か `current_auth_sig` の不一致)は旧パスワードの証明に失敗した扱い。 */
-    private fun gkx.sync.ApiError.toChange(): OnboardingError = when (this) {
-        is gkx.sync.ApiError.Unauthorized -> OnboardingError.WrongCredentials
-        is gkx.sync.ApiError.Forbidden -> OnboardingError.MemberDisabled
+    /**
+     * `PUT /v1/me/credentials` の失敗(契約: 403 `current_auth_invalid` が旧パスワードの証明の失敗、403 `member_disabled` がメンバー無効)。
+     * 401 は端末署名の失敗(`bad_signature` / `device_revoked` など)で旧パスワードとは無関係なので [OnboardingError.Api] にする。
+     */
+    private fun gkx.sync.ApiError.toChange(): OnboardingError = when {
+        this is gkx.sync.ApiError.Forbidden && code == "current_auth_invalid" -> OnboardingError.WrongCredentials
+        this is gkx.sync.ApiError.Forbidden && code == "member_disabled" -> OnboardingError.MemberDisabled
         else -> toOnboarding(CLIENT_PROTO)
     }
 }

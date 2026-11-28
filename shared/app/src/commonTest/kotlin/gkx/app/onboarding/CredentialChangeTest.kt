@@ -87,6 +87,28 @@ class CredentialChangeTest {
     }
 
     @Test
+    fun serverCurrentAuthInvalid403MapsToWrongCredentials() = runSync<Unit> {
+        val e = server.onboard(vault, "member", oldPw)
+        val m = server.members.getValue(e.kit.accountId)
+        m.accountAuthPk = Signer.generate().publicKey // 端末側の復元は通るが、サーバーの旧鍵と署名が合わない
+        assertEquals(
+            OnboardingError.WrongCredentials,
+            uc().changePassword(e.kit.connectInfo(), e.kit.secretKeyDisplay, e.account.deviceId, oldPw, newPw).err(),
+        )
+        assertEquals(1, puts())
+    }
+
+    @Test
+    fun serverMemberDisabled403MapsToMemberDisabled() = runSync<Unit> {
+        val e = server.onboard(vault, "member", oldPw)
+        server.disabledMembers.add(e.kit.accountId)
+        assertEquals(
+            OnboardingError.MemberDisabled,
+            uc().changePassword(e.kit.connectInfo(), e.kit.secretKeyDisplay, e.account.deviceId, oldPw, newPw).err(),
+        )
+    }
+
+    @Test
     fun serverRejectsAChangeWithoutAValidProofOfTheOldPassword() = runSync<Unit> {
         val e = server.onboard(vault, "member", oldPw)
         val m = server.members.getValue(e.kit.accountId)
@@ -113,7 +135,7 @@ class CredentialChangeTest {
         assertIs<ApiResult.Failure>(put(a, sign(Kdf.authSeed(Kdf.accountKey(Kdf.secretKeyX(e.kit.accountId, sk), ByteArray(32))), a)))
         assertIs<ApiResult.Failure>(put(b, sign(oldKeys.authSeed, a)), "署名は資格情報に束縛される")
         val r = put(a, b64(ByteArray(64)))
-        assertEquals(ApiError.Unauthorized("bad_current_auth"), (r as ApiResult.Failure).error)
+        assertEquals(ApiError.Forbidden("current_auth_invalid"), (r as ApiResult.Failure).error)
         assertContentEquals(snapshot, m.eWrap, "拒否された変更は反映されない")
         // 陽性対照: 正しい旧 AK の署名なら通る
         assertIs<ApiResult.Ok<*>>(put(a, sign(oldKeys.authSeed, a)))

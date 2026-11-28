@@ -230,20 +230,21 @@ class FakeServer(
         return resp(200, "{\"device_id\":\"${dev.string("id")}\",\"member\":${memberJson(m)}}")
     }
 
-    /** 端末署名 + 本文の `current_auth_sig`(旧 account_auth 鍵による `credentialsChange` の署名)の両方を検証する。 */
+    /** 端末署名 + 本文の `current_auth_sig`(旧 account_auth 鍵による `credentialsChange` の署名)の両方を検証する。旧パスワードの証明の不正は 403 `current_auth_invalid`。 */
     private fun updateCredentials(r: RecordedRequest): HttpResponseData {
         val d = devices[r.headers["X-GK-Device"]] ?: return err(401, "unknown_device")
         if (!verifyRequestSig(r, d.signPk)) return err(401, "bad_signature")
         val m = members.getValue(d.memberId)
+        if (m.id in disabledMembers) return err(403, "member_disabled")
         val o = OJson.parse(r.body.decodeToString()).asObj("body")
         val c = o["credentials"]?.asObj("credentials")
         val rec = o["recovery"]?.asObj("recovery")
         if (c == null && rec == null) return err(400, "bad_request")
-        val sig = unb64(o.stringOrNull("current_auth_sig") ?: return err(401, "current_auth_required"))
+        val sig = unb64(o.stringOrNull("current_auth_sig") ?: return err(400, "bad_request"))
         val msg = SignedMessages.credentialsChange(
             m.id, d.id, c?.let { canonicalOf(it) }, rec?.let { SignedMessages.recoveryCanonical(it.string("recovery_wrap"), it.string("recovery_auth_pk")) },
         )
-        if (sig == null || !Signer.verify(sig, msg, m.accountAuthPk)) return err(401, "bad_current_auth")
+        if (sig == null || !Signer.verify(sig, msg, m.accountAuthPk)) return err(403, "current_auth_invalid")
         if (c != null && (m.role == "admin") != (c.stringOrNull("admin_sign_wrap") != null)) return err(400, "admin_sign_wrap")
         if (c != null) applyCredentials(m, c)
         if (rec != null) {
