@@ -11,3 +11,9 @@ import gkx.crypto.Uuid
  * 判定の実体は `shared/crypto` の [Uuid.isCanonical](AD の組み立てと同じ規則)。crypto に依存できない層のための口。
  */
 fun isCanonicalUuid(s: String): Boolean = Uuid.isCanonical(s)
+
+/**
+ * `restore_id` / `server_id` の正規形(小文字の ASCII 16 進 32 文字。UUID ではない)かどうか。
+ * 判定の実体は `shared/crypto` の [gkx.crypto.RestoreIds.isCanonical](署名対象の組み立てと同じ規則)。
+ */
+fun isCanonicalRestoreId(s: String): Boolean = gkx.crypto.RestoreIds.isCanonical(s)
