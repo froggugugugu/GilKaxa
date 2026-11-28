@@ -11,7 +11,10 @@
   6. 削除ジョブ(1 時間ごと)と日次バックアップを起動する
   7. TLS 1.3 以上で待受する。SIGINT / SIGTERM で停止する
 - `gilkaxad restore` でバックアップからのリストアを行う(`server/cmd/gilkaxad/restore.go`)。バックアップは DB のスナップショット・`cert.pem`・`key.pem`・`server_secret` を tar にして age で暗号化した 1 ファイル(`gilkaxa-<UTC>.tar.age`)で、復元で指紋が変わらない。復元先に既存の DB があれば拒否し、既存の証明書・鍵・秘密は `--force-keys` が無い限り拒否する。
-- **共通部**: エントリーポイントは未実装。iOS の起動は T50 以降。
+- `gilkaxad mark-restored --data-dir <DB>` は、`restore` を使わずスナップショットなどで DB を戻したときに、同じ系統の `restore_id` 更新だけを行う。
+- ログは `ops.NewLogger`(JSON)で出す。許可リスト(`server/internal/ops/logging.go` の `logAllowedKeys`)に無い属性は値を `[REDACTED]` に伏せる。新しい属性は許可リストに足す。
+- **共通部**: 組み立ての入口は `shared/app/.../gkx/app/wiring`。`AppFactory` が起動(libsodium → ローカル DB → 導入済みの判定。失敗は `LaunchException`)を行い `AppRuntime` を返す。`AppRuntime` は `AppState`(`NotEnrolled` / `Locked` / `Unlocked` / `Closed`)を持ち、解錠すると `UnlockedVault`(アイテム・同期・管理系のユースケースの束)になる。Swift にはここだけを公開する。
+- **iOS**: `apps/ios/GilKaxa/App/GilKaxaApp.swift` から `DI/AppContainer.swift` が `AppFactory` を呼ぶ。
 
 ## ディレクトリ構成
 
@@ -23,9 +26,9 @@ server/
 │   ├── service/           # 同期・メンバー・保管庫・復旧のルール
 │   ├── auth/              # 端末署名の検証、リプレイ防止、レート制限
 │   ├── store/             # SQLite 接続、マイグレーション、クエリ
-│   ├── ops/               # バックアップ、削除ジョブ、証明書、QR、初回招待
+│   ├── ops/               # バックアップ・復元、削除ジョブ、証明書、QR、初回招待、ログの許可リスト
 │   └── config/            # 環境変数の読み込み
-├── migrations/            # 0001_init.sql(前進のみ)
+├── migrations/            # 0001_init.sql、0002_restore.sql(前進のみ)
 ├── compose.yaml           # gilkaxad と Tailscale サイドカー
 └── Dockerfile
 shared/
@@ -33,9 +36,10 @@ shared/
 ├── domain/                # L2 鍵階層・保管庫・アイテム・版・権限
 ├── storage/               # L3 ローカル DB(SQLDelight)
 ├── sync/                  # L3 同期エンジン、API クライアント
-├── app/                   # L4。onboarding / vault / admin がユースケース。device / common はユースケースではない共有の土台
+├── app/                   # L4。onboarding / vault / admin がユースケース。device / common はユースケースではない共有の土台。wiring が組み立ての入口(Swift への公開面)
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
+apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Sync / Admin / Security)。Tests/ と UITests/ を持つ
 protocol/                  # openapi.yaml、vectors/(契約の一次情報)
 tools/                     # check-layers.sh など
 ```
@@ -74,6 +78,7 @@ tools/                     # check-layers.sh など
 | `app` | `domain`、`storage`、`sync`、`crypto`、`platform` |
 
 - `shared/app` の `onboarding` / `vault` / `admin` は互いに import しない。共有するものは `device` / `common`(ユースケースではない土台)か `shared/domain` に置く。`shared/sync` の `SignedCaller` と JSON は共通部品。
+- 復元の宣言の判定は `shared/domain` の純粋関数 `RestoreAcceptance`、送り直しの計画は `shared/app` の `RestoreResyncPlanner`(同期エンジンが pull 後・push 前に呼ぶ)、管理者の宣言の作成は `RestoreAdmin`。
 - UI(`apps/`)から `sodium` や `shared.crypto` を直接 import しない。`tools/check-layers.sh` が検査する。
 - 暗号処理は `shared/crypto` の外に書かない。
 
@@ -81,6 +86,9 @@ tools/                     # check-layers.sh など
 
 - **サーバー**: テストは対象パッケージと同じディレクトリに `*_test.go` として置く。ファジングは `*_fuzz_test.go`(`internal/auth`、`internal/api` など)。結合テストは `server/cmd/gilkaxad/integration_test.go` と `server/internal/api/*_test.go`(`httptest` と一時 SQLite)。
 - **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/iosTest` に置く。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
+- **iOS**: `apps/ios/Tests`(ViewModel と、共通部との橋渡し `*BridgeTests`)。共通部の `LoopbackServer`(DEBUG・テスト専用の模擬サーバー)で本物の `AppFactory` / `UnlockedVault` を通信なしで動かす。XCUITest(`apps/ios/UITests`)は T55 で追加。`make ios-test`。
+- **結合**: `make interop-test` と `make restore-interop-test` は Docker 上の実 `gilkaxad` に Kotlin のクライアントを通す(`shared/sync/src/jvmTest/.../interop/`)。
+- **CI**: `.github/workflows/ci.yml` の `server` / `shared-ios` / `lockfiles`。
 - **ベクタ**: `protocol/vectors/` を Go と Kotlin の両方が読む。ベクタを変えたら両方のテストを実行する。
 
 ## ドキュメント責務

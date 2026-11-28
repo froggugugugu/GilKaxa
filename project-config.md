@@ -81,7 +81,7 @@ flowchart LR
 
 | カテゴリ         | 技術                                          |
 | ---------------- | --------------------------------------------- |
-| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.11-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS) |
+| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.11-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS)/ iOS アプリ: SwiftUI(最小 iOS 17.0。`apps/ios`) |
 | HTTP サーバー   | Go 標準の `net/http`(ServeMux のメソッド付きパターン)。TLS 1.3 以上(`ops.ServerTLSConfig`) |
 | 暗号            | libsodium 1.0.22(公式 tarball を minisign 検証して自前ビルド。`shared/crypto/native/build-libsodium.sh`)。JVM は JNA 5.19.1、iOS は cinterop で静的リンク |
 | 状態管理        | Kotlin Coroutines 1.11.0(`StateFlow`) |
@@ -92,12 +92,13 @@ flowchart LR
 | 招待・復旧の QR | `rsc.io/qr` v0.2.0 |
 | 契約            | OpenAPI 3(`protocol/openapi.yaml`。検証に `openapi-generator-cli` 7.12.0) |
 | テストベクタ生成 | Python 3.13 + PyNaCl 1.5.0(`protocol/vectors/generate.py`) |
+| iOS のビルド    | 共通部を XCFramework `GkxApp` で取り込む(`apps/ios/scripts/build-gkx-framework.sh`)。`xcodebuild`(`make ios-*`) |
 | 依存の固定      | 版の集約は `gradle/libs.versions.toml`。ロックは各モジュールの `gradle.lockfile`(`shared/*/`)。Go は `server/go.sum` |
 | 配備            | Tailscale `tailscale/tailscale:v1.92.5`(compose のサイドカー)と gilkaxad の 2 コンテナ(`server/compose.yaml`) |
-| コード品質      | `go vet` と `govulncheck`(`make server-vet`) |
+| コード品質      | `go vet`・`govulncheck`・`gosec` v2.30.0(`make server-vet`)。CI は `.github/workflows/ci.yml`(必須チェック: `server` / `shared-ios` / `lockfiles`) |
 | 依存方向チェック | `tools/check-layers.sh`(UI から暗号への import)と Gradle の `checkLayers`(`build.gradle.kts`) |
 | Git Hooks       | §9 を参照(M1 のリポジトリ側には未設定) |
-| テスト          | Go: `go test` と `go test -fuzz`。KMP: `./gradlew allTests`(JVM と iOS シミュレータ)。ベクタ: `make vectors-check` |
+| テスト          | Go: `go test` と `go test -fuzz`(`make server-fuzz-all`)。結合: `make interop-test` / `make restore-interop-test`(Docker の実 gilkaxad)。iOS: `make ios-test`。KMP: `./gradlew allTests`(JVM と iOS シミュレータ)。ベクタ: `make vectors-check` |
 
 ---
 
@@ -111,12 +112,16 @@ make check-layers                 # UI から暗号への import + サーバー(
 make shared-check-layers          # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
 make test-tools                   # tools/ のテスト(5 件)
 make server-test                  # go test ./...(リポジトリを読み取り専用で /repo にマウント)
-make server-vet                   # go vet + govulncheck
+make server-vet                   # go vet + govulncheck + gosec
 make server-fuzz FUZZ_PKG=./internal/auth FUZZ_TARGET=FuzzParseHeaders FUZZ_TIME=30s
+make server-fuzz-all              # FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ
+make interop-test                 # Go と Kotlin の署名の相互確認 + 実 gilkaxad との結合(Docker が無ければ Skip)
+make restore-interop-test         # 復元後の再同期の結合(Docker が無ければ Skip)
 
 # ビルド・起動
 make server-build                 # dist/gilkaxad-linux-{amd64,arm64}(CGO なし)
-make server-image                 # buildx で amd64 / arm64 の gilkaxa-server:dev
+make server-image                 # buildx で amd64 / arm64 を OCI tar(server/dist/)に出力
+make server-image-load ARCH=arm64 # 単一アーキをローカルに載せる
 make server-up                    # server/compose.yaml を起動(事前に server/.env が必要)
 
 # 契約とテストベクタ(Docker のみ)
@@ -124,10 +129,20 @@ make protocol-validate            # openapi-generator で protocol/openapi.yaml 
 make vectors-gen                  # 固定シードでベクタを再生成
 make vectors-check                # 再生成の一致 + JSON Schema + 別経路の libsodium で再検証
 
+# iOS(Xcode が前提。IOS_DEST の既定は iPhone 17 のシミュレータ)
+make ios-xcframework              # shared/app を XCFramework(GkxApp)に書き出す
+make ios-build                    # xcodebuild build
+make ios-test                     # xcodebuild test
+make ios-check                    # ハードコード色・URL 手入力欄の検査
+
+# CI 用のロックファイル再生成
+make ci-lock-gradle
+make ci-lock-go
+
 # 共通部(KMP。JDK 21 と Xcode が前提)
 shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 を取得・検証・ビルド
 ./gradlew allTests                # JVM と iOS シミュレータのテスト
-./gradlew checkLayers             # shared/* のモジュール依存方向の検査
+./gradlew checkLayers             # shared/* のモジュール依存方向の検査(`make shared-check-layers` はこれに暗号の置き場・ユースケース間 import の検査を加える)
 ./gradlew :shared:<m>:dependencies --write-locks   # 依存ロックの更新(<m> = crypto / domain / storage / sync / app / platform / testvectors)
 ```
 

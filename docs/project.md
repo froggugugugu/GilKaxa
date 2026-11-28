@@ -2,12 +2,14 @@
 
 ## 概要
 
-GilKaxa は家族向けのパスワード保管庫。M1 は次の 2 つで構成する。
+GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成する。
 
 - **サーバー** `server/`(Go 1.26、単一バイナリ `gilkaxad`)。SQLite に暗号文だけを保存する同期サーバー。Tailscale 上でだけ待ち受ける
 - **共通部** `shared/`(Kotlin Multiplatform、JVM と iOS)。暗号コア・ドメイン・同期・ローカル DB
 
-契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。iOS の UI は T50 以降で、M1 時点では未実装。
+- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。UITest の詳細は T55 で追加
+
+契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。
 
 ## コマンド
 
@@ -18,14 +20,24 @@ make check-layers        # UI から暗号への import + サーバー(Go)の依
 make shared-check-layers # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
 make test-tools          # tools/ のテスト
 make server-test         # go test ./...(Docker)
-make server-vet          # go vet + govulncheck(Docker)
+make server-vet          # go vet + govulncheck + gosec(Docker)
 make server-build        # dist/gilkaxad-linux-{amd64,arm64}
-make server-image        # buildx で amd64 / arm64 のイメージ
+make server-image        # buildx で amd64 / arm64 のイメージを OCI tar(server/dist/)に出力
+make server-image-load   # 単一アーキ(ARCH=arm64|amd64)をローカルに載せる
 make server-up           # server/compose.yaml を起動(server/.env が必要)
 make server-fuzz         # FUZZ_PKG / FUZZ_TARGET で指定(既定は internal/auth の FuzzParseHeaders)
+make server-fuzz-all     # Makefile の FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ回す
 make protocol-validate   # OpenAPI の検証
 make vectors-gen         # テストベクタの再生成
 make vectors-check       # ベクタの一致・スキーマ・別経路での再検証
+make interop-test        # Go の署名を Kotlin が検証し、その逆も行う + Docker の実 gilkaxad との結合(Docker が無ければ Skip)
+make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻撃 4 通り・家全体の被災。Docker が無ければ Skip)
+make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
+make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
+make ios-test            # xcodebuild test
+make ios-check           # apps/ios のハードコード色・URL 手入力欄の検査
+make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
+make ci-lock-go          # CI 用。go mod tidy
 
 shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証・ビルド
 ./gradlew allTests                         # JVM と iOS シミュレータのテスト
@@ -41,6 +53,8 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | -------- | ---- |
 | サーバー | Go 1.26、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr` |
 | 共通部 | Kotlin 2.4.21(KMP)、libsodium 1.0.22(JVM は JNA、iOS は cinterop)、Ktor、SQLDelight、Coroutines |
+| iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`) |
+| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles` |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 
@@ -63,6 +77,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | POST | `/v1/auth/enroll-device` | 本文の署名 | 新端末の登録 |
 | POST | `/v1/auth/recovery-challenge` | なし | 復旧用のチャレンジと `recovery_wrap` の取得 |
 | POST | `/v1/auth/recover` | 本文の署名(復旧コード由来) | パスワード忘却からの復旧 |
+| GET | `/v1/restore-declaration` | 端末署名 | 現在の `restore_id` に対する復元の宣言(無ければ 404。署名の検証は端末) |
 | GET | `/v1/me` | 端末署名 | 自分のメンバー情報 |
 | PUT | `/v1/me/credentials` | 端末署名 + `current_auth_sig` | パスワードと復旧の資格情報の置き換え |
 | GET | `/v1/sync` | 端末署名 | 変更の取得(カーソル方式) |
@@ -72,20 +87,21 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | POST | `/v1/admin/invites` | 端末署名(管理者) | 招待の発行 |
 | POST | `/v1/admin/members/{member_id}/approve` | 端末署名(管理者) | メンバーの承認 |
 | POST | `/v1/admin/devices/{device_id}/revoke` | 端末署名(管理者) | 端末の無効化 |
+| POST | `/v1/admin/restore-declaration` | 端末署名(管理者) | 復元の宣言の登録(署名は検証せず保存。検証は端末) |
 | GET | `/v1/admin/status` | 端末署名(管理者) | 運用状態(最後の復旧などを含む) |
 
 ## ストア一覧
 
 | ストア | 責務 |
 | ------ | ---- |
-| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/0001_init.sql` |
-| 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キューを持つ。スキーマは `Storage.sq` |
+| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`) |
+| 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq` |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。`members` はメモリのみ(再起動で消える。未解決) |
 
-サーバーの SQLite は 12 テーブル(`auth_challenge` を含む)。
+サーバーの SQLite は 13 テーブル(`0001` の 12 + `0002` の `restore_declaration`)。
 
 ## 制約事項
 
 - パスエイリアス: 該当なし(Go は `gilkaxa/server` モジュール、Kotlin は `gkx.*` パッケージ)
-- E2E テスト: 該当なし(M1 はサーバー + KMP。iOS UI と E2E は T50 以降)
+- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。iOS の XCUITest は T55 で追加
 - Git Hooks: `project-config.md` §9 を参照
