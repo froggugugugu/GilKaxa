@@ -16,7 +16,12 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 class DockerServer private constructor(private val image: String) : AutoCloseable {
     private val suffix = UUID.randomUUID().toString().take(8)
     private val container = "gkx-interop-$suffix"
-    private val volume = "gkx-interop-$suffix"
+    private var volume = "gkx-interop-$suffix"
+
+    /** 最初のボリューム(バックアップはここの `/data/backups` に出る。復元先は別のボリュームにする)。 */
+    private val originalVolume = volume
+    private val volumes = linkedSetOf(volume)
+    private var keyVolume: String? = null
     val port: Int = ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { it.localPort }
     val url: String get() = "https://127.0.0.1:$port/"
 
@@ -39,10 +44,7 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
      */
     fun start() {
         sh(30, "docker", "volume", "create", volume)
-        sh(
-            60, "docker", "run", "-d", "--name", container, "-p", "127.0.0.1:$port:8443",
-            "-e", "GILKAXA_LISTEN_ADDR=:8443", "-e", "GILKAXA_PUBLIC_HOST=127.0.0.1", "-v", "$volume:/data", image,
-        )
+        runContainer(emptyMap())
         val logs = waitForLogs { it.contains("SPKI 指紋") && it.contains("サーバー ID") && it.contains("初回接続 QR") }
         fingerprint = Regex("SPKI 指紋\\s*:\\s*(\\S+)").find(logs)!!.groupValues[1]
         serverId = Regex("サーバー ID\\s*:\\s*([0-9a-f]{32})").find(logs)!!.groupValues[1]
@@ -62,7 +64,108 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
     /** コンテナとボリュームを片付ける(失敗しても例外にしない)。 */
     override fun close() {
         runCatching { sh(60, "docker", "rm", "-f", container) }
-        runCatching { sh(60, "docker", "volume", "rm", "-f", volume) }
+        for (v in volumes + listOfNotNull(keyVolume)) runCatching { sh(60, "docker", "volume", "rm", "-f", v) }
+    }
+
+    // ---- T77: バックアップ・復元・DB の差し替え(復元後の再同期の結合検証)----
+
+    /** `gilkaxad restore` / `mark-restored` の標準出力(管理者が控える 4 つの値)。 */
+    class RestoreOutput(val restoreEpoch: Long, val restoreId: String, val headSeq: Long, val confirmCode: String, val raw: String)
+
+    private fun runContainer(env: Map<String, String>) {
+        val args = mutableListOf(
+            "docker", "run", "-d", "--name", container, "-p", "127.0.0.1:$port:8443",
+            "-e", "GILKAXA_LISTEN_ADDR=:8443", "-e", "GILKAXA_PUBLIC_HOST=127.0.0.1",
+        )
+        env.forEach { (k, v) -> args += listOf("-e", "$k=$v") }
+        args += listOf("-v", "$volume:/data", image)
+        sh(60, *args.toTypedArray())
+    }
+
+    /** サーバーを止めてコンテナを消す(ボリュームは残る)。 */
+    fun stopServer() {
+        runCatching { sh(60, "docker", "stop", "-t", "20", container) }
+        runCatching { sh(60, "docker", "rm", "-f", container) }
+    }
+
+    /** 現在のボリュームでサーバーを(再)起動し、ポートが開くまで待つ。起動ログを返す。 */
+    fun startServer(env: Map<String, String> = emptyMap()): String {
+        runContainer(env)
+        check(waitUntil(60) { tcpOpen() }) { "サーバーに接続できない" }
+        return logs()
+    }
+
+    fun logs(): String = sh(20, "docker", "logs", container)
+
+    /** 起動ログの SPKI 指紋(出ていなければ null)。 */
+    fun fingerprintInLogs(): String? = Regex("SPKI 指紋\\s*:\\s*(\\S+)").find(logs())?.groupValues?.get(1)
+
+    /**
+     * バックアップを今すぐ 1 つ作る。サーバーは「age 公開鍵が設定され、バックアップが 1 つも無いなら、起動の直後に作る」ので、
+     * 公開鍵を渡して再起動し、完了のログを待つ(日次のジョブは待たない)。公開鍵は `meta` に残る。作成したファイル名を返す。
+     */
+    fun backupNow(ageRecipient: String): String {
+        stopServer()
+        startServer(mapOf("GILKAXA_AGE_RECIPIENT" to ageRecipient))
+        waitForLogs { it.contains("バックアップを作成しました") }
+        stopServer()
+        val files = backupFiles()
+        check(files.isNotEmpty()) { "バックアップが作られていない" }
+        return files.last()
+    }
+
+    /** 最初のボリュームにある暗号化バックアップのファイル名(古い順)。 */
+    fun backupFiles(): List<String> = sh(
+        60, "docker", "run", "--rm", "-v", "$originalVolume:/d:ro", PY_IMAGE, "python", "-c",
+        "import os;print('\\n'.join(sorted(f for f in os.listdir('/d/backups') if f.endswith('.tar.age'))))",
+    ).lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * 空の新しいボリュームへ `gilkaxad restore` する(= サーバーを失って作り直した)。サーバーは止まっている前提。
+     * 復元先を現在のボリュームにする([startServer] はそこで起動する)。age の秘密鍵は一時ボリュームに置き、この呼び出しの間だけ読ませる。
+     */
+    fun restoreFromBackup(backupFile: String, ageIdentity: String): RestoreOutput {
+        val key = keyVolume ?: "gkx-interop-$suffix-key".also { keyVolume = it; sh(30, "docker", "volume", "create", it) }
+        sh(
+            60, "docker", "run", "--rm", "-v", "$key:/k", PY_IMAGE, "python", "-c",
+            "import sys;open('/k/id','w').write(sys.argv[1]+'\\n')", ageIdentity,
+        )
+        val dst = "gkx-interop-$suffix-v${volumes.size}"
+        sh(30, "docker", "volume", "create", dst)
+        volumes += dst
+        val out = sh(
+            120, "docker", "run", "--rm", "-v", "$originalVolume:/old:ro", "-v", "$key:/key:ro", "-v", "$dst:/data", image,
+            "restore", "--identity", "/key/id", "--in", "/old/backups/$backupFile", "--data-dir", "/data",
+        )
+        volume = dst
+        return parseRestoreOutput(out)
+    }
+
+    /** 動かさずにファイルを戻したあとの `gilkaxad mark-restored`(現在のボリューム。サーバーは止まっている前提)。 */
+    fun markRestored(): RestoreOutput =
+        parseRestoreOutput(sh(60, "docker", "run", "--rm", "-v", "$volume:/data", image, "mark-restored", "--data-dir", "/data"))
+
+    /** 現在の DB の複製(SQLite の `VACUUM INTO`)を `/data/<name>` に作る。サーバーは止まっている前提。 */
+    fun snapshotDb(name: String) = py(
+        "import sqlite3;c=sqlite3.connect('/data/gilkaxa.db');c.execute(\"VACUUM INTO '/data/$name'\");c.close()",
+    )
+
+    /** DB を [snapshotDb] の複製に戻す(`mark-restored` はしない = 宣言のない巻き戻し)。サーバーは止まっている前提。 */
+    fun swapDbWithSnapshot(name: String) = py(
+        "import os,shutil;shutil.copyfile('/data/$name','/data/gilkaxa.db');" +
+            "[os.remove('/data/gilkaxa.db'+s) for s in ('-wal','-shm') if os.path.exists('/data/gilkaxa.db'+s)]",
+    )
+
+    private fun py(code: String) {
+        sh(60, "docker", "run", "--rm", "--user", "65532:65532", "-v", "$volume:/data", PY_IMAGE, "python", "-c", code)
+    }
+
+    private fun parseRestoreOutput(out: String): RestoreOutput {
+        fun field(re: String) = Regex(re).find(out)?.groupValues?.get(1) ?: error("restore の出力に $re が無い:\n${out.take(1000)}")
+        return RestoreOutput(
+            field("restore_epoch\\s*:\\s*(\\d+)").toLong(), field("restore_id\\s*:\\s*([0-9a-f]{32})"),
+            field("head_seq\\s*:\\s*(\\d+)").toLong(), field("確認コード\\s*:\\s*([0-9A-Z-]{19})"), out,
+        )
     }
 
     private fun tcpOpen(): Boolean = runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500); true } }.getOrDefault(false)

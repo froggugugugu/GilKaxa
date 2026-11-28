@@ -170,3 +170,24 @@ interop-test:
 	if grep -q '<skipped' $(INTEROP_REAL_XML) 2>/dev/null; then echo "interop-test: 実サーバーとの結合が Skip された"; exit 1; fi; \
 	echo "== 4/4 Go が Kotlin の署名を検証する"; \
 	$(INTEROP_GO) -e GKX_INTEROP_PHASE=verify $(GO_IMAGE) go test ./internal/auth -run 'TestInteropVerify' -count=1 -v
+
+# --- サーバー復元後の再同期の結合検証(T77。Kotlin ↔ Docker の実 gilkaxad。tailscale なし) ---
+# 導入 → 同期 → バックアップ → さらに編集 → 空のボリュームへ gilkaxad restore → 宣言の前は止まる → 宣言 → 再同期、
+# 攻撃 4 通り(偽の署名・宣言の再利用・宣言より古い状態・宣言のない巻き戻し)、家全体の被災(キットで復旧 → 宣言)を通す。
+# コンテナ・ボリューム・一時ファイルはテストが片付ける(終わりに残りが無いことも確かめる)。Docker が無ければ理由を出して Skip(exit 0)
+RESTORE_INTEROP_XML := shared/sync/build/test-results/jvmTest/TEST-gkx.sync.interop.RestoreInteropTest.xml
+
+.PHONY: restore-interop-test
+
+restore-interop-test:
+	$(call require_server,restore-interop-test)
+	@if ! docker info >/dev/null 2>&1; then echo "restore-interop-test: Docker が使えないので Skip(実サーバーとの結合は Docker が要る)"; exit 0; fi; \
+	set -e; \
+	echo "== 1/2 サーバーのイメージを作る($(INTEROP_IMAGE))"; \
+	docker buildx build --load -t $(INTEROP_IMAGE) $(SERVER_DIR); \
+	echo "== 2/2 復元後の再同期の結合(実 gilkaxad)"; \
+	GKX_INTEROP_IMAGE=$(INTEROP_IMAGE) ./gradlew :shared:sync:jvmTest --tests 'gkx.sync.interop.RestoreInteropTest' --rerun-tasks -q || { echo "restore-interop-test: 失敗"; exit 1; }; \
+	if [ ! -f $(RESTORE_INTEROP_XML) ] || grep -q '<skipped' $(RESTORE_INTEROP_XML); then echo "restore-interop-test: 結合が Skip された(または結果が無い)"; exit 1; fi; \
+	left=$$(docker ps -aq --filter name=gkx-interop | wc -l | tr -d ' '); vols=$$(docker volume ls -q --filter name=gkx-interop | wc -l | tr -d ' '); \
+	if [ "$$left" != "0" ] || [ "$$vols" != "0" ]; then echo "restore-interop-test: コンテナ $$left 個・ボリューム $$vols 個が残った"; exit 1; fi; \
+	echo "restore-interop-test: OK ($$(grep -o 'tests="[0-9]*"' $(RESTORE_INTEROP_XML) | head -1))"
