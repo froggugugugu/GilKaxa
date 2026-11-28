@@ -14,9 +14,7 @@ type RestoreState struct {
 	BaseID     *string // 復元していなければ nil
 	HeadSeq    *int64  // 同上
 	RestoredAt *int64  // 同上
-	// Declared は現在の ID に対する管理者の宣言が登録済みか。
-	// 【仮定】宣言の登録と取得は T71 で作る。T70 では restore_declaration テーブルが無いので常に false
-	// (T71 は readRestore の中でこれを実際の検索に置き換える)。
+	// Declared は現在の ID に対する管理者の宣言が登録済みか(restore_declaration の検索)。
 	Declared bool
 }
 
@@ -25,7 +23,7 @@ const NoRestoreID = "00000000000000000000000000000000"
 
 func restoreStateFromMeta(m store.Meta) RestoreState {
 	return RestoreState{Epoch: m.RestoreEpoch, ID: m.RestoreID, BaseID: m.RestoreBaseID, HeadSeq: m.RestoreHeadSeq,
-		RestoredAt: m.RestoredAt, Declared: false}
+		RestoredAt: m.RestoredAt}
 }
 
 // readRestore は meta から RestoreState を読む。
@@ -39,7 +37,11 @@ func readRestore(ctx context.Context, q *store.Queries) (RestoreState, error) {
 	if err != nil {
 		return RestoreState{}, err
 	}
-	return restoreStateFromMeta(m), nil
+	rs := restoreStateFromMeta(m)
+	if rs.Declared, err = q.HasRestoreDeclaration(ctx, m.RestoreID); err != nil {
+		return RestoreState{}, err
+	}
+	return rs, nil
 }
 
 // RestoreService は復元の状態を読む。毎回 DB から読むので、サーバーの稼働中に mark-restored が実行されても反映される。

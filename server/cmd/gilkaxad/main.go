@@ -161,6 +161,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		api.MeModule(ed),
 		api.AdminDevicesModule(ds, a),
 		api.AdminStatusModule(ds, a),
+		api.RestoreDeclarationModule(service.NewRestoreDeclarationService(st), a),
 	)
 
 	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)と日次バックアップ。

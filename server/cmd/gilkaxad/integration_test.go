@@ -453,3 +453,115 @@ func TestPurgeLoopRunsOnStartAndStops(t *testing.T) {
 	}
 	in.stop() // 5 秒以内に正常終了すること(ジョブ待ちで固まらない)
 }
+
+// 復元の宣言(T71): 復元 → 宣言なし → 管理者が登録 → 一般メンバーは 403 → GET → 不一致は 409 → 再復元で宣言が消える。
+func TestIntegrationRestoreDeclaration(t *testing.T) {
+	var info ops.ConnectInfo
+	testConnectInfo = func(i ops.ConnectInfo) { info = i }
+	defer func() { testConnectInfo = nil }()
+	clock := store.ClockFunc(time.Now)
+	dir := t.TempDir()
+	in := startWithClock(t, dir, clock)
+	admin := newActor(t, in.addr, clock)
+	code, body := admin.redeem(info.InviteToken, true)
+	wantStatus(t, "admin redeem", code, 201, body)
+	code, body = admin.do("POST", "/v1/admin/invites", []byte(`{"expires_in":3600}`))
+	wantStatus(t, "member 招待", code, 201, body)
+	var inv struct{ Token string }
+	_ = json.Unmarshal(body, &inv)
+	member := newActor(t, in.addr, clock)
+	code, body = member.redeem(inv.Token, false)
+	wantStatus(t, "member redeem", code, 201, body)
+	b, _ := json.Marshal(map[string]string{"approval_sig": randB64(t, 64)})
+	code, body = admin.do("POST", "/v1/admin/members/"+member.memberID+"/approve", b)
+	wantStatus(t, "承認", code, 200, body)
+
+	// 1. 復元(サーバーを止めて mark-restored し、同じデータで起動し直す)
+	in.stop()
+	var out bytes.Buffer
+	if err := runMarkRestoredWith([]string{"--data-dir", dir}, &out, ops.RestoreOptions{Clock: clock}); err != nil {
+		t.Fatal(err)
+	}
+	in = startWithClock(t, dir, clock)
+	admin.addr, member.addr = in.addr, in.addr
+	status := func() map[string]any {
+		code, body := admin.do("GET", "/v1/admin/status", nil)
+		wantStatus(t, "admin status", code, 200, body)
+		r, _ := jsonMap(t, body)["restore"].(map[string]any)
+		return r
+	}
+	hello := func() map[string]any {
+		resp, err := admin.client.Get("https://" + in.addr + "/v1/hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		bb, _ := io.ReadAll(resp.Body)
+		return jsonMap(t, bb)
+	}
+
+	// 2. 宣言なし: hello / sync の restore_declared = false、GET は 404
+	h := hello()
+	if h["restore_epoch"] != 1.0 || h["restore_declared"] != false {
+		t.Fatalf("宣言前の hello: %v", h)
+	}
+	code, body = member.do("GET", "/v1/sync?since=0", nil)
+	wantStatus(t, "sync", code, 200, body)
+	if jsonMap(t, body)["restore_declared"] != false {
+		t.Fatalf("宣言前の sync: %s", body)
+	}
+	code, body = member.do("GET", "/v1/restore-declaration", nil)
+	wantStatus(t, "宣言なしの GET", code, 404, body)
+	r := status()
+	decl := func(server, restore, base string, head float64) []byte {
+		bb, _ := json.Marshal(map[string]any{"server_id": server, "restore_id": restore, "base_restore_id": base, "head_seq": head, "declared_at": 1000, "sig": randB64(t, 64)})
+		return bb
+	}
+	good := decl(h["server_id"].(string), r["restore_id"].(string), r["base_restore_id"].(string), r["head_seq"].(float64))
+
+	// 4. 一般メンバーの登録は 403
+	code, body = member.do("POST", "/v1/admin/restore-declaration", good)
+	wantStatus(t, "メンバーの宣言", code, 403, body)
+	if !strings.Contains(string(body), "not_admin") {
+		t.Fatalf("403 の理由: %s", body)
+	}
+	// 6. 不一致は 409
+	code, body = admin.do("POST", "/v1/admin/restore-declaration", decl(h["server_id"].(string), r["restore_id"].(string), r["base_restore_id"].(string), r["head_seq"].(float64)+1))
+	wantStatus(t, "不一致", code, 409, body)
+	if !strings.Contains(string(body), "restore_mismatch") {
+		t.Fatalf("409 の理由: %s", body)
+	}
+	// 3. 管理者が登録
+	code, body = admin.do("POST", "/v1/admin/restore-declaration", good)
+	wantStatus(t, "宣言の登録", code, 200, body)
+	// 5. GET で取得(一般メンバーも取れる)。登録した値と一致
+	code, body = member.do("GET", "/v1/restore-declaration", nil)
+	wantStatus(t, "宣言の GET", code, 200, body)
+	var want, got map[string]any
+	_ = json.Unmarshal(good, &want)
+	_ = json.Unmarshal(body, &got)
+	if fmt.Sprint(want) != fmt.Sprint(got) {
+		t.Fatalf("GET が登録と違う:\n%v\n%v", want, got)
+	}
+	if hello()["restore_declared"] != true || status()["declared"] != true {
+		t.Fatal("宣言後に declared = true になっていない")
+	}
+	code, body = member.do("GET", "/v1/sync?since=0", nil)
+	if jsonMap(t, body)["restore_declared"] != true {
+		t.Fatalf("宣言後の sync: %s", body)
+	}
+
+	// 再復元: 新しい restore_id には宣言が無い
+	in.stop()
+	if err := runMarkRestoredWith([]string{"--data-dir", dir}, &out, ops.RestoreOptions{Clock: clock}); err != nil {
+		t.Fatal(err)
+	}
+	in = startWithClock(t, dir, clock)
+	defer in.stop()
+	admin.addr, member.addr = in.addr, in.addr
+	code, body = member.do("GET", "/v1/restore-declaration", nil)
+	wantStatus(t, "再復元後の GET", code, 404, body)
+	if h2 := hello(); h2["restore_declared"] != false || h2["restore_epoch"] != 2.0 {
+		t.Fatalf("再復元後の hello: %v", h2)
+	}
+}

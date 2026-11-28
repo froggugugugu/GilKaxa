@@ -11,3 +11,16 @@ ALTER TABLE meta ADD COLUMN restore_base_id TEXT;
 ALTER TABLE meta ADD COLUMN restore_head_seq INTEGER;
 ALTER TABLE meta ADD COLUMN restored_at INTEGER;
 UPDATE meta SET restore_id = lower(hex(randomblob(16))) WHERE restore_id = '';
+
+-- restore_declaration: 管理者の「復元の宣言」(付録 B.3a / C)。T71。
+--  - 主キーは restore_id。同じ restore_id の再登録は置き換える。再復元すると meta.restore_id が変わり、新しい restore_id には行が無い(= 未宣言)。
+--  - サーバーは sig を検証しない(検証は端末)。sig は 64 バイトの生値。過去の行は残ってよい(端末が再利用を拒否する)。
+CREATE TABLE restore_declaration (
+  restore_id       TEXT PRIMARY KEY,
+  base_restore_id  TEXT NOT NULL,
+  head_seq         INTEGER NOT NULL,
+  declared_at      INTEGER NOT NULL,
+  sig              BLOB NOT NULL,
+  posted_by_device TEXT NOT NULL,
+  posted_at        INTEGER NOT NULL
+);

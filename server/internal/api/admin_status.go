@@ -43,7 +43,7 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 				devices = append(devices, devicePublicJSON(dv))
 			}
 			// restore: 一度も復元していなければ epoch = 0 で base / head_seq / restored_at は null。
-			// declared は T71 の実装までは常に false(service.RestoreState の注記)。
+			// declared は現在の restore_id に管理者の宣言があるか(restore_declaration の検索)。
 			restore := map[string]any{
 				"restore_epoch": st.Restore.Epoch, "restore_id": st.Restore.ID, "base_restore_id": st.Restore.BaseID,
 				"head_seq": st.Restore.HeadSeq, "restored_at": st.Restore.RestoredAt, "declared": st.Restore.Declared,

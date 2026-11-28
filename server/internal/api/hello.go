@@ -11,7 +11,7 @@ type helloResponse struct {
 	MinProto      int    `json:"min_proto"`
 	ServerID      string `json:"server_id"`
 	ServerVersion string `json:"server_version"`
-	// 系統の識別子(付録 B.3a)。restore_declared は T71 の実装までは常に false(service.RestoreState の注記)。
+	// 系統の識別子(付録 B.3a)。restore_declared は現在の restore_id に管理者の宣言があるか。
 	RestoreEpoch    int64  `json:"restore_epoch"`
 	RestoreID       string `json:"restore_id"`
 	RestoreDeclared bool   `json:"restore_declared"`
