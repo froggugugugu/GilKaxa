@@ -11,6 +11,13 @@ testreport/
 **/.env
 !.env.example
 !**/.env.example
+# サーバーのデータディレクトリの秘密(TLS 鍵・証明書・server_secret)とバックアップ(age)。
+# テスト用の固定の証明書(公開情報のみ)だけは例外にする
+*.pem
+!server/internal/ops/testdata/cert_testvector.pem
+server_secret
+*.age
+*.tar.age
 
 # --- ビルド生成物・IDE・OS ---
 .gradle/
