@@ -41,7 +41,7 @@ func TestBackupLoopLogsOnceWithoutRecipient(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		backupLoop(context.Background(), st, clk, log, ops.BackupConfig{Dir: dir}, time.Millisecond)
+		backupLoop(context.Background(), st, clk, log, ops.BackupConfig{Dir: dir}, time.Millisecond, time.Hour)
 	}()
 	select {
 	case <-done: // 未設定なら即戻る
@@ -75,7 +75,7 @@ func TestBackupLoopRunsDailyAndStops(t *testing.T) {
 	go func() {
 		defer close(done)
 		backupLoop(ctx, st, clk, slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
-			ops.BackupConfig{Dir: dir, Retention: ops.RetentionConfig{Daily: 7, Weekly: 4}}, 20*time.Millisecond)
+			ops.BackupConfig{Dir: dir, Retention: ops.RetentionConfig{Daily: 7, Weekly: 4}}, 20*time.Millisecond, time.Hour)
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -117,3 +117,55 @@ type atomicTime struct{ v atomic.Int64 }
 
 func (a *atomicTime) set(t time.Time) { a.v.Store(t.Unix()) }
 func (a *atomicTime) get() time.Time  { return time.Unix(a.v.Load(), 0).UTC() }
+
+// 失敗したら日次(interval)ではなく retry の間隔で再試行する。interval は長く、retry は短くして区別する。
+func TestBackupLoopRetriesSoonAfterFailure(t *testing.T) {
+	st := openTestStore(t, store.SystemClock)
+	id, _ := age.GenerateX25519Identity()
+	if err := syncAgeRecipient(context.Background(), st, config.Config{AgeRecipient: id.Recipient().String()}); err != nil {
+		t.Fatal(err)
+	}
+	// 保存先がファイルなので MkdirAll が失敗する
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := &syncBuf{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		backupLoop(ctx, st, store.SystemClock, slog.New(slog.NewJSONHandler(logs, nil)),
+			ops.BackupConfig{Dir: filepath.Join(blocker, "b")}, 24*time.Hour, 20*time.Millisecond)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(logs.String(), "バックアップに失敗") < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("retry 間隔で再試行されない: %s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ctx の終了で止まらない")
+	}
+}
+
+// 起動時の run が、前回の異常終了で残った .tmp-*(平文)を消す。
+func TestRunCleansStaleBackupTemp(t *testing.T) {
+	dataDir := t.TempDir()
+	stale := filepath.Join(dataDir, "backups", ".tmp-crashed")
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "snapshot.db"), []byte("plain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := start(t, dataDir)
+	in.stop()
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("起動時に消えていない: %v", err)
+	}
+}

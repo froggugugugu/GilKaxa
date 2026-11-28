@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -63,11 +64,23 @@ func main() {
 // run は設定を読み、ctx が終わるまで待受し、正常に止まれば nil を返す。
 // 構造化ログは logw、初回の接続 QR(招待トークンを含む)は stdout にだけ書く。
 func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
-	return runWithClock(ctx, environ, logw, stdout, store.SystemClock)
+	return runWithOptions(ctx, environ, logw, stdout, runOptions{})
 }
 
-// runWithClock は run の時計注入版(テストで差し替える。NFR-010)。
-func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer, clock store.Clock) error {
+// runOptions は run の注入点(テスト用)。ゼロ値が本番の挙動。
+type runOptions struct {
+	// Clock が nil なら実時計(NFR-010)。
+	Clock store.Clock
+	// OnConnectInfo は初回の接続情報を発行した直後に呼ばれる。QR 画像を復号せずに平文トークンを取り出すために使う。
+	OnConnectInfo func(ops.ConnectInfo)
+}
+
+// runWithOptions は run の本体。
+func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Writer, opts runOptions) error {
+	clock := opts.Clock
+	if clock == nil {
+		clock = store.SystemClock
+	}
 	// 1. 設定の読み込み
 	cfg, err := config.Load(environ)
 	if err != nil {
@@ -108,8 +121,8 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 			URL: ops.ServerURL(cfg.PublicHost), Fingerprint: fp,
 			ServerID: serverID, InviteToken: token, InviteRole: "admin",
 		}
-		if connectInfoHook != nil {
-			connectInfoHook(info)
+		if opts.OnConnectInfo != nil {
+			opts.OnConnectInfo(info)
 		}
 		if err := printConnectQR(stdout, info); err != nil {
 			return err
@@ -145,25 +158,32 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 		api.AdminStatusModule(ds, a),
 	)
 
-	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと。ctx の終了で止める)。
-	// st.Close より先に止めるため、defer で完了を待つ。
-	purgeDone := make(chan struct{})
-	go func() {
-		defer close(purgeDone)
-		purgeLoop(ctx, st, clock, log, purgeInterval)
-	}()
-	defer func() { <-purgeDone }()
+	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)と日次バックアップ。
+	// st.Close より先に止めるため、return するときは必ず「bgCtx を終わらせてから待つ」(ctx が生きたままエラーで
+	// return しても、ジョブが止まらずに待ち合わせで固まらないようにする)。
+	bgCtx, cancelBG := context.WithCancel(ctx)
+	var bg sync.WaitGroup
+	defer func() { cancelBG(); bg.Wait() }()
 
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		purgeLoop(bgCtx, st, clock, log, purgeInterval)
+	}()
+
+	// 前回の異常終了で残った平文の一時スナップショットを消す。
+	if n := ops.CleanupStaleTemp(cfg.BackupDir); n > 0 {
+		log.Warn("前回の異常終了で残ったバックアップの一時ディレクトリを削除しました", "count", n)
+	}
 	// 日次バックアップ(age_recipient が未設定ならログを 1 回出して何もしない)
 	if err := syncAgeRecipient(ctx, st, cfg); err != nil {
 		return fmt.Errorf("バックアップ設定エラー(%s): %w", config.EnvAgeRecipient, err)
 	}
-	backupDone := make(chan struct{})
+	bg.Add(1)
 	go func() {
-		defer close(backupDone)
-		backupLoop(ctx, st, clock, log, backupConfig(cfg), backupInterval)
+		defer bg.Done()
+		backupLoop(bgCtx, st, clock, log, backupConfig(cfg), backupInterval, backupRetryInterval)
 	}()
-	defer func() { <-backupDone }()
 
 	rawLn, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -193,9 +213,6 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 	log.Info("停止しました")
 	return nil
 }
-
-// connectInfoHook はテスト専用の観測点(本番では nil)。QR 画像を復号せずに平文トークンを取り出すために使う。
-var connectInfoHook func(ops.ConnectInfo)
 
 // printConnectQR は接続情報(URL・指紋・サーバー ID)と QR を w に書く。
 // QR は招待トークンを含むので、構造化ログには出さず標準出力にだけ書く。

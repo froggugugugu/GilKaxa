@@ -32,7 +32,7 @@ type PurgeResult struct {
 }
 
 // RunPurge は期限切れのデータを 1 トランザクションで削除する。実行の間隔は呼び出し側(main の定期処理)が決める。
-//   - 履歴: created_at が now - HistoryRetention より古い版のうち、現行値(最大 version)と直前版を除いたもの。
+//   - 履歴: 上書きされた時刻(次の版の created_at)が now - HistoryRetention より古い版のうち、現行値(最大 version)と直前版を除いたもの。
 //     tombstone も履歴として同じ条件で消える(現行値が tombstone の場合は、その tombstone と直前版が残る)。
 //   - ノンス: ts が now - NonceMaxAge より古い request_nonce。
 //   - ops_event: ts が now - OpsEventRetention より古いもの。

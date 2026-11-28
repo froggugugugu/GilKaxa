@@ -80,7 +80,7 @@ func (a *Authenticator) Require() func(http.Handler) http.Handler {
 			body, aerr := readBody(w, r)
 			if aerr == nil {
 				var p Principal
-				if p, aerr = a.Authenticate(r.Context(), r.Method, requestURI(r), body, r.Header); aerr == nil {
+				if p, aerr = a.Authenticate(r.Context(), r.Method, RequestURI(r), body, r.Header); aerr == nil {
 					r.Body = io.NopCloser(bytes.NewReader(body))
 					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
 					return
@@ -144,8 +144,8 @@ func (a *Authenticator) internal(err error) *Error {
 	return &Error{Status: http.StatusInternalServerError, Code: CodeInternal, Message: "internal error"}
 }
 
-// requestURI は送信された path+query をそのまま返す(再エンコードしない)。
-func requestURI(r *http.Request) string {
+// RequestURI は送信された path+query をそのまま返す(再エンコードしない)。署名対象の組み立てで api も使う。
+func RequestURI(r *http.Request) string {
 	if r.RequestURI != "" {
 		return r.RequestURI
 	}

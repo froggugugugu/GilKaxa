@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"filippo.io/age"
 )
 
 const prefix = "GILKAXA_"
@@ -144,6 +146,12 @@ func Load(environ []string) (Config, error) {
 	}
 
 	c.AgeRecipient = strings.TrimSpace(env[EnvAgeRecipient])
+	if c.AgeRecipient != "" {
+		// 打ち間違いを起動時に止める(値はエラー文に含めない)。config は ops に依存しないので age を直接使う。
+		if _, err := age.ParseX25519Recipient(c.AgeRecipient); err != nil {
+			errs = append(errs, fmt.Errorf("%s は age の公開鍵(age1...)で指定してください", EnvAgeRecipient))
+		}
+	}
 	c.BackupDir = get(EnvBackupDir, filepath.Join(c.DataDir, "backups"))
 	c.BackupCopyDir = strings.TrimSpace(env[EnvBackupCopyDir])
 	c.BackupCopyCmd = strings.Fields(env[EnvBackupCopyCmd])

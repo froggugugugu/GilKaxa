@@ -35,7 +35,7 @@ func t18New(t *testing.T) *t17Env {
 		if err := e.st.Update(ctx, func(q *store.Queries) error {
 			if i == 0 {
 				if err := q.InsertMember(ctx, store.Member{ID: t18Admin, DisplayName: "admin", Role: "admin", PersonalPK: []byte{1, 99}, AccountAuthPK: []byte{2, 99},
-					KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte("SECRET-EWRAP"), AdminSignWrap: []byte("SECRET-SIGNWRAP"), CreatedAt: 9, Status: "active"}); err != nil {
+					KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte("SECRET-EWRAP"), AdminSignWrap: []byte("SECRET-SIGNWRAP"), CreatedAt: 9, Status: "active"}); err != nil {
 					return err
 				}
 			}

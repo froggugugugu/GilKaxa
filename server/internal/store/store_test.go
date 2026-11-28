@@ -472,26 +472,66 @@ func TestStoreDoesNotDependOnAPI(t *testing.T) {
 	}
 }
 
-// recovery_wrap / recovery_auth_pk は往復で保存され、nil で渡しても NOT NULL を満たす(空 blob になる)。
+// recovery_wrap / recovery_auth_pk は往復で保存され、nil のまま渡すと NOT NULL 制約で失敗する(空 blob に置き換えない)。
 func TestMemberRecoveryColumns(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
-	empty := mkMember("e", "member")
-	empty.RecoveryWrap, empty.RecoveryAuthPK = nil, nil
-	if err := s.Update(ctx, func(q *Queries) error {
-		if err := q.InsertMember(ctx, mkMember("a", "admin")); err != nil {
-			return err
-		}
-		return q.InsertMember(ctx, empty)
-	}); err != nil {
+	if err := s.Update(ctx, func(q *Queries) error { return q.InsertMember(ctx, mkMember("a", "admin")) }); err != nil {
 		t.Fatal(err)
 	}
 	a, err := s.R.GetMember(ctx, "a")
 	if err != nil || string(a.RecoveryWrap) != "\x05" || string(a.RecoveryAuthPK) != "\x06" {
 		t.Fatalf("a=%+v err=%v", a, err)
 	}
-	e, err := s.R.GetMember(ctx, "e")
-	if err != nil || e.RecoveryWrap == nil || len(e.RecoveryWrap) != 0 || e.RecoveryAuthPK == nil || len(e.RecoveryAuthPK) != 0 {
-		t.Fatalf("e=%+v err=%v", e, err)
+	for _, c := range []struct {
+		name string
+		mod  func(*Member)
+	}{
+		{"recovery_wrap が nil", func(m *Member) { m.RecoveryWrap = nil }},
+		{"recovery_auth_pk が nil", func(m *Member) { m.RecoveryAuthPK = nil }},
+	} {
+		m := mkMember("e", "member")
+		c.mod(&m)
+		err := s.Update(ctx, func(q *Queries) error { return q.InsertMember(ctx, m) })
+		if err == nil || !strings.Contains(err.Error(), "NOT NULL") {
+			t.Errorf("%s: NOT NULL 違反のはずが %v", c.name, err)
+		}
+	}
+	if _, err := s.R.GetMember(ctx, "e"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("失敗した挿入が残った: %v", err)
+	}
+}
+
+// fn が panic しても書き込み接続を解放し、途中の書き込みは残らない。
+func TestUpdateRollsBackOnPanic(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("panic が伝わらなかった")
+			}
+		}()
+		_ = s.Update(ctx, func(q *Queries) error {
+			if err := q.InsertMember(ctx, mkMember("p", "member")); err != nil {
+				t.Fatal(err)
+			}
+			panic("boom")
+		})
+	}()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Update(ctx, func(q *Queries) error { return q.InsertMember(ctx, mkMember("q", "member")) })
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("panic 後の Update が進まない(トランザクションが残っている)")
+	}
+	if _, err := s.R.GetMember(ctx, "p"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("panic したトランザクションの書き込みが残った: %v", err)
 	}
 }

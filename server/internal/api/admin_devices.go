@@ -15,7 +15,7 @@ func AdminDevicesModule(svc *service.DeviceService, a *auth.Authenticator) Modul
 	return func(mux *http.ServeMux, d Deps) {
 		mux.Handle("POST /v1/admin/devices/{device_id}/revoke", a.Require()(adminGate(func(w http.ResponseWriter, r *http.Request, admin store.Member) {
 			id := r.PathValue("device_id")
-			if !validUUID(id) {
+			if !auth.IsLowerUUID(id) {
 				WriteError(w, http.StatusBadRequest, "bad_request", "invalid id")
 				return
 			}

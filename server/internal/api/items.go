@@ -75,7 +75,7 @@ type itemsHandler struct {
 // itemPathIDs はパスの vault_id / item_id を検証する(小文字 UUID)。不正なら 400 を書いて ok=false。
 func itemPathIDs(w http.ResponseWriter, r *http.Request) (vaultID, itemID string, ok bool) {
 	vaultID, itemID = r.PathValue("vault_id"), r.PathValue("item_id")
-	if !isUUIDLower(vaultID) || !isUUIDLower(itemID) {
+	if !auth.IsLowerUUID(vaultID) || !auth.IsLowerUUID(itemID) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid vault or item id")
 		return "", "", false
 	}
@@ -92,6 +92,10 @@ func (h *itemsHandler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base, blob, err := ParsePutItemRequest(body)
+	if errors.Is(err, errItemBlobTooLarge) {
+		WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "blob too large")
+		return
+	}
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
@@ -178,7 +182,7 @@ func writeItemError(w http.ResponseWriter, r *http.Request, log *slog.Logger, er
 }
 
 // ParsePutItemRequest は PUT の本文({"base_version": N, "blob": "<標準 Base64>"})を厳密に解析する。
-// base_version は 0 以上の整数で必須、blob は標準 Base64(パディングあり)で空は不可。未知のフィールドは無視し、
+// base_version は 0 以上の整数で必須、blob は標準 Base64(パディングあり)で空は不可、復号後 512 KiB 以下(超過は errItemBlobTooLarge)。未知のフィールドは無視し、
 // 末尾に余分な JSON があれば拒否する。受理したとき blob を再エンコードすると入力と一致する。
 func ParsePutItemRequest(body []byte) (baseVersion int64, blob []byte, err error) {
 	var req struct {
@@ -202,10 +206,19 @@ func ParsePutItemRequest(body []byte) (baseVersion int64, blob []byte, err error
 	if err != nil || len(b) == 0 {
 		return 0, nil, errBadItemBody
 	}
+	if len(b) > MaxItemBlobBytes {
+		return 0, nil, errItemBlobTooLarge
+	}
 	return *req.BaseVersion, b, nil
 }
 
-var errBadItemBody = errors.New("api: invalid request body")
+var (
+	errBadItemBody      = errors.New("api: invalid request body")
+	errItemBlobTooLarge = errors.New("api: blob too large")
+)
+
+// MaxItemBlobBytes は blob の上限(Base64 前で 512 KiB。OpenAPI の「サイズ上限」。超過は 413)。
+const MaxItemBlobBytes = 512 << 10
 
 // parseNonNegInt は先頭ゼロ・符号・空白のない 10 進の非負整数だけを受理する。
 func parseNonNegInt(s string) (int64, bool) {
@@ -214,23 +227,4 @@ func parseNonNegInt(s string) (int64, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-func isUUIDLower(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-				return false
-			}
-		}
-	}
-	return true
 }

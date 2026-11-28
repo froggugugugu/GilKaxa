@@ -63,6 +63,7 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return res, fmt.Errorf("バックアップ先を作れません: %w", err)
 	}
+	CleanupStaleTemp(cfg.Dir) // 前回の異常終了で残った平文の一時ディレクトリ
 	name := BackupName(clock.Now())
 	final := filepath.Join(cfg.Dir, name)
 
@@ -96,13 +97,35 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 	return res, nil
 }
 
+// tmpPrefix は encryptSnapshot が Dir 配下に作る一時ディレクトリの接頭辞(平文のスナップショットを含む)。
+const tmpPrefix = ".tmp-"
+
+// CleanupStaleTemp は dir 直下の一時ディレクトリ(.tmp-*)を削除する。異常終了(kill・電源断)で残った平文スナップショットを
+// 消すためのもの。起動時とバックアップ開始時に呼ぶ(バックアップは同時に 1 つしか走らないので、動作中のものは無い)。
+// 削除した件数を返す。dir が無い・読めないときは 0。
+func CleanupStaleTemp(dir string) int {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range ents {
+		if e.IsDir() && strings.HasPrefix(e.Name(), tmpPrefix) {
+			if os.RemoveAll(filepath.Join(dir, e.Name())) == nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func record(ctx context.Context, st *store.Store, kind, detail string) {
 	_ = st.Update(ctx, func(q *store.Queries) error { return q.InsertOpsEvent(ctx, kind, detail) })
 }
 
 // encryptSnapshot は一時ディレクトリに作ったスナップショットを暗号化して final に原子的に置く。
 func encryptSnapshot(ctx context.Context, st *store.Store, dir, final string, rcpt age.Recipient) error {
-	tmpDir, err := os.MkdirTemp(dir, ".tmp-") // 0700
+	tmpDir, err := os.MkdirTemp(dir, tmpPrefix) // 0700
 	if err != nil {
 		return fmt.Errorf("一時ディレクトリを作れません: %w", err)
 	}

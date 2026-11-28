@@ -109,3 +109,18 @@ func TestEmptyOptionalEnvUsesDefaults(t *testing.T) {
 		t.Errorf("空文字が既定値扱いになっていない: %+v", c)
 	}
 }
+
+// 外部イメージは digest 固定、gilkaxad は read_only なので SQLite の一時ファイル用に /tmp を tmpfs にしている。
+func TestComposeImageDigestAndTmpfs(t *testing.T) {
+	b, err := os.ReadFile("../../compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !regexp.MustCompile(`(?m)^\s+image: tailscale/tailscale:v[0-9.]+@sha256:[0-9a-f]{64}\s*$`).MatchString(text) {
+		t.Error("tailscale のイメージが 版タグ@sha256:<64 桁> になっていない")
+	}
+	if !regexp.MustCompile(`(?m)^\s+tmpfs:\s*\n\s+- /tmp[:\s]`).MatchString(text) {
+		t.Error("gilkaxad に tmpfs: /tmp が無い")
+	}
+}

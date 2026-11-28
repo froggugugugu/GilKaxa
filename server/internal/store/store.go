@@ -97,13 +97,14 @@ func (s *Store) Path() string { return s.path }
 
 // Update は書き込みプールで 1 トランザクション(BEGIN IMMEDIATE)を実行する。
 // fn がエラーを返せばロールバック、nil ならコミット。
-func (s *Store) Update(ctx context.Context, fn func(q *Queries) error) error {
+func (s *Store) Update(ctx context.Context, fn func(q *Queries) error) (err error) {
 	tx, err := s.w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	// fn の panic でもロールバックする(書き込みは 1 接続なので、残すと以後の書き込みが全て止まる)。コミット後の Rollback は無害。
+	defer func() { _ = tx.Rollback() }()
 	if err := fn(&Queries{x: tx, clock: s.clock}); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
 	return tx.Commit()

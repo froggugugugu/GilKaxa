@@ -136,7 +136,7 @@ func (h *redeemHandler) redeem(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusUnauthorized, "ts_out_of_window", "timestamp out of window")
 		return
 	}
-	canon := auth.Canonical(r.Method, requestURI(r), body, hd.Ts, hd.Nonce, hd.Proto)
+	canon := auth.Canonical(r.Method, auth.RequestURI(r), body, hd.Ts, hd.Nonce, hd.Proto)
 	if !auth.VerifyRequest(in.DeviceSignPK, canon, hd.Sig) {
 		WriteError(w, http.StatusUnauthorized, "bad_signature", "bad signature")
 		return
@@ -171,7 +171,7 @@ func (h *redeemHandler) redeem(w http.ResponseWriter, r *http.Request) {
 func (q *redeemRequest) toInput(token string) (service.RedeemInput, string) {
 	var in service.RedeemInput
 	in.Token = token
-	if !validUUID(q.MemberID) || !validUUID(q.Device.ID) || !validUUID(q.PersonalVault.ID) {
+	if !auth.IsLowerUUID(q.MemberID) || !auth.IsLowerUUID(q.Device.ID) || !auth.IsLowerUUID(q.PersonalVault.ID) {
 		return in, "invalid id"
 	}
 	if n := utf8.RuneCountInString(q.DisplayName); !utf8.ValidString(q.DisplayName) || n < 1 || n > maxNameRunes {
@@ -231,33 +231,4 @@ func b64Max(s string, max int) ([]byte, bool) {
 		return nil, false
 	}
 	return b, true
-}
-
-// validUUID は小文字ハイフン区切りの UUID(OpenAPI の Uuid)だけを受理する。
-func validUUID(s string) bool {
-	if len(s) != 36 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// requestURI は送信された path+query をそのまま返す(auth と同じ。再エンコードしない)。
-func requestURI(r *http.Request) string {
-	if r.RequestURI != "" {
-		return r.RequestURI
-	}
-	return r.URL.RequestURI()
 }

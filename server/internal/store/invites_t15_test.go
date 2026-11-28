@@ -24,7 +24,7 @@ func TestDeleteExpiredUnusedAdminInvites(t *testing.T) {
 	}
 	if err := st.Update(ctx, func(q *Queries) error {
 		if err := q.InsertMember(ctx, Member{ID: by, DisplayName: "x", Role: "member", PersonalPK: []byte{1}, AccountAuthPK: []byte{1},
-			KDFSalt: []byte{1}, KDFParams: "{}", EWrapPersonalSK: []byte{1}, Status: "active"}); err != nil {
+			KDFSalt: []byte{1}, KDFParams: "{}", EWrapPersonalSK: []byte{1}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, Status: "active"}); err != nil {
 			return err
 		}
 		ins(q, 1, "admin", 100, nil, nil)   // 期限切れ・未使用 admin

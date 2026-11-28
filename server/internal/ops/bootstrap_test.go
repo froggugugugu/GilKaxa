@@ -62,7 +62,7 @@ func TestIssueBootstrapInviteSkippedWhenAdminExists(t *testing.T) {
 	err := st.Update(ctx, func(q *store.Queries) error {
 		return q.InsertMember(ctx, store.Member{
 			ID: "m1", DisplayName: "a", Role: "admin", PersonalPK: []byte{1}, AccountAuthPK: []byte{2},
-			KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, AdminSignWrap: []byte{5}, Status: "active",
+			KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, AdminSignWrap: []byte{5}, Status: "active",
 		})
 	})
 	if err != nil {
@@ -113,7 +113,7 @@ func TestIssueBootstrapInviteExpiredButAdminExistsDoesNotTouchInvites(t *testing
 	if err := st.Update(ctx, func(q *store.Queries) error {
 		return q.InsertMember(ctx, store.Member{
 			ID: "m1", DisplayName: "a", Role: "admin", PersonalPK: []byte{1}, AccountAuthPK: []byte{2},
-			KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, AdminSignWrap: []byte{5}, Status: "active",
+			KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, AdminSignWrap: []byte{5}, Status: "active",
 		})
 	}); err != nil {
 		t.Fatal(err)

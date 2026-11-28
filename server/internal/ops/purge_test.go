@@ -28,7 +28,7 @@ func TestRunPurge(t *testing.T) {
 
 	if err := st.Update(ctx, func(q *store.Queries) error {
 		if err := q.InsertMember(ctx, store.Member{ID: "m1", DisplayName: "m1", Role: "member", PersonalPK: []byte{1}, AccountAuthPK: []byte{2},
-			KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}); err != nil {
+			KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}); err != nil {
 			return err
 		}
 		if _, err := q.InsertVault(ctx, store.Vault{ID: "v1", Kind: "personal", MetaBlob: []byte{9}, CreatedAt: 1}); err != nil {

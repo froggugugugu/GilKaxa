@@ -3,6 +3,8 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"gilkaxa/server/internal/auth"
 )
 
 // FuzzParseRecoverRequest は recover の本文の解析がどんな入力でも panic せず、受理した値が仕様の形(長さ・UUID)を満たすことを確かめる。
@@ -21,7 +23,7 @@ func FuzzParseRecoverRequest(f *testing.F) {
 		if msg != "" {
 			return
 		}
-		if !validUUID(p.in.MemberID) || !validUUID(p.in.DeviceID) || len(p.in.Challenge) != 32 || len(p.sig) != 64 ||
+		if !auth.IsLowerUUID(p.in.MemberID) || !auth.IsLowerUUID(p.in.DeviceID) || len(p.in.Challenge) != 32 || len(p.sig) != 64 ||
 			len(p.in.DeviceSignPK) != 32 || len(p.creds.KDFSalt) != 16 || len(p.creds.AccountAuthPK) != 32 || len(p.creds.EWrap) == 0 ||
 			p.creds.KDFParams.Alg != "argon2id13" || p.creds.KDFParams.OpsLimit < 1 || p.creds.KDFParams.MemLimit < 8192 ||
 			(p.creds.AdminSignWrap != nil && len(p.creds.AdminSignWrap) != wrapLen) || p.credsCanonical == "" {

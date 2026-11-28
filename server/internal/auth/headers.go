@@ -43,7 +43,7 @@ func ParseHeaders(h http.Header) (Headers, *Error) {
 	}
 	var out Headers
 	dev, ok := get(HeaderDevice)
-	if !ok || !isLowerUUID(dev) {
+	if !ok || !IsLowerUUID(dev) {
 		return bad(HeaderDevice)
 	}
 	out.DeviceID = dev
@@ -92,7 +92,8 @@ func validBase64Len(s string, rawLen int) bool {
 	return err == nil && len(b) == rawLen && base64.StdEncoding.EncodeToString(b) == s
 }
 
-func isLowerUUID(s string) bool {
+// IsLowerUUID は小文字ハイフン区切りの UUID(OpenAPI の Uuid)だけを受理する。api など他パッケージもこれを使う。
+func IsLowerUUID(s string) bool {
 	if len(s) != 36 {
 		return false
 	}

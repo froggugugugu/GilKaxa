@@ -95,9 +95,9 @@ func scanMember(s interface{ Scan(...any) error }) (Member, error) {
 }
 
 // InsertMember は member を追加する。2 人目の admin は ErrAdminExists。
-// RecoveryWrap / RecoveryAuthPK が nil のときは空 blob を入れる(NOT NULL を満たすため。値の検査はサービス層が受け持つ)。
+// RecoveryWrap / RecoveryAuthPK は NOT NULL 列。nil のまま渡すと挿入は失敗する(空 blob への置き換えはしない。値の検査はサービス層が受け持つ)。
 func (q *Queries) InsertMember(ctx context.Context, m Member) error {
-	_, err := q.x.ExecContext(ctx, `INSERT INTO member (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,COALESCE(?, x''),COALESCE(?, x''),?,?)`,
+	_, err := q.x.ExecContext(ctx, `INSERT INTO member (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.DisplayName, m.Role, m.PersonalPK, m.AccountAuthPK, m.KDFSalt, m.KDFParams,
 		m.EWrapPersonalSK, m.ApprovalSig, m.AdminSignWrap, m.RecoveryWrap, m.RecoveryAuthPK, m.CreatedAt, m.Status)
 	return mapErr(err)

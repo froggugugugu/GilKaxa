@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,11 +15,27 @@ import (
 	"testing"
 	"time"
 
+	"gilkaxa/server/internal/config"
 	"gilkaxa/server/internal/ops"
+	"gilkaxa/server/internal/store"
 )
 
+// testConnectInfo はテストが初回の接続情報(平文トークン)を取り出すための受け口(本番コードには持たない)。
+var testConnectInfo func(ops.ConnectInfo)
+
+// testRunOptions は clock(nil なら実時計)と testConnectInfo の転送を注入した runOptions。
+func testRunOptions(clock store.Clock) runOptions {
+	return runOptions{Clock: clock, OnConnectInfo: func(i ops.ConnectInfo) {
+		if testConnectInfo != nil {
+			testConnectInfo(i)
+		}
+	}}
+}
+
 // runFn は start が使う run(時計注入のテストで差し替える)。
-var runFn = run
+var runFn = func(ctx context.Context, env []string, logw, stdout io.Writer) error {
+	return runWithOptions(ctx, env, logw, stdout, testRunOptions(nil))
+}
 
 type syncBuf struct {
 	mu sync.Mutex
@@ -156,8 +174,8 @@ func TestRunPlainHTTPNotServed(t *testing.T) {
 func TestFirstRunQRThenReuse(t *testing.T) {
 	dir := t.TempDir()
 	var captured ops.ConnectInfo
-	connectInfoHook = func(i ops.ConnectInfo) { captured = i }
-	defer func() { connectInfoHook = nil }()
+	testConnectInfo = func(i ops.ConnectInfo) { captured = i }
+	defer func() { testConnectInfo = nil }()
 
 	// 初回: QR・指紋が標準出力に出る。構造化ログには招待トークンも秘密鍵も出ない。
 	in1 := start(t, dir)
@@ -200,5 +218,43 @@ func TestFirstRunQRThenReuse(t *testing.T) {
 	}
 	if in2.stdout.String() != "" || captured.InviteToken != "" {
 		t.Fatalf("2 回目は QR を再表示しない: %q", in2.stdout.String())
+	}
+}
+
+// listen に失敗(使用中のポート)したら、ctx が生きたままでも run は一定時間内にエラーで戻る(ジョブの待ち合わせで固まらない)。
+func TestRunReturnsErrorWhenListenFails(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	runMustFail(t, "待受に失敗", "GILKAXA_LISTEN_ADDR="+ln.Addr().String())
+}
+
+// age 公開鍵の打ち間違いは起動時の設定エラーとして、一定時間内にエラーで戻る。値はエラーに含めない。
+func TestRunReturnsErrorOnBadAgeRecipient(t *testing.T) {
+	err := runMustFail(t, config.EnvAgeRecipient, "GILKAXA_LISTEN_ADDR=127.0.0.1:0", config.EnvAgeRecipient+"=age1typo-SECRETVALUE")
+	if strings.Contains(err.Error(), "SECRETVALUE") {
+		t.Fatalf("エラーに値が含まれる: %v", err)
+	}
+}
+
+// runMustFail は ctx を終わらせずに run を呼び、5 秒以内に want を含むエラーで戻ることを確かめる。
+func runMustFail(t *testing.T, want string, extra ...string) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env := append([]string{"GILKAXA_PUBLIC_HOST=h.example", "GILKAXA_DATA_DIR=" + t.TempDir()}, extra...)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, env, &syncBuf{}, &syncBuf{}) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q を含むエラーのはずが %v", want, err)
+		}
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("run がエラーで戻らない(固まっている)")
+		return nil
 	}
 }

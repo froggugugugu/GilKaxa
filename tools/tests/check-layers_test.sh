@@ -31,6 +31,16 @@ mkdir -p "$TMP/ng2/apps/android"
 printf 'package x\nimport com.gilkaxa.shared.crypto.Aead\n' > "$TMP/ng2/apps/android/Tmp.kt"
 expect "Kotlin の shared.crypto import で失敗" 1 "$(run "$TMP/ng2")"
 
+# 負例2b: 実際のパッケージ名 gkx.crypto(shared/crypto の package)
+mkdir -p "$TMP/ng2b/apps/android"
+printf 'package x\nimport gkx.crypto.Aead\n' > "$TMP/ng2b/apps/android/Tmp.kt"
+expect "Kotlin の gkx.crypto import で失敗" 1 "$(run "$TMP/ng2b")"
+
+# 正例3: gkx.crypto を import 以外(コメント・文字列)で含んでも失敗しない
+mkdir -p "$TMP/ok2/apps/android"
+printf 'package x\n// gkx.crypto には触らない\nimport gkx.app.Facade\n' > "$TMP/ok2/apps/android/Ok.kt"
+expect "gkx.app の import は成功" 0 "$(run "$TMP/ok2")"
+
 # 負例3: @testable import
 mkdir -p "$TMP/ng3/apps/ios"
 printf '@testable import sodium\n' > "$TMP/ng3/apps/ios/T.swift"
@@ -47,5 +57,14 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && [ -f "$RE
 else
   echo "SKIP: Go 依存方向のテスト(Docker なし)"
 fi
+
+# Docker が使えないとき: 通常は警告で成功、CI=true なら失敗(黙って緑にしない)。
+# docker を含まない最小の PATH(dirname と grep だけ)を作って実行する。
+mkdir -p "$TMP/nodocker/server" "$TMP/minbin"
+: > "$TMP/nodocker/server/go.mod"
+for c in dirname grep; do ln -s "$(command -v "$c")" "$TMP/minbin/$c"; done
+BASH_BIN="$(command -v bash)"
+expect "Docker なし: 通常は警告で成功" 0 "$(env -i PATH="$TMP/minbin" CI= "$BASH_BIN" "$SCRIPT" "$TMP/nodocker" >/dev/null 2>&1; echo $?)"
+expect "Docker なし: CI=true なら失敗" 1 "$(env -i PATH="$TMP/minbin" CI=true "$BASH_BIN" "$SCRIPT" "$TMP/nodocker" >/dev/null 2>&1; echo $?)"
 
 exit "$fail"

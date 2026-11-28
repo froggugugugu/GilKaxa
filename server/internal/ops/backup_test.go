@@ -33,7 +33,7 @@ func newBackupStore(t *testing.T, clk store.Clock) *store.Store {
 	t.Cleanup(func() { st.Close() })
 	if err := st.Update(ctx, func(q *store.Queries) error {
 		if err := q.InsertMember(ctx, store.Member{ID: "m1", DisplayName: canary, Role: "member", PersonalPK: []byte{1}, AccountAuthPK: []byte{2},
-			KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}); err != nil {
+			KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}); err != nil {
 			return err
 		}
 		if _, err := q.InsertVault(ctx, store.Vault{ID: "v1", Kind: "personal", MetaBlob: []byte{9}, CreatedAt: 1}); err != nil {
@@ -347,5 +347,49 @@ func TestRunBackupRejectsBadRecipient(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
 		t.Fatalf("失敗でファイルが残った: %v", ents)
+	}
+}
+
+// 異常終了で残った .tmp-*(平文のスナップショット入り)は、バックアップ開始時と CleanupStaleTemp で消える。他のファイルは消さない。
+func TestStaleTempCleanup(t *testing.T) {
+	ctx := context.Background()
+	clk := &stepClock{}
+	clk.now.Store(time.Date(2026, 6, 1, 3, 0, 0, 0, time.UTC).Unix())
+	st := newBackupStore(t, clk)
+	rcpt, _ := newIdentity(t, t.TempDir())
+	dir := filepath.Join(t.TempDir(), "backups")
+	stale := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "snapshot.db"), []byte(canary), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a := stale(".tmp-111")
+	keep := filepath.Join(dir, "gilkaxa-20200101T000000Z.db.age")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := CleanupStaleTemp(dir); n != 1 {
+		t.Fatalf("起動時の掃除 = %d, want 1", n)
+	}
+	if _, err := os.Stat(a); !os.IsNotExist(err) {
+		t.Fatalf(".tmp-111 が残った: %v", err)
+	}
+	b := stale(".tmp-222")
+	if _, err := RunBackup(ctx, st, clk, BackupConfig{Dir: dir, Retention: RetentionConfig{Daily: 7, Weekly: 4}}, rcpt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(b); !os.IsNotExist(err) {
+		t.Fatalf("バックアップ開始時に .tmp-222 が消えない: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("過去のバックアップまで消えた: %v", err)
+	}
+	if n := CleanupStaleTemp(filepath.Join(dir, "none")); n != 0 {
+		t.Fatalf("無いディレクトリ = %d", n)
 	}
 }

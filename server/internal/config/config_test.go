@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"filippo.io/age"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -89,6 +91,11 @@ func TestIgnoresForeignVariables(t *testing.T) {
 }
 
 func TestLoadBackupDefaultsAndOverrides(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rcpt := id.Recipient().String()
 	c, err := Load([]string{"GILKAXA_PUBLIC_HOST=h"})
 	if err != nil {
 		t.Fatal(err)
@@ -98,11 +105,11 @@ func TestLoadBackupDefaultsAndOverrides(t *testing.T) {
 	}
 	c, err = Load([]string{"GILKAXA_PUBLIC_HOST=h", "GILKAXA_BACKUP_DIR=/b", "GILKAXA_BACKUP_COPY_DIR=/c",
 		"GILKAXA_BACKUP_COPY_CMD=rclone copyto {file} r:{name}", "GILKAXA_BACKUP_DAILY=3", "GILKAXA_BACKUP_WEEKLY=0",
-		"GILKAXA_AGE_RECIPIENT=age1xyz"})
+		"GILKAXA_AGE_RECIPIENT=" + rcpt})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.BackupDir != "/b" || c.BackupCopyDir != "/c" || c.BackupDaily != 3 || c.BackupWeekly != 0 || c.AgeRecipient != "age1xyz" ||
+	if c.BackupDir != "/b" || c.BackupCopyDir != "/c" || c.BackupDaily != 3 || c.BackupWeekly != 0 || c.AgeRecipient != rcpt ||
 		len(c.BackupCopyCmd) != 4 || c.BackupCopyCmd[1] != "copyto" {
 		t.Fatalf("上書きが反映されていない: %+v", c)
 	}
@@ -123,5 +130,20 @@ func TestLoadBackupErrors(t *testing.T) {
 				t.Fatal("エラーになるべき")
 			}
 		})
+	}
+}
+
+// age 公開鍵の形式は Load で検査する(秘密鍵・打ち間違いは起動時エラー。値はエラー文に含めない)。
+func TestLoadRejectsBadAgeRecipient(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	for name, v := range map[string]string{"打ち間違い": "age1typo-SECRETVALUE", "秘密鍵": id.String(), "別形式": "ssh-ed25519 AAAA"} {
+		_, err := Load([]string{"GILKAXA_PUBLIC_HOST=h", "GILKAXA_AGE_RECIPIENT=" + v})
+		if err == nil || !strings.Contains(err.Error(), "GILKAXA_AGE_RECIPIENT") {
+			t.Errorf("%s: エラーのはずが %v", name, err)
+			continue
+		}
+		if strings.Contains(err.Error(), v) {
+			t.Errorf("%s: エラー文に値が含まれる", name)
+		}
 	}
 }

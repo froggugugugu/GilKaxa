@@ -2,7 +2,8 @@
 # 使い方: cp .env.example .env → 値を入れる → docker compose up -d
 services:
   tailscale:
-    image: tailscale/tailscale:v1.92.5
+    # 版タグ + index digest(2026-11-28 に docker buildx imagetools inspect で確認)。更新するときは両方を変える。
+    image: tailscale/tailscale:v1.92.5@sha256:4a0aaacee6f28e724c1f80c986e5776c9c979d8f7e19274c2cae2d495cc8d625
     hostname: ${TS_HOSTNAME:-gilkaxa}
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:?.env に TS_AUTHKEY を設定してください}
@@ -47,6 +48,10 @@ services:
       #   例(ホストの /mnt/backup をコピー先にする): 下の 1 行を有効にし、.env に GILKAXA_BACKUP_COPY_DIR=/backup-copy
       # - /mnt/backup:/backup-copy
     read_only: true
+    # read_only でも SQLite の一時ファイル(大きな並べ替え・VACUUM 等)の置き場が要る。メモリ上の tmpfs にして、
+    # 平文の断片をディスクに残さない(DSN の temp_store(MEMORY) ではなく tmpfs にした理由: 上限を size で掛けられる)。
+    tmpfs:
+      - /tmp:size=64m,mode=1777
     cap_drop:
       - ALL
     security_opt:

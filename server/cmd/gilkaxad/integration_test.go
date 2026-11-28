@@ -183,8 +183,8 @@ func wantStatus(t *testing.T, step string, got, want int, body []byte) {
 
 func TestIntegrationOnboardingSyncAndConflict(t *testing.T) {
 	var info ops.ConnectInfo
-	connectInfoHook = func(i ops.ConnectInfo) { info = i }
-	defer func() { connectInfoHook = nil }()
+	testConnectInfo = func(i ops.ConnectInfo) { info = i }
+	defer func() { testConnectInfo = nil }()
 
 	clock := store.ClockFunc(time.Now)
 	in := startWithClock(t, t.TempDir(), clock)
@@ -314,8 +314,8 @@ func TestIntegrationOnboardingSyncAndConflict(t *testing.T) {
 // 新端末登録 → /me → 復旧コードでの復旧 → 資格情報の変更 → 管理者への通知 → 端末の無効化(T16 + T18 の配線)。
 func TestIntegrationEnrollRecoverCredentialsAndRevoke(t *testing.T) {
 	var info ops.ConnectInfo
-	connectInfoHook = func(i ops.ConnectInfo) { info = i }
-	defer func() { connectInfoHook = nil }()
+	testConnectInfo = func(i ops.ConnectInfo) { info = i }
+	defer func() { testConnectInfo = nil }()
 	dataDir := t.TempDir()
 	clock := store.ClockFunc(time.Now)
 	in := startWithClock(t, dataDir, clock)
@@ -435,7 +435,7 @@ func startWithClock(t *testing.T, dataDir string, clock store.Clock) *instance {
 	t.Helper()
 	orig := runFn
 	runFn = func(ctx context.Context, env []string, logw, stdout io.Writer) error {
-		return runWithClock(ctx, env, logw, stdout, clock)
+		return runWithOptions(ctx, env, logw, stdout, testRunOptions(clock))
 	}
 	defer func() { runFn = orig }()
 	return start(t, dataDir)

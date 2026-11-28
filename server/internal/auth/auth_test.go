@@ -202,7 +202,7 @@ func newEnv(t *testing.T, limit int) *env {
 func (e *env) addMember(id, status string) {
 	err := e.st.Update(context.Background(), func(q *store.Queries) error {
 		return q.InsertMember(context.Background(), store.Member{ID: id, DisplayName: id, Role: "member", PersonalPK: []byte{1},
-			AccountAuthPK: []byte{2}, KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: status})
+			AccountAuthPK: []byte{2}, KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: status})
 	})
 	if err != nil {
 		e.t.Fatal(err)

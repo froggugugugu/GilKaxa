@@ -138,7 +138,7 @@ func readMemberID(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	var req memberIDRequest
-	if err := json.Unmarshal(body, &req); err != nil || !validUUID(req.MemberID) {
+	if err := json.Unmarshal(body, &req); err != nil || !auth.IsLowerUUID(req.MemberID) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid member_id")
 		return "", false
 	}
@@ -233,12 +233,12 @@ type parsedEnroll struct {
 
 func (d deviceInfoBody) valid() bool {
 	n := utf8.RuneCountInString(d.Name)
-	return validUUID(d.ID) && utf8.ValidString(d.Name) && n >= 1 && n <= maxNameRunes
+	return auth.IsLowerUUID(d.ID) && utf8.ValidString(d.Name) && n >= 1 && n <= maxNameRunes
 }
 
 func parseEnrollCommon(memberID, challenge, signature string, dev deviceInfoBody) (parsedEnroll, string) {
 	var p parsedEnroll
-	if !validUUID(memberID) || !dev.valid() {
+	if !auth.IsLowerUUID(memberID) || !dev.valid() {
 		return p, "invalid id or device"
 	}
 	ch, ok1 := b64Fixed(challenge, 32)

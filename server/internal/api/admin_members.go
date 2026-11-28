@@ -27,24 +27,6 @@ type adminHandler struct {
 	d Deps
 }
 
-func (h *adminHandler) adminOnly(next adminFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, ok := auth.FromContext(r.Context())
-		if !ok {
-			WriteError(w, http.StatusUnauthorized, "missing_auth_headers", "authentication required")
-			return
-		}
-		if p.Member.Role != "admin" {
-			WriteJSON(w, http.StatusForbidden, map[string]any{
-				"error":         errorBody{Code: "not_admin", Message: "admin required"},
-				"required_role": "admin",
-			})
-			return
-		}
-		next(w, r, p.Member)
-	})
-}
-
 func (h *adminHandler) createInvite(w http.ResponseWriter, r *http.Request, admin store.Member) {
 	body, ok := ReadBody(w, r)
 	if !ok {
@@ -77,7 +59,7 @@ func (h *adminHandler) createInvite(w http.ResponseWriter, r *http.Request, admi
 
 func (h *adminHandler) approve(w http.ResponseWriter, r *http.Request, admin store.Member) {
 	id := r.PathValue("member_id")
-	if !validUUID(id) {
+	if !auth.IsLowerUUID(id) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid id")
 		return
 	}

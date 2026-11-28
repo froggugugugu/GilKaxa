@@ -67,7 +67,7 @@ func t17New(t *testing.T) *t17Env {
 		e.actors[a.name] = &t17Actor{member: a.member, device: dev, priv: priv}
 		if err := st.Update(ctx, func(q *store.Queries) error {
 			if err := q.InsertMember(ctx, store.Member{ID: a.member, DisplayName: a.name, Role: "member", PersonalPK: []byte{1, byte(i)}, AccountAuthPK: []byte{2, byte(i)},
-				KDFSalt: []byte{3}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: int64(i + 1), Status: a.status}); err != nil {
+				KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: int64(i + 1), Status: a.status}); err != nil {
 				return err
 			}
 			return q.InsertDevice(ctx, store.Device{ID: dev, MemberID: a.member, SignPK: priv.Public().(ed25519.PublicKey), Name: a.name, Status: "active"})
@@ -404,6 +404,23 @@ func TestT17EveryUpdateAddsOneVersion(t *testing.T) {
 		if got := count(); got != s.rows {
 			t.Fatalf("step %d: item_version %d 行, want %d", i, got, s.rows)
 		}
+	}
+}
+
+// blob の上限は Base64 前で 512 KiB(OpenAPI)。ちょうどは 200、1 バイト超過は 413(payload_too_large)。
+func TestT17BlobSizeLimit(t *testing.T) {
+	e := t17New(t)
+	item := t17ItemID(7)
+	if rec := e.put("editor", t17Vault, item, 0, make([]byte, MaxItemBlobBytes)); rec.Code != 200 {
+		t.Fatalf("512 KiB ちょうど: %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	seq := e.maxSeq()
+	rec := e.put("editor", t17Vault, item, 1, make([]byte, MaxItemBlobBytes+1))
+	if rec.Code != http.StatusRequestEntityTooLarge || t17Code(t, rec) != "payload_too_large" {
+		t.Fatalf("512 KiB + 1: %d %s, want 413 payload_too_large", rec.Code, rec.Body.String())
+	}
+	if e.maxSeq() != seq {
+		t.Error("413 なのに版が追加された")
 	}
 }
 
