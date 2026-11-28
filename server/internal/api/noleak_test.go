@@ -1,0 +1,623 @@
+package api
+
+// T20: 平文の不在とログの規約の検査(FR-001 の 4 条件、NFR-002 / NFR-012)。
+//
+// クライアントが作る形(暗号化済み)で、既知のダミー平文を実際の API に一通り流し、その後で
+// DB ファイル(本体 / -wal / -shm)・サーバーのログ・age 暗号化バックアップ(復号後の DB も)・平文スナップショットの
+// 一時ディレクトリに、ダミー平文が raw / Base64 / hex のいずれでも現れないことを確かめる。
+// 検査が空振りでないことを示す陽性対照(保存されるはずの暗号文・公開鍵が DB にあること、検出器が各形式を拾えること)を含む。
+// 暗号はテスト側(標準 crypto と x/crypto の chacha20poly1305)で作る。サーバー本体に暗号処理は無い(ARCH §3.3)。
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"filippo.io/age"
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"gilkaxa/server/internal/auth"
+	"gilkaxa/server/internal/ops"
+	"gilkaxa/server/internal/service"
+	"gilkaxa/server/internal/store"
+)
+
+// ---- 漏えい検出器 ----
+
+type leakSecret struct {
+	label string
+	raw   []byte
+}
+
+// variants は secret の検出対象の表現(raw / hex 小大 / Base64 標準・URL の 3 アラインメント)を返す。
+// Base64 は埋め込み位置で文字列が変わるため、先頭 0・1・2 バイトの接頭辞を付けて符号化し、
+// 接頭辞や末尾の端数に依存する文字を落とした中央部分で照合する。
+func variants(secret []byte) map[string][]byte {
+	out := map[string][]byte{
+		"raw": secret,
+		"hex": []byte(hex.EncodeToString(secret)),
+		"HEX": []byte(strings.ToUpper(hex.EncodeToString(secret))),
+	}
+	skip := [3]int{0, 2, 3}
+	for off := 0; off < 3; off++ {
+		enc := base64.StdEncoding.EncodeToString(append(make([]byte, off), secret...))
+		if len(enc)-skip[off]-3 < 8 {
+			continue // 短すぎて Base64 の部分一致が誤検知になる
+		}
+		mid := enc[skip[off] : len(enc)-3]
+		out[fmt.Sprintf("b64@%d", off)] = []byte(mid)
+		out[fmt.Sprintf("b64url@%d", off)] = []byte(strings.NewReplacer("+", "-", "/", "_").Replace(mid))
+	}
+	return out
+}
+
+// findLeaks は hay に secrets のいずれかの表現が含まれていれば説明を返す。
+func findLeaks(hay []byte, secrets []leakSecret) []string {
+	var hits []string
+	for _, s := range secrets {
+		for form, v := range variants(s.raw) {
+			if len(v) > 0 && bytes.Contains(hay, v) {
+				hits = append(hits, fmt.Sprintf("%s(%s)", s.label, form))
+			}
+		}
+	}
+	return hits
+}
+
+func TestLeakDetectorFindsEveryForm(t *testing.T) {
+	secret := leakSecret{"s", []byte("NOLEAK-detector-self-test-値-0123456789")}
+	forms := map[string][]byte{
+		"raw": secret.raw,
+		"hex": []byte(hex.EncodeToString(secret.raw)),
+		"HEX": []byte(strings.ToUpper(hex.EncodeToString(secret.raw))),
+	}
+	for off := 0; off < 3; off++ { // 任意のバイト列に埋め込まれた Base64(3 通りのアラインメント)
+		forms[fmt.Sprintf("b64@%d", off)] = []byte(base64.StdEncoding.EncodeToString(append([]byte("xyz"[:off]), append(secret.raw, "tail!"...)...)))
+		forms[fmt.Sprintf("b64url@%d", off)] = []byte(base64.URLEncoding.EncodeToString(append([]byte("xyz"[:off]), append(secret.raw, "tail!"...)...)))
+		forms[fmt.Sprintf("b64raw@%d", off)] = []byte(base64.RawStdEncoding.EncodeToString(append([]byte("xyz"[:off]), secret.raw...)))
+	}
+	for name, f := range forms {
+		hay := append(append([]byte("前置き-\x00\x01-"), f...), "-後置き"...)
+		if len(findLeaks(hay, []leakSecret{secret})) == 0 {
+			t.Errorf("%s を検出できない", name)
+		}
+	}
+	if hits := findLeaks([]byte("無関係なデータ"), []leakSecret{secret}); len(hits) != 0 {
+		t.Errorf("誤検知: %v", hits)
+	}
+}
+
+// ---- クライアント側の暗号(テスト用。サーバー本体には無い) ----
+
+// seal は XChaCha20-Poly1305 で nonce(24) || 暗号文 を返す(長さは平文 + 40)。
+func seal(t *testing.T, key, pt []byte) []byte {
+	t.Helper()
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	return aead.Seal(nonce, nonce, pt, nil)
+}
+
+// sealedVK は個人金庫の鍵(32 バイト)を公開鍵 80 バイトの封筒(一時公開鍵 32 + AEAD 48)に包む(sealed box 相当の長さ)。
+func sealedVK(t *testing.T, vk []byte) []byte {
+	t.Helper()
+	recip, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	shared, err := eph.ECDH(recip.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := sha256.Sum256(shared)
+	aead, _ := chacha20poly1305.NewX(key[:])
+	return append(eph.PublicKey().Bytes(), aead.Seal(nil, make([]byte, aead.NonceSize()), vk, nil)...)
+}
+
+func kdf(label, secret string) []byte {
+	h := sha256.Sum256([]byte("gk-noleak-test|" + label + "|" + secret))
+	return h[:]
+}
+
+// ---- ダミー平文(ここで決める) ----
+
+const (
+	plMasterPW   = "NOLEAK-マスターパスワード-correct-horse-battery-7f3a9"
+	plMasterPW2  = "NOLEAK-新マスターパスワード-staple-8c21d"
+	plMasterPW3  = "NOLEAK-再設定マスターパスワード-gamma-3e90b"
+	plSecretKey  = "A3-NOLEAKSK-4F9K2M-8QXZ7R-W5TPN-C6H2D"
+	plRecovery   = "RC-NOLEAK-7QWER-T2YUI-9OPAS-D4FGH"
+	plRecovery2  = "RC-NOLEAK2-ZXCVB-N8MQW-E3RTY-U6IOP"
+	plMemberPW   = "NOLEAK-メンバーのパスワード-lima-5b7d1"
+	plMemberSK   = "A3-NOLEAKMB-2B7C4D-9ZXQ1-L8MNP-T5RWY"
+	plMemberRC   = "RC-NOLEAKMB-5HJKL-Q3ZXC-V7BNM-A9SDF"
+	plVaultName  = "NOLEAK家族の共有金庫"
+	plItemName   = "NOLEAK銀行ログイン"
+	plItemURL    = "https://nolealk-bank.example.invalid/login?user=nolealk"
+	plItemUser   = "taro.nolealk@example.invalid"
+	plItemPass   = "P@ssw0rd-NOLEAK-9d41c-ほげ"
+	plItemName2  = "NOLEAK更新後のアイテム名"
+	plItemPass2  = "P@ssw0rd-NOLEAK-rotated-77e2a"
+	plItemNote   = "NOLEAKメモ: 暗証番号は 4729"
+	plItemName3  = "NOLEAK削除予定のカード"
+	plItemPass3  = "NOLEAK-card-1234-5678-9012"
+	plMemberItem = "NOLEAKメンバー用Wi-Fi パスワード wifi-NOLEAK-5566"
+)
+
+type itemPlain struct{ Name, URL, Username, Password, Note string }
+
+func sealItem(t *testing.T, vk []byte, it itemPlain) []byte {
+	t.Helper()
+	b, _ := json.Marshal(it)
+	return seal(t, vk, b)
+}
+
+// syncBuf はログ出力を溜めるバッファ(ハンドラは直列に書くが、念のためロックする)。
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) Bytes() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.b.Bytes()...)
+}
+
+// ---- シナリオ ----
+
+type noleakEnv struct {
+	*t16Env
+	dbPath string
+	logs   *syncBuf
+	reqs   *syncBuf // サーバーに届いた全リクエストの本文(クライアントが本当に暗号化して送ったことの確認用)
+}
+
+func newNoleakEnv(t *testing.T) *noleakEnv {
+	t.Helper()
+	clock := &onbClock{}
+	clock.now.Store(1_800_000_000)
+	dbPath := filepath.Join(t.TempDir(), "gilkaxa.db")
+	st, err := store.Open(context.Background(), dbPath, store.Options{Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	// 本番の規約ハンドラ(許可リスト)ではなく素の JSON ハンドラ(Debug)で捕まえる。
+	// 呼び出し箇所そのものが秘密を渡していないことを、伏せ字に頼らず確かめるため。
+	logs := &syncBuf{}
+	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	a := auth.New(auth.Config{Store: st, Clock: clock, Logger: logger, RateLimit: 1_000_000})
+	od := OnboardingDeps{
+		Members: service.NewMemberService(st, clock), Invites: service.NewInviteService(st, clock, rand.Reader),
+		Auth: a, Clock: clock, RedeemLimiter: auth.NewRateLimiter(1000, time.Minute, clock),
+	}
+	secret := bytes.Repeat([]byte{7}, 32)
+	ed := EnrollDeps{Enroll: service.NewEnrollService(st, clock), Auth: a, Secret: secret, Clock: clock, Limits: bigLimits}
+	ds := service.NewDeviceService(st)
+	h := NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: "srv-noleak", ServerVersion: "0.0.0-test", Logger: logger},
+		InvitesModule(od), AdminMembersModule(od), AdminDevicesModule(ds, a), AdminStatusModule(ds, a),
+		AuthEnrollModule(ed), MeModule(ed),
+		ItemsModule(service.NewItemService(st), a, logger), SyncModule(service.NewSyncService(st), a, logger))
+	reqs := &syncBuf{}
+	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reqs.Write(body)
+		reqs.Write([]byte(r.URL.String() + "\n")) // 招待トークンは URL に載る
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	})
+	return &noleakEnv{
+		t16Env: &t16Env{onbEnv: &onbEnv{t: t, clock: clock, st: st, h: rec}, secret: secret},
+		dbPath: dbPath, logs: logs, reqs: reqs,
+	}
+}
+
+// 暗号化済みの登録内容(クライアントが作る形)を a.body に入れる。戻り値は漏れてはいけない秘密と、保存されるはずの値。
+type enrolled struct {
+	m        *t16Member
+	secrets  []leakSecret
+	stored   map[string][]byte // 陽性対照: DB にあるはずの値
+	personal []byte            // 個人秘密鍵(平文)
+	vk       []byte            // 個人金庫の鍵
+	vaultID  string
+}
+
+func (e *noleakEnv) register(admin bool, pw, sk, rc, token string) *enrolled {
+	t := e.t
+	t.Helper()
+	m := e.keyedActor(admin)
+	en := &enrolled{m: m, stored: map[string][]byte{}}
+	personalSK := make([]byte, 32)
+	rand.Read(personalSK)
+	vk := make([]byte, 32)
+	rand.Read(vk)
+	adminSeed := make([]byte, 32)
+	rand.Read(adminSeed)
+	en.personal, en.vk = personalSK, vk
+
+	// パスワードと Secret Key から、暗号化鍵と認証鍵(Ed25519)を導出する(本物は Argon2id + HKDF)。
+	wrapKey := kdf("wrap", pw+"|"+sk)
+	m.authPriv = ed25519.NewKeyFromSeed(kdf("auth", pw+"|"+sk))
+	m.recPriv = ed25519.NewKeyFromSeed(kdf("rc-auth", rc))
+	rcKey := kdf("rc-wrap", rc)
+
+	b := m.body
+	b["account_auth_pk"] = b64s(m.authPriv.Public().(ed25519.PublicKey))
+	b["recovery_auth_pk"] = b64s(m.recPriv.Public().(ed25519.PublicKey))
+	b["e_wrap_personal_sk"] = b64s(seal(t, wrapKey, personalSK))
+	if admin {
+		b["admin_sign_wrap"] = b64s(seal(t, wrapKey, adminSeed))
+		b["recovery_wrap"] = b64s(seal(t, rcKey, append(append([]byte(nil), personalSK...), adminSeed...)))
+	} else {
+		b["recovery_wrap"] = b64s(seal(t, rcKey, personalSK))
+	}
+	en.vaultID = m.body["personal_vault"].(map[string]any)["id"].(string)
+	b["personal_vault"] = map[string]any{
+		"id":         en.vaultID,
+		"meta_blob":  b64s(seal(t, vk, []byte(`{"name":"`+plVaultName+`"}`))),
+		"wrapped_vk": b64s(sealedVK(t, vk)),
+	}
+
+	en.secrets = []leakSecret{
+		{"パスワード " + pw[:12], []byte(pw)}, {"SK " + sk[:12], []byte(sk)}, {"RC " + rc[:12], []byte(rc)},
+		{"個人秘密鍵", personalSK}, {"金庫鍵 VK", vk}, {"管理者署名鍵の種", adminSeed},
+		{"認証鍵の種", m.authPriv.Seed()}, {"RC 認証鍵の種", m.recPriv.Seed()}, {"端末署名鍵の種", m.priv.Seed()},
+		{"wrap 鍵", wrapKey}, {"RC wrap 鍵", rcKey},
+	}
+	if token != "" {
+		en.secrets = append(en.secrets, leakSecret{"招待トークン", []byte(token)})
+	}
+	for k, v := range map[string]string{"account_auth_pk": "account_auth_pk", "recovery_auth_pk": "recovery_auth_pk",
+		"e_wrap_personal_sk": "e_wrap_personal_sk", "recovery_wrap": "recovery_wrap", "kdf_salt": "kdf_salt"} {
+		raw, _ := base64.StdEncoding.DecodeString(b[v].(string))
+		en.stored[k] = raw
+	}
+	pv := b["personal_vault"].(map[string]any)
+	for _, k := range []string{"meta_blob", "wrapped_vk"} {
+		raw, _ := base64.StdEncoding.DecodeString(pv[k].(string))
+		en.stored["vault."+k] = raw
+	}
+	dev := b["device"].(map[string]any)
+	pk, _ := base64.StdEncoding.DecodeString(dev["sign_pk"].(string))
+	en.stored["device.sign_pk"] = pk
+	rec := e.redeem(m.onbActor, token, onbReq{})
+	wantStatus(t, rec, 201, "")
+	return en
+}
+
+func (e *noleakEnv) itemPut(en *enrolled, itemID string, base int64, it itemPlain) []byte {
+	e.t.Helper()
+	blob := sealItem(e.t, en.vk, it)
+	body, _ := json.Marshal(map[string]any{"base_version": base, "blob": b64s(blob)})
+	rec := e.send(en.m.priv, en.m.deviceID, "PUT", "/v1/vaults/"+en.vaultID+"/items/"+itemID, body, onbReq{})
+	wantStatus(e.t, rec, 200, "")
+	return blob
+}
+
+func (e *noleakEnv) itemDelete(en *enrolled, itemID string, base int64) {
+	e.t.Helper()
+	rec := e.send(en.m.priv, en.m.deviceID, "DELETE", fmt.Sprintf("/v1/vaults/%s/items/%s?base_version=%d", en.vaultID, itemID, base), nil, onbReq{})
+	wantStatus(e.t, rec, 200, "")
+}
+
+// dumpFiles は dir 直下の全ファイル(再帰)の内容を連結して返す。名前は検査の説明用。
+func dumpFiles(t *testing.T, dir string) (map[string][]byte, []byte) {
+	t.Helper()
+	files := map[string][]byte{}
+	var all []byte
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files[p] = b
+		all = append(all, b...)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files, all
+}
+
+func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
+	ctx := context.Background()
+	// 暗号化中の一時ファイルを含め、取りこぼしが無いようプロセスの一時領域をテスト専用にする。
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	e := newNoleakEnv(t)
+	if _, err := ops.EnsureServerID(ctx, e.st, 1); err != nil { // 起動時に main がやる meta(server_id)の用意
+		t.Fatal(err)
+	}
+
+	// 1. 管理者の登録(redeem。初回招待)
+	boot, issued, err := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), rand.Reader)
+	if err != nil || !issued {
+		t.Fatalf("bootstrap: %v %v", issued, err)
+	}
+	admin := e.register(true, plMasterPW, plSecretKey, plRecovery, boot)
+	// 2. メンバーの招待 → redeem → 承認
+	memTok := e.memberInvite(admin.m.onbActor)
+	member := e.register(false, plMemberPW, plMemberSK, plMemberRC, memTok)
+	wantStatus(t, e.signed(admin.m.onbActor, "/v1/admin/members/"+member.m.memberID+"/approve", map[string]string{"approval_sig": rb64(64)}), 200, "")
+
+	// 3. アイテムの PUT(新規・更新)と DELETE
+	item1, item2, mItem := t17ItemID(1), t17ItemID(2), t17ItemID(3)
+	blob1v1 := e.itemPut(admin, item1, 0, itemPlain{plItemName, plItemURL, plItemUser, plItemPass, plItemNote})
+	blob1v2 := e.itemPut(admin, item1, 1, itemPlain{plItemName2, plItemURL, plItemUser, plItemPass2, plItemNote})
+	e.itemPut(admin, item2, 0, itemPlain{Name: plItemName3, Password: plItemPass3})
+	e.itemDelete(admin, item2, 1)
+	blobM := e.itemPut(member, mItem, 0, itemPlain{Name: plMemberItem, Password: plMemberItem})
+
+	// 4. 同期
+	rec := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/sync?since=0", nil, onbReq{})
+	if rec.Code != 200 {
+		t.Fatalf("sync: %d %s\nlogs: %s", rec.Code, rec.Body.String(), e.logs.Bytes())
+	}
+	if !strings.Contains(rec.Body.String(), b64s(blob1v2)) {
+		t.Fatalf("sync が暗号文をそのまま返していない: %s", rec.Body.String())
+	}
+
+	// 5. 新端末の登録 → 復旧(新しい資格情報)→ 資格情報の変更(復旧コードの再発行つき)
+	wantStatus(t, e.enroll(member.m, e.newDev(), member.m.authPriv), 200, "")
+	newAuthSeed := kdf("auth", plMasterPW2)
+	nc := newCreds{salt: rb64(16), pub: ed25519.NewKeyFromSeed(newAuthSeed).Public().(ed25519.PublicKey), priv: ed25519.NewKeyFromSeed(newAuthSeed)}
+	nc.ewrap = b64s(seal(t, kdf("wrap", plMasterPW2), member.personal))
+	wantStatus(t, e.recoverWith(member.m, e.newDev(), nc, member.m.recPriv), 200, "")
+
+	nc3Seed := kdf("auth", plMasterPW3)
+	nc3 := newCreds{salt: rb64(16), pub: ed25519.NewKeyFromSeed(nc3Seed).Public().(ed25519.PublicKey), priv: ed25519.NewKeyFromSeed(nc3Seed)}
+	nc3.ewrap = b64s(seal(t, kdf("wrap", plMasterPW3), member.personal))
+	rc2Priv := ed25519.NewKeyFromSeed(kdf("rc-auth", plRecovery2))
+	recBody := map[string]string{
+		"recovery_wrap":    b64s(seal(t, kdf("rc-wrap", plRecovery2), member.personal)),
+		"recovery_auth_pk": b64s(rc2Priv.Public().(ed25519.PublicKey)),
+	}
+	wantStatus(t, e.put(member.m, credChangeBody(member.m, member.m.deviceID, &nc3, recBody, nc.priv)), 200, "")
+	wantStatus(t, e.signed(admin.m.onbActor, "/v1/admin/status", nil), 405, "") // 経路の存在確認(GET 専用)
+	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/admin/status", nil, onbReq{}), 200, "")
+
+	// 漏れてはいけない秘密の全体(登録時の導出値 + 後から作った値)
+	secrets := append(append([]leakSecret(nil), admin.secrets...), member.secrets...)
+	secrets = append(secrets,
+		leakSecret{"新パスワード", []byte(plMasterPW2)}, leakSecret{"再設定パスワード", []byte(plMasterPW3)},
+		leakSecret{"新 RC", []byte(plRecovery2)}, leakSecret{"新認証鍵の種", newAuthSeed}, leakSecret{"再設定認証鍵の種", nc3Seed},
+		leakSecret{"新 RC 認証鍵の種", rc2Priv.Seed()},
+		leakSecret{"新 wrap 鍵", kdf("wrap", plMasterPW2)}, leakSecret{"再設定 wrap 鍵", kdf("wrap", plMasterPW3)},
+		leakSecret{"新 RC wrap 鍵", kdf("rc-wrap", plRecovery2)},
+	)
+	for _, s := range []string{plVaultName, plItemName, plItemURL, plItemUser, plItemPass, plItemNote,
+		plItemName2, plItemPass2, plItemName3, plItemPass3, plMemberItem} {
+		secrets = append(secrets, leakSecret{"平文 " + s[:10], []byte(s)})
+	}
+
+	// 検査の前提: クライアントは本当に暗号化して送っている(サーバーに届いた全リクエストに平文が無い)
+	// (招待トークンだけは redeem の URL に載る仕様なので除く。サーバーは保存せず(ハッシュのみ)ログにも出さない。)
+	var forReq []leakSecret
+	for _, s := range secrets {
+		if s.label != "招待トークン" {
+			forReq = append(forReq, s)
+		}
+	}
+	if hits := findLeaks(e.reqs.Bytes(), forReq); len(hits) != 0 {
+		t.Fatalf("テスト側の暗号化が不十分(リクエストに平文): %v", hits)
+	}
+
+	// 6. バックアップ(age 暗号化)。保存先は検査対象にする。
+	ident, _ := age.GenerateX25519Identity()
+	backupDir := filepath.Join(tmp, "backups")
+	res, err := ops.RunBackup(ctx, e.st, e.clock, ops.BackupConfig{Dir: backupDir}, ident.Recipient().String())
+	if err != nil {
+		t.Fatalf("RunBackup: %v", err)
+	}
+
+	// --- 検査 A: DB ファイル(本体 / -wal / -shm。稼働中の状態) ---
+	dbDir := filepath.Dir(e.dbPath)
+	files, live := dumpFiles(t, dbDir)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if _, ok := files[e.dbPath+suffix]; !ok {
+			t.Errorf("DB の %q が無い(WAL 稼働中の検査になっていない)", "gilkaxa.db"+suffix)
+		}
+	}
+	if hits := findLeaks(live, secrets); len(hits) != 0 {
+		t.Errorf("DB(本体・wal・shm)に平文: %v", hits)
+	}
+	// 陽性対照: 実際に保存されるはずの暗号文・公開鍵が DB にある(検査が空振りでない)
+	pos := map[string][]byte{"item1 v1 blob": blob1v1, "item1 v2 blob": blob1v2, "member item blob": blobM}
+	for who, en := range map[string]*enrolled{"admin": admin, "member": member} {
+		for k, v := range en.stored {
+			pos[who+"."+k] = v
+		}
+	}
+	pos["member.e_wrap_personal_sk(最新)"] = mustB64(t, nc3.ewrap)
+	pos["member.account_auth_pk(最新)"] = nc3.pub
+	pos["member.recovery_wrap(最新)"] = mustB64(t, recBody["recovery_wrap"])
+	pos["member.recovery_auth_pk(最新)"] = rc2Priv.Public().(ed25519.PublicKey)
+	pos["member.kdf_salt(最新)"] = mustB64(t, nc3.salt)
+	for name, v := range pos {
+		if !bytes.Contains(live, v) {
+			t.Errorf("陽性対照: %s が DB に無い(保存されていない or 検査が空振り)", name)
+		}
+	}
+
+	// --- 検査 B: バックアップ(age 暗号化)と平文スナップショットの一時ディレクトリ ---
+	bfiles, ball := dumpFiles(t, backupDir)
+	if len(bfiles) != 1 || !strings.HasSuffix(res.Path, ".db.age") {
+		t.Errorf("バックアップ先のファイル: %d 個 %v(暗号化ファイル 1 個だけのはず)", len(bfiles), keys(bfiles))
+	}
+	ents, _ := os.ReadDir(backupDir)
+	for _, ent := range ents {
+		if strings.HasPrefix(ent.Name(), ".tmp-") || !strings.HasSuffix(ent.Name(), ".db.age") {
+			t.Errorf("平文スナップショットの一時物が残っている: %s", ent.Name())
+		}
+	}
+	if hits := findLeaks(ball, secrets); len(hits) != 0 {
+		t.Errorf("バックアップファイルに平文: %v", hits)
+	}
+	if bytes.Contains(ball, []byte("SQLite format 3")) {
+		t.Error("バックアップが平文の SQLite のまま(age の暗号化が効いていない)")
+	}
+	// 陽性対照: 復号した DB には暗号文と公開鍵があり、平文は無い(中身を検査できている)
+	f, err := os.Open(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dr, err := age.Decrypt(f, ident)
+	if err != nil {
+		t.Fatalf("バックアップを復号できない: %v", err)
+	}
+	plainDB, _ := io.ReadAll(dr)
+	f.Close()
+	if !bytes.HasPrefix(plainDB, []byte("SQLite format 3")) {
+		t.Fatal("復号結果が SQLite でない")
+	}
+	for name, v := range pos {
+		if strings.HasPrefix(name, "member.") && !strings.Contains(name, "(最新)") && name != "member.device.sign_pk" &&
+			!strings.HasPrefix(name, "member.vault.") {
+			continue // 資格情報の登録時の値は、復旧・変更で置き換わるため VACUUM したバックアップには無い(WAL の旧ページには残り得る)
+		}
+		if !bytes.Contains(plainDB, v) {
+			t.Errorf("陽性対照: %s が復号したバックアップに無い", name)
+		}
+	}
+	if hits := findLeaks(plainDB, secrets); len(hits) != 0 {
+		t.Errorf("復号したバックアップに平文: %v", hits)
+	}
+	// プロセスの一時領域(TMPDIR)にも、バックアップ以外の平文の残骸が無い
+	if _, all := dumpFiles(t, tmp); len(findLeaks(all, secrets)) != 0 {
+		t.Errorf("一時領域に平文: %v", findLeaks(all, secrets))
+	}
+
+	// --- 検査 C: サーバーのログ ---
+	// ストアを閉じた状態で署名付きリクエストを送り、実コードのエラーログ(auth: store error)を出させる(ログの陽性対照)。
+	e.st.Close()
+	if rec := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/sync?since=0", nil, onbReq{}); rec.Code < 500 {
+		t.Fatalf("閉じたストアで 5xx にならない: %d", rec.Code)
+	}
+	logs := e.logs.Bytes()
+	if !bytes.Contains(logs, []byte("auth: store error")) {
+		t.Fatalf("陽性対照: エラーログが出ていない(ログの検査が空振り): %q", logs)
+	}
+	if hits := findLeaks(logs, secrets); len(hits) != 0 {
+		t.Errorf("ログに平文: %v\n%s", hits, logs)
+	}
+	// 出たログの全キーが許可リストにあること(規約。ops/logging.go)
+	for _, line := range bytes.Split(bytes.TrimSpace(logs), []byte("\n")) {
+		var m map[string]any
+		if err := json.Unmarshal(line, &m); err != nil {
+			t.Fatalf("ログが JSON でない: %q", line)
+		}
+		for _, k := range flatKeys("", m) {
+			if !ops.IsLogKeyAllowed(k) {
+				t.Errorf("許可リストにないログキー %q: %s", k, line)
+			}
+		}
+	}
+
+	// --- 検査 A'(閉じた後の DB ファイル。チェックポイント後の本体) ---
+	_, closed := dumpFiles(t, dbDir)
+	if hits := findLeaks(closed, secrets); len(hits) != 0 {
+		t.Errorf("閉じた後の DB に平文: %v", hits)
+	}
+	if !bytes.Contains(closed, blob1v2) {
+		t.Error("陽性対照: 閉じた後の DB に暗号文が無い")
+	}
+}
+
+func keys[V any](m map[string]V) []string {
+	var out []string
+	for k := range m {
+		out = append(out, filepath.Base(k))
+	}
+	return out
+}
+
+// flatKeys は JSON オブジェクトのキーを "グループ.キー" の完全パスで列挙する(葉のみ)。
+func flatKeys(prefix string, m map[string]any) []string {
+	var out []string
+	for k, v := range m {
+		p := k
+		if prefix != "" {
+			p = prefix + "." + k
+		}
+		if sub, ok := v.(map[string]any); ok {
+			out = append(out, flatKeys(p, sub)...)
+		} else {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// 既存のログ呼び出し(設定ログ・バックアップ・削除ジョブ)が許可リストの範囲内であること。
+// 実際の呼び出しは cmd/gilkaxad にあるため、ここでは規約ハンドラが想定の属性を落とさないことだけを確認する。
+func TestLoggerKeepsExistingCallSiteKeys(t *testing.T) {
+	for _, k := range []string{"err", "method", "endpoint", "server_id", "addr", "tls", "count", "created", "spki_sha256_base64",
+		"dir", "interval", "file", "removed", "saved", "item_versions", "nonces", "ops_events", "config.public_host"} {
+		if !ops.IsLogKeyAllowed(k) {
+			t.Errorf("既存のログキー %q が許可リストにない", k)
+		}
+	}
+}
+
+// ---- 依存の検査(ARCH §3.3) ----
+
+// サーバーに libsodium のバインディングや golang.org/x/crypto/nacl を入れない。go list -m all は
+// モジュール単位(x/crypto 自体は age が使うため入る)なので、パッケージ単位の go list -deps で確かめる。
+func TestNoNaClOrLibsodiumInDeps(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go コマンドが無い")
+	}
+	for _, args := range [][]string{{"list", "-deps", "./..."}, {"list", "-deps", "-test", "./..."}} {
+		cmd := exec.Command("go", args...)
+		cmd.Dir = "../.." // server/(モジュールルート)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		pkgs := strings.Fields(string(out))
+		if len(pkgs) < 20 {
+			t.Fatalf("依存が少なすぎる(検査が空振り): %d 個", len(pkgs))
+		}
+		var sawX bool
+		for _, p := range pkgs {
+			if strings.HasPrefix(p, "golang.org/x/crypto/") {
+				sawX = true // 陽性対照: x/crypto 自体は(chacha20poly1305 など)入っている
+			}
+			lp := strings.ToLower(p)
+			if strings.HasPrefix(p, "golang.org/x/crypto/nacl") || strings.Contains(lp, "libsodium") || strings.Contains(lp, "sodium") {
+				t.Errorf("go %s: 禁止の依存 %s(ARCH §3.3)", strings.Join(args, " "), p)
+			}
+		}
+		if !sawX {
+			t.Errorf("go %s: x/crypto が見つからない(検査が空振り)", strings.Join(args, " "))
+		}
+	}
+}
