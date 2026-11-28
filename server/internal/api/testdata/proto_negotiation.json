@@ -1,0 +1,176 @@
+{
+  "format_version": 1,
+  "kind": "proto_negotiation",
+  "description": "X-GK-Proto の受理判定(サーバー)とクライアントの表示判定。[min_proto, proto] に入れば受理、外れれば 426。",
+  "encoding": "`x_gk_proto` はヘッダの生文字列(null はヘッダなし)。`client_action` は 426 を受けたクライアントの表示(自分の版 < min_proto → app_update_required、自分の版 > proto → server_update_required)。ヘッダ不正は null。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 B.2"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "proto-current",
+      "description": "サーバー proto=2 / min_proto=1、X-GK-Proto='2'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 2,
+        "server_min_proto": 1,
+        "x_gk_proto": "2"
+      },
+      "expected": {
+        "status": 200,
+        "client_action": "ok"
+      }
+    },
+    {
+      "id": "proto-previous",
+      "description": "サーバー proto=2 / min_proto=1、X-GK-Proto='1'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 2,
+        "server_min_proto": 1,
+        "x_gk_proto": "1"
+      },
+      "expected": {
+        "status": 200,
+        "client_action": "ok"
+      }
+    },
+    {
+      "id": "proto-too-old",
+      "description": "サーバー proto=2 / min_proto=1、X-GK-Proto='0'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 2,
+        "server_min_proto": 1,
+        "x_gk_proto": "0"
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "unsupported_proto",
+        "body_proto": 2,
+        "body_min_proto": 1,
+        "client_action": "app_update_required"
+      }
+    },
+    {
+      "id": "proto-too-new",
+      "description": "サーバー proto=2 / min_proto=1、X-GK-Proto='3'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 2,
+        "server_min_proto": 1,
+        "x_gk_proto": "3"
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "unsupported_proto",
+        "body_proto": 2,
+        "body_min_proto": 1,
+        "client_action": "server_update_required"
+      }
+    },
+    {
+      "id": "proto-m1-current",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto='1'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": "1"
+      },
+      "expected": {
+        "status": 200,
+        "client_action": "ok"
+      }
+    },
+    {
+      "id": "proto-m1-too-new",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto='2'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": "2"
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "unsupported_proto",
+        "body_proto": 1,
+        "body_min_proto": 1,
+        "client_action": "server_update_required"
+      }
+    },
+    {
+      "id": "proto-m1-too-old",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto='0'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": "0"
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "unsupported_proto",
+        "body_proto": 1,
+        "body_min_proto": 1,
+        "client_action": "app_update_required"
+      }
+    },
+    {
+      "id": "proto-missing",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto=None",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": null
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "invalid_proto",
+        "body_proto": 1,
+        "body_min_proto": 1,
+        "client_action": null
+      }
+    },
+    {
+      "id": "proto-not-integer",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto='one'",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": "one"
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "invalid_proto",
+        "body_proto": 1,
+        "body_min_proto": 1,
+        "client_action": null
+      }
+    },
+    {
+      "id": "proto-empty",
+      "description": "サーバー proto=1 / min_proto=1、X-GK-Proto=''",
+      "source": "ARCH 付録 B.2",
+      "input": {
+        "server_proto": 1,
+        "server_min_proto": 1,
+        "x_gk_proto": ""
+      },
+      "expected": {
+        "status": 426,
+        "error_code": "invalid_proto",
+        "body_proto": 1,
+        "body_min_proto": 1,
+        "client_action": null
+      }
+    }
+  ]
+}

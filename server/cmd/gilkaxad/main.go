@@ -14,7 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	"gilkaxa/server/internal/api"
 	"gilkaxa/server/internal/config"
+)
+
+// 規約バージョン(付録 B.2)。M1 の現行版は 1(一つ前が無いので min も 1)。
+const (
+	protoCurrent  = 1
+	protoMin      = 1
+	serverVersion = "0.1.0"
 )
 
 func main() {
@@ -40,7 +48,11 @@ func run(ctx context.Context, environ []string, logw io.Writer) error {
 	// 3. TLS 証明書の読み込み / 初回生成(後続タスク)
 	// 4. 初回のみ接続情報 QR を表示(後続タスク)
 	// 5. 署名認証 → バージョン交換 → ルーター(T12 / T13)
-	mux := http.NewServeMux()
+	// server_id は meta.server_id(T11 のストア接続後に差し替える)。
+	handler := api.NewRouter(api.Deps{
+		Proto: protoCurrent, MinProto: protoMin,
+		ServerID: "unset", ServerVersion: serverVersion, Logger: log,
+	})
 	// 6. 定期ジョブ(後続タスク)
 
 	ln, err := net.Listen("tcp", cfg.ListenAddr)
@@ -48,7 +60,7 @@ func run(ctx context.Context, environ []string, logw io.Writer) error {
 		return fmt.Errorf("待受に失敗: %w", err)
 	}
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
