@@ -248,12 +248,39 @@ for v in docs["recover_signature"]["vectors"]:
     if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
         fail(f"{v['id']}: signature_b64")
 
-# auth_challenge(偽ソルト)
+# credentials_change(現在のパスワードを知っている証明。PUT /v1/me/credentials)
+for v in docs["credentials_change"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    c, r = i["credentials"], i["recovery"]
+    cc = "\n".join([c["kdf_salt_b64"], f"{c['kdf_params']['alg']}:{c['kdf_params']['opslimit']}:{c['kdf_params']['memlimit']}",
+                    c["account_auth_pk_b64"], c["e_wrap_personal_sk_b64"], c["admin_sign_wrap_b64"] or ""]) if c else ""
+    rc = (r["recovery_wrap_b64"] + "\n" + r["recovery_auth_pk_b64"]) if r else ""
+    ch, rh = hashlib.sha256(cc.encode()).hexdigest(), hashlib.sha256(rc.encode()).hexdigest()
+    msg = f"GKX-CREDCHANGE-v1\n{i['member_id']}\n{i['device_id']}\n{ch}\n{rh}".encode()
+    pk = ed_pk(H(i["current_auth_seed_hex"]))
+    if (cc, ch, rc, rh) != (e["credentials_canonical_utf8"], e["credentials_sha256_hex"], e["recovery_canonical_utf8"], e["recovery_sha256_hex"]) \
+            or msg.hex() != e["message_hex"] or pk.hex() != e["current_auth_pk_hex"]:
+        fail(f"{v['id']}: credentials_change の署名対象")
+    if sign_verify(H(e["signature_hex"]), msg, pk) != e["signature_verifies"]:
+        fail(f"{v['id']}: credentials_change 署名検証の結果が期待と違う")
+    if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+        fail(f"{v['id']}: signature_b64")
+if not any(v["input"]["credentials"] is None for v in docs["credentials_change"]["vectors"] if v["expected"]["signature_verifies"]):
+    fail("credentials_change: credentials なしの正例が無い")
+if not any(v["input"]["recovery"] is None for v in docs["credentials_change"]["vectors"] if v["expected"]["signature_verifies"]):
+    fail("credentials_change: recovery なしの正例が無い")
+
+# auth_challenge(偽ソルトと偽 recovery_wrap)
 for v in docs["auth_challenge"]["vectors"]:
     i, e = v["input"], v["expected"]
-    salt = gh(b"GKX-FAKESALT-v1" + i["member_id"].encode(), 16, H(i["server_secret_hex"]))
+    mid = i["member_id"].encode()
+    salt = gh(b"GKX-FAKESALT-v1" + mid, 16, H(i["server_secret_hex"]))
     if salt.hex() != e["kdf_salt_hex"] or base64.b64encode(salt).decode() != e["kdf_salt_b64"]:
         fail(f"{v['id']}: 偽ソルト")
+    n = 104 if hashlib.sha256(mid).digest()[31] & 1 else 72
+    fw = (gh(b"GKX-FAKERECOVERY-v1" + mid + b"\x00", 64, H(i["server_secret_hex"])) + gh(b"GKX-FAKERECOVERY-v1" + mid + b"\x01", 64, H(i["server_secret_hex"])))[:n]
+    if fw.hex() != e["fake_recovery_wrap_hex"] or base64.b64encode(fw).decode() != e["fake_recovery_wrap_b64"] or len(fw) != e["fake_recovery_wrap_length"]:
+        fail(f"{v['id']}: 偽 recovery_wrap")
 
 # item_aead
 for v in docs["item_aead"]["vectors"]:

@@ -654,27 +654,145 @@ def gen_recover_signature(out):
           ENC_COMMON + " `credentials_canonical_utf8` は 5 要素(kdf_salt の Base64、`alg:opslimit:memlimit`、account_auth_pk の Base64、E_wrap の Base64、admin_sign_wrap の Base64 または空)を LF で連結した文字列で、その SHA-256 の小文字 hex を署名対象の末尾に入れる。署名鍵は RC と member_id(= accountId)から導く K_rc_auth の Ed25519。")
 
 
+# ---------------------------------------------------------------- credentials_change(PUT /v1/me/credentials の current_auth_sig)
+
+
+def recovery_canonical(r) -> str:
+    """復旧コード作り直しの canonical。recovery_wrap と recovery_auth_pk の Base64 を LF で連結。"""
+    return r["recovery_wrap_b64"] + "\n" + r["recovery_auth_pk_b64"]
+
+
+def credchange_message(i) -> tuple:
+    """"GKX-CREDCHANGE-v1\n" ‖ member_id ‖ "\n" ‖ device_id ‖ "\n" ‖ sha256hex(credentials の canonical) ‖ "\n" ‖ sha256hex(recovery の canonical)。
+    credentials / recovery が無いときは、その canonical を空文字列として SHA-256 を取る(= sha256hex(""))【仮定】。"""
+    cc_ = creds_canonical(i["credentials"]) if i["credentials"] else ""
+    rc_ = recovery_canonical(i["recovery"]) if i["recovery"] else ""
+    ch = hashlib.sha256(cc_.encode("utf-8")).hexdigest()
+    rh = hashlib.sha256(rc_.encode("utf-8")).hexdigest()
+    return cc_, ch, rc_, rh, f"GKX-CREDCHANGE-v1\n{i['member_id']}\n{i['device_id']}\n{ch}\n{rh}"
+
+
+def credchange_input(vid, with_creds: bool, with_recovery: bool, admin: bool):
+    ri = recover_input(vid, admin)
+    return {
+        "member_id": ri["member_id"],
+        "device_id": ri["device_id"],
+        "current_auth_seed_hex": det(vid + ":old-auth-seed", 32).hex(),
+        "credentials": ri["credentials"] if with_creds else None,
+        "recovery": {
+            "recovery_wrap_b64": b64(det(vid + ":new-recovery-wrap", 104 if admin else 72)),
+            "recovery_auth_pk_b64": b64(ed_keypair(det(vid + ":new-recovery-auth-seed", 32))[0]),
+        } if with_recovery else None,
+    }
+
+
+def credchange_expected(i, sig: bytes, verifies: bool):
+    cc_, ch, rc_, rh, msg = credchange_message(i)
+    pk, _ = ed_keypair(bytes.fromhex(i["current_auth_seed_hex"]))
+    return {
+        "credentials_canonical_utf8": cc_, "credentials_sha256_hex": ch,
+        "recovery_canonical_utf8": rc_, "recovery_sha256_hex": rh,
+        "message_utf8": msg, "message_hex": msg.encode("utf-8").hex(),
+        "current_auth_pk_hex": pk.hex(),
+        "signature_hex": sig.hex(), "signature_b64": b64(sig), "signature_verifies": verifies,
+    }
+
+
+def gen_credentials_change(out):
+    src = "ARCH 付録 A.4(パスワード変更)/ protocol/openapi.yaml updateCredentials。署名は現在の account_auth(旧 AK の authSeed)の Ed25519(libsodium crypto_sign_detached)"
+    vs = []
+    for vid, wc, wr, admin, desc in [
+        ("credchange-both", True, True, False, "パスワード変更と復旧コードの作り直しを同時に行う(member)"),
+        ("credchange-creds-only", True, False, False, "パスワード変更だけ(recovery の canonical は空文字列として束縛)"),
+        ("credchange-recovery-only", False, True, False, "復旧コードの作り直しだけ(credentials の canonical は空文字列として束縛)"),
+        ("credchange-admin", True, True, True, "管理者の変更(admin_sign_wrap と 104 バイトの recovery_wrap を含めて束縛)"),
+    ]:
+        i = credchange_input(vid, wc, wr, admin)
+        _, _, _, _, msg = credchange_message(i)
+        pk, sk = ed_keypair(bytes.fromhex(i["current_auth_seed_hex"]))
+        sig = ed_sign(msg.encode("utf-8"), sk)
+        assert ed_verify(sig, msg.encode("utf-8"), pk)
+        vs.append({"id": vid, "description": desc, "source": src, "input": i, "expected": credchange_expected(i, sig, True)})
+    base = vs[0]["input"]
+    _, _, _, _, msg0 = credchange_message(base)
+    pk0, sk0 = ed_keypair(bytes.fromhex(base["current_auth_seed_hex"]))
+    sig0 = ed_sign(msg0.encode("utf-8"), sk0)
+
+    def mut(f):
+        i = json.loads(json.dumps(base))
+        f(i)
+        return i
+    negs = [
+        ("neg-credchange-ewrap-changed", "新しい E_wrap を差し替えた", mut(lambda i: i["credentials"].update(e_wrap_personal_sk_b64=b64(det("neg-cc-ewrap", 72))))),
+        ("neg-credchange-auth-pk-changed", "新しい account_auth_pk を差し替えた(攻撃者の鍵への乗っ取り防止)", mut(lambda i: i["credentials"].update(account_auth_pk_b64=b64(ed_keypair(det("neg-cc-auth", 32))[0])))),
+        ("neg-credchange-kdf-params-changed", "kdf_params(memlimit)を弱いものに差し替えた", mut(lambda i: i["credentials"]["kdf_params"].update(memlimit=8192))),
+        ("neg-credchange-recovery-wrap-changed", "新しい recovery_wrap を差し替えた", mut(lambda i: i["recovery"].update(recovery_wrap_b64=b64(det("neg-cc-rwrap", 72))))),
+        ("neg-credchange-recovery-auth-pk-changed", "新しい recovery_auth_pk を差し替えた(復旧コードの乗っ取り防止)", mut(lambda i: i["recovery"].update(recovery_auth_pk_b64=b64(ed_keypair(det("neg-cc-rauth", 32))[0])))),
+        ("neg-credchange-recovery-removed", "recovery を外した(署名は両方を束縛した値)", mut(lambda i: i.update(recovery=None))),
+        ("neg-credchange-credentials-removed", "credentials を外した(署名は両方を束縛した値)", mut(lambda i: i.update(credentials=None))),
+        ("neg-credchange-device-changed", "要求を送る端末 ID を差し替えた(別端末への流用防止)", mut(lambda i: i.update(device_id=uuid("neg-cc-dev")))),
+        ("neg-credchange-member-changed", "メンバー ID を差し替えた", mut(lambda i: i.update(member_id=uuid("neg-cc-member")))),
+    ]
+    for vid, desc, i in negs:
+        _, _, _, _, m = credchange_message(i)
+        assert not ed_verify(sig0, m.encode("utf-8"), pk0)
+        vs.append({"id": vid, "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+                   "source": src + "。負例", "input": i, "expected": credchange_expected(i, sig0, False)})
+    # 現在の鍵ではなく、新しい account_auth 鍵(または別の鍵)で署名した値は通らない(旧パスワードを知っている証明)
+    new_pk, new_sk = ed_keypair(det("neg-cc-newkey", 32))
+    sig_n = ed_sign(msg0.encode("utf-8"), new_sk)
+    assert not ed_verify(sig_n, msg0.encode("utf-8"), pk0)
+    vs.append({"id": "neg-credchange-signed-by-other-key", "description": "現在の account_auth 以外の鍵で署名した(旧パスワードを知らない者)。登録済みの account_auth_pk では検証に失敗する",
+               "source": src + "。負例", "input": base, "expected": credchange_expected(base, sig_n, False)})
+    # 用途分離
+    enroll_msg = f"GKX-ENROLL-v1\n{base['member_id']}\n{b64(det('neg-cc-chal', 32))}\n{base['device_id']}\n{b64(det('neg-cc-devpk', 32))}".encode()
+    sig_e = ed_sign(enroll_msg, sk0)
+    assert not ed_verify(sig_e, msg0.encode("utf-8"), pk0)
+    vs.append({"id": "neg-credchange-signed-as-enroll", "description": "enroll-device の署名対象(GKX-ENROLL-v1)で署名した値は credentials_change としては検証に失敗する(署名の用途分離)",
+               "source": src + "。負例", "input": base, "expected": credchange_expected(base, sig_e, False)})
+    write(out, "credentials_change.json", "credentials_change",
+          "PUT /v1/me/credentials の current_auth_sig(現在のパスワードを知っている証明)の署名対象。署名鍵は現在の account_auth(旧 AK から導く authSeed の Ed25519)。",
+          ["protocol/openapi.yaml updateCredentials", "ARCH 付録 A.3 / A.4"], vs,
+          ENC_COMMON + " `credentials_canonical_utf8` は recover と同じ 5 要素(admin_sign_wrap が無ければ最後は空)を LF で連結した文字列、`recovery_canonical_utf8` は recovery_wrap と recovery_auth_pk の Base64 を LF で連結した文字列。"
+          "どちらも無いときは空文字列として SHA-256 を取る(sha256hex(\"\") = e3b0c442…)。署名対象 = `GKX-CREDCHANGE-v1\\n` ‖ member_id ‖ `\\n` ‖ device_id ‖ `\\n` ‖ credentials のハッシュ ‖ `\\n` ‖ recovery のハッシュ(末尾改行なし)。")
+
+
 # ---------------------------------------------------------------- auth_challenge(偽ソルト)
 
 
+def fake_recovery_wrap(secret: bytes, member_id: str) -> bytes:
+    """未知メンバー向けの決定論的な偽 recovery_wrap(列挙対策)。
+
+    長さ = 104(SHA-256(member_id の ASCII) の最終バイトの最下位ビットが 1)または 72(0)。
+    本体 = (BLAKE2b-512(key=secret, "GKX-FAKERECOVERY-v1" ‖ member_id ‖ 0x00) ‖ BLAKE2b-512(同 ‖ 0x01)) の先頭 length バイト。
+    """
+    mid = member_id.encode("ascii")
+    n = 104 if hashlib.sha256(mid).digest()[31] & 1 else 72
+    stream = gh(b"GKX-FAKERECOVERY-v1" + mid + b"\x00", 64, secret) + gh(b"GKX-FAKERECOVERY-v1" + mid + b"\x01", 64, secret)
+    return stream[:n]
+
+
 def gen_auth_challenge(out):
-    """未知メンバー向けの決定論的な偽ソルト(列挙対策)。salt = BLAKE2b-128(key=server_secret, "GKX-FAKESALT-v1" ‖ member_id)。"""
+    """未知メンバー向けの決定論的な偽ソルトと偽 recovery_wrap(列挙対策)。salt = BLAKE2b-128(key=server_secret, "GKX-FAKESALT-v1" ‖ member_id)。"""
     secret = det("fakesalt:server-secret", 32)
     vs = []
-    for vid in ["fakesalt-1", "fakesalt-2"]:
+    for vid in ["fakesalt-1", "fakesalt-2", "fakesalt-3", "fakesalt-4"]:
         mid = uuid(vid + ":member")
         salt = gh(b"GKX-FAKESALT-v1" + mid.encode("ascii"), 16, secret)
+        fw = fake_recovery_wrap(secret, mid)
         vs.append({
             "id": vid,
-            "description": "未知のメンバー ID に返す偽ソルト。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
-            "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b-128(鍵付き、libsodium crypto_generichash)",
+            "description": "未知のメンバー ID に返す偽ソルトと偽 recovery_wrap。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+            "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b(鍵付き、libsodium crypto_generichash)。偽 recovery_wrap は FR-009 の復旧コードの改訂で追加",
             "input": {"server_secret_hex": secret.hex(), "member_id": mid},
-            "expected": {"message_hex": (b"GKX-FAKESALT-v1" + mid.encode("ascii")).hex(), "kdf_salt_hex": salt.hex(), "kdf_salt_b64": b64(salt)},
+            "expected": {"message_hex": (b"GKX-FAKESALT-v1" + mid.encode("ascii")).hex(), "kdf_salt_hex": salt.hex(), "kdf_salt_b64": b64(salt),
+                         "fake_recovery_wrap_hex": fw.hex(), "fake_recovery_wrap_b64": b64(fw), "fake_recovery_wrap_length": len(fw)},
         })
     assert vs[0]["expected"]["kdf_salt_hex"] != vs[1]["expected"]["kdf_salt_hex"]
+    assert {v["expected"]["fake_recovery_wrap_length"] for v in vs} == {72, 104}, "72 と 104 の両方が含まれること"
     write(out, "auth_challenge.json", "auth_challenge",
-          "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトの作り方。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.4", "protocol/openapi.yaml authChallenge"],
+          "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトと、POST /v1/auth/recovery-challenge が返す偽 recovery_wrap の作り方。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.4", "protocol/openapi.yaml authChallenge / recoveryChallenge"],
           vs, ENC_COMMON)
 
 
@@ -956,6 +1074,7 @@ def main():
     gen_admin_sign_wrap(out)
     gen_recovery_wrap(out)
     gen_recover_signature(out)
+    gen_credentials_change(out)
     gen_auth_challenge(out)
     gen_item_aead(out)
     gen_seal(out)

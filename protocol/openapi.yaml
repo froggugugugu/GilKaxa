@@ -121,7 +121,8 @@ paths:
         メンバーの存在を知らせないため、未知の `member_id` にも同形式の応答を返す。ソルトは
         `BLAKE2b-128(key = サーバーの秘密, msg = "GKX-FAKESALT-v1" ‖ member_id の ASCII)`(ベクタ `auth_challenge`)、`kdf_params` はサーバーの既定値。
         失敗は `enroll-device` の段階で `401` にする。
-        チャレンジは 32 バイト乱数、有効期限 120 秒、一度だけ使える。アカウント単位でレート制限する(付録 A.4-5)。
+        チャレンジは 32 バイト乱数、有効期限 120 秒、一度だけ使える(用途別に保存し、`recovery-challenge` のチャレンジは `enroll-device` では使えない)。未知のメンバーのチャレンジは保存しない。
+        レート制限(【仮定】): IP 単位で 10 分あたり 30 回、メンバー単位で 10 分あたり 10 回(未知のメンバーも同じ表で数える。超過は `429`)。`enroll-device` の失敗はメンバー単位で 10 分あたり 10 回まで(付録 A.4-5)。
       security: []
       parameters:
         - $ref: "#/components/parameters/Proto"
@@ -150,6 +151,7 @@ paths:
         `"GKX-ENROLL-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ challenge ‖ "\n" ‖ device.id ‖ "\n" ‖ device.sign_pk`
         (`challenge` / `sign_pk` は本文の Base64 文字列そのまま。ベクタ `enroll_signature`)。
         成功すると端末を登録し、`E_wrap(personal_sk)` を返す。管理者(`role=admin`)には `admin_sign_wrap`(管理者署名鍵の AK 包み)も返す(それ以外は null)。
+        失敗(未知のメンバー・署名不正・チャレンジの期限切れ / 使用済み / 用途違い)は **すべて `401` `bad_signature`**(存在と理由を区別させない)。`403` `member_disabled` は署名が正しいときだけ返る。
       security: [AccountAuth: []]
       parameters:
         - $ref: "#/components/parameters/Proto"
@@ -190,7 +192,8 @@ paths:
         (新しい `E_wrap` に個人秘密鍵が要るため、`recover` の応答では遅い。ARCH 付録 A.4)。RC なしでは `recovery_wrap` は開けない。
         RC からの鍵導出は `member_id` だけで足りるため、ソルトや `kdf_params` は返さない。
         **メンバーの存在を隠す**: 未知の `member_id` にも同じ形・同じ状態コード(200)の応答を返す。チャレンジは保存せず、
-        `recovery_wrap` は `BLAKE2b(key = サーバーの秘密, msg = "GKX-FAKERECOVERY-v1" ‖ member_id)` から決定論的に作った乱数(長さは 72 / 104 を member_id のハッシュの最下位ビットで選ぶ【仮定】)にする。
+        `recovery_wrap` は決定論的な偽の乱数にする: 長さは `SHA-256(member_id の ASCII)` の最終バイトの最下位ビットが 1 なら 104、0 なら 72、本体は
+        `BLAKE2b-512(key = サーバーの秘密, "GKX-FAKERECOVERY-v1" ‖ member_id ‖ 0x00) ‖ BLAKE2b-512(同 ‖ 0x01)` の先頭(長さ)バイト(ベクタ `auth_challenge`)。
         失敗は `recover` の段階で、存在する場合の署名失敗と区別できない `401` になる。
         レート制限(【仮定】): IP 単位で 10 分あたり 10 回、メンバー単位で 1 時間あたり 10 回(未知のメンバーも同じ表で数える)。超過は `429`。
       security: []
@@ -287,6 +290,12 @@ paths:
         `e_wrap_personal_sk`(管理者は `admin_sign_wrap` も)を 1 トランザクションで置き換える(個人秘密鍵・保管庫の鍵は変わらない)。
         `recovery` があれば `recovery_wrap` / `recovery_auth_pk` を置き換える(復旧コード RC の作り直し。古いキットは使えなくなる)。
         どちらか一方でも両方でもよく、どちらも無ければ `400`。`credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止。
+        **現在のパスワードを知っている証明を必須とする**(解錠したまま盗まれた端末からパスワードや復旧コードを書き換えられ、持ち主が締め出されるのを防ぐ。PJM 判断 2026-11-28)。
+        `current_auth_sig` は **現在の** `account_auth_pk` に対応する鍵(旧 AK の authSeed から作る Ed25519)による署名で、署名対象は
+        `"GKX-CREDCHANGE-v1\n" ‖ member_id ‖ "\n" ‖ device_id ‖ "\n" ‖ sha256hex(credentials の canonical) ‖ "\n" ‖ sha256hex(recovery の canonical)`。
+        `credentials` の canonical は `recover` と同じ。`recovery` の canonical は `recovery_wrap` と `recovery_auth_pk` の Base64 を LF で連結したもの。
+        どちらかが無いときは、その canonical を空文字列として SHA-256 を取る(`sha256hex("")`。ベクタ `credentials_change`)。従来どおり端末の要求署名も要る。
+        `current_auth_sig` が無い・形式が不正なら `400`、検証に失敗したら `403` `current_auth_invalid`(メンバー単位で失敗 5 回 / 1 時間までの制限があり、超過は `429`)。
         `recovery.recovery_wrap` の長さは member が 72 バイト、admin が 104 バイト。
         【仮定】署名した端末以外の端末は無効化しない(他の端末は E_wrap を使わず端末秘密で解錠するため影響しない)。
       parameters:
@@ -536,7 +545,7 @@ paths:
       tags: [admin]
       operationId: adminStatus
       summary: セルフチェック結果・バックアップ状況(M2 で拡張)
-      description: 内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。【仮定】
+      description: 内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。直近の復旧(`last_recovery`)も返す。【仮定】
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -627,12 +636,12 @@ components:
     Unauthorized:
       description: |
         認証失敗。`error.code` は `unknown_device` / `device_revoked` / `ts_out_of_window` / `nonce_reused` / `bad_signature` /
-        `missing_auth_headers` / `invalid_challenge`。理由を区別して返す(攻撃者に新しい情報を与えない範囲)。
+        `missing_auth_headers`。`/v1/auth/enroll-device` と `/v1/auth/recover` の失敗は理由によらず `bad_signature` の 1 種類。それ以外は理由を区別して返す(攻撃者に新しい情報を与えない範囲)。
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)。
+      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `current_auth_invalid`(`PUT /v1/me/credentials` の `current_auth_sig` が不正)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)。
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ForbiddenError" }
@@ -712,7 +721,7 @@ components:
             - type: object
               properties:
                 code:
-                  enum: [viewer_cannot_write, not_member, not_admin, member_not_approved, invite_invalid, member_disabled, last_active_device]
+                  enum: [viewer_cannot_write, not_member, not_admin, member_not_approved, invite_invalid, member_disabled, current_auth_invalid, last_active_device]
         required_role:
           type: string
           enum: [admin, editor]
@@ -846,8 +855,13 @@ components:
         member: { $ref: "#/components/schemas/MemberPublic" }
     UpdateCredentialsRequest:
       type: object
-      minProperties: 1
+      required: [current_auth_sig]
       properties:
+        current_auth_sig:
+          type: string
+          description: 現在の account_auth(旧 AK の authSeed の Ed25519)による署名 64 バイトの Base64。署名対象は updateCredentials の説明を参照
+          minLength: 88
+          maxLength: 88
         credentials: { $ref: "#/components/schemas/NewCredentials" }
         recovery:
           description: 復旧コードの作り直し
@@ -1045,7 +1059,7 @@ components:
         approval_sig: { type: string, description: Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
     AdminStatus:
       type: object
-      required: [server_id, server_version, schema_version, proto, checks, members, devices]
+      required: [server_id, server_version, schema_version, proto, checks, last_recovery, members, devices]
       properties:
         server_id: { type: string }
         server_version: { type: string }
@@ -1066,6 +1080,14 @@ components:
           properties:
             ts: { type: integer, format: int64 }
             ok: { type: boolean }
+        last_recovery:
+          description: 直近の復旧(`POST /v1/auth/recover` の成功)。復旧に管理者の承認は要らないため、管理者はここで知る(プッシュ通知なし)。無ければ null。管理者自身の復旧も出る
+          type: [object, "null"]
+          required: [member_id, device_id, ts]
+          properties:
+            member_id: { $ref: "#/components/schemas/Uuid" }
+            device_id: { $ref: "#/components/schemas/Uuid" }
+            ts: { type: integer, format: int64 }
         members:
           type: array
           items: { $ref: "#/components/schemas/MemberPublic" }
