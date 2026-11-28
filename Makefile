@@ -83,3 +83,24 @@ vectors-gen:
 # 再生成の一致 + JSON Schema 検証 + 別経路の libsodium での再検証(ベクタは読み取り専用でマウント)
 vectors-check:
 	docker run --rm -v "$(CURDIR)/protocol/vectors":/v:ro $(PY_IMAGE) sh /v/check.sh
+
+# --- iOS アプリ(apps/ios。Xcode と iOS シミュレータが前提。KMP の XCFramework は Xcode のビルド中に Gradle が作る) ---
+IOS_DIR   := apps/ios
+IOS_DEST  ?= platform=iOS Simulator,name=iPhone 17
+IOS_DD    ?= $(CURDIR)/$(IOS_DIR)/build/DerivedData
+
+.PHONY: ios-xcframework ios-build ios-test ios-check
+
+# shared/app を XCFramework(GkxApp)として書き出す(Debug)。成果物は shared/app/build/XCFrameworks/debug/
+ios-xcframework:
+	$(IOS_DIR)/scripts/build-gkx-framework.sh Debug
+
+ios-build:
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' build
+
+ios-test:
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' test
+
+# ハードコード色・URL 手入力欄の検査(apps/ios のソース)
+ios-check:
+	@$(IOS_DIR)/scripts/check-ios-rules.sh

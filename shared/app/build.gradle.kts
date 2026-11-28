@@ -1,12 +1,24 @@
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
 }
 
+// apps/ios が取り込む XCFramework(フレームワーク名 GkxApp)。
+// 生成: ./gradlew :shared:app:assembleGkxAppXCFramework(Debug / Release は assembleGkxAppDebugXCFramework など)。
+// 静的リンクにして libsodium(shared/crypto の cinterop)と SQLite ドライバを成果物に含める。
+val gkxAppXcf = XCFramework("GkxApp")
+
 kotlin {
     jvmToolchain(21)
     jvm()
-    iosSimulatorArm64()
-    iosArm64()
+    listOf(iosSimulatorArm64(), iosArm64()).forEach { target ->
+        target.binaries.framework {
+            baseName = "GkxApp"
+            isStatic = true
+            gkxAppXcf.add(this)
+        }
+    }
 
     sourceSets {
         commonMain.dependencies {

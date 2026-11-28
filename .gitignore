@@ -29,3 +29,7 @@ local.properties
 shared/crypto/native/downloads/
 shared/crypto/native/work/
 shared/crypto/native/out/
+
+# --- Xcode(apps/ios) ---
+apps/ios/build/
+*.xcresult
