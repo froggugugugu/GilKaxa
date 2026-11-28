@@ -1,0 +1,258 @@
+import Foundation
+
+/// 「誰がいつ更新したか」の文(FR-006)。
+enum UpdatedByText {
+    static func text(author: String, currentMemberId: String, at date: Date, pending: Bool) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        let who = author == currentMemberId ? "あなた" : "メンバー \(author.prefix(8))"
+        return "\(who)が \(f.string(from: date)) に更新" + (pending ? "(未送信)" : "")
+    }
+}
+
+// MARK: - 一覧
+
+@MainActor
+final class ItemListViewModel: ObservableObject {
+    @Published private(set) var items: [ItemSummary] = []
+    @Published var query = ""
+    @Published private(set) var restoreMarkedCount = 0
+
+    private let gateway: ItemsGateway
+    private let source: SyncStatusSource?
+    private var token: SyncWatchToken?
+
+    init(gateway: ItemsGateway, source: SyncStatusSource? = nil) {
+        self.gateway = gateway
+        self.source = source
+    }
+
+    /// 検索の絞り込み。空白で区切った語がすべて、タイトル・URL・ユーザー名のどれかに含まれる(大文字小文字・全半角を区別しない)。
+    var filtered: [ItemSummary] { items.filter { Self.matches($0, query: query) } }
+
+    static func matches(_ item: ItemSummary, query: String) -> Bool {
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if tokens.isEmpty { return true }
+        let haystacks = [item.name, item.url ?? "", item.username ?? ""]
+        return tokens.allSatisfy { t in
+            haystacks.contains { $0.range(of: t, options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]) != nil }
+        }
+    }
+
+    func reload() {
+        items = gateway.list().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        restoreMarkedCount = gateway.restoreMarkedItems().count
+    }
+
+    /// 同期の状態が変わるたびに(pull で内容が変わりうるので)読み直す。
+    func start() {
+        reload()
+        guard token == nil, let source else { return }
+        token = source.watch { [weak self] _ in self?.reload() }
+    }
+
+    func stop() {
+        token?.cancel()
+        token = nil
+    }
+
+    func makeRestoreModel() -> RestoreResolveViewModel { RestoreResolveViewModel(gateway: gateway) }
+}
+
+// MARK: - 詳細
+
+@MainActor
+final class ItemDetailViewModel: ObservableObject {
+    @Published private(set) var detail: ItemDetailModel?
+    @Published private(set) var loaded = false
+    @Published var revealSecrets = false
+    @Published private(set) var history: [ItemVersionModel] = []
+    @Published private(set) var preRestore: [PreRestoreVersionModel] = []
+    @Published var errorMessage: String?
+    @Published private(set) var copiedField: ItemDraft.Field?
+
+    let itemId: String
+    private let gateway: ItemsGateway
+    private let copier: SecretCopying
+    var gatewayForRestore: ItemsGateway { gateway }
+
+    init(itemId: String, gateway: ItemsGateway, copier: SecretCopying) {
+        self.itemId = itemId
+        self.gateway = gateway
+        self.copier = copier
+    }
+
+    func reload() {
+        detail = gateway.detail(itemId: itemId)
+        preRestore = (detail?.summary.restoreMarked ?? false) ? gateway.preRestoreVersions(itemId: itemId) : []
+        loaded = true
+    }
+
+    /// 表示値(秘密は既定で伏せ字。`revealSecrets` で保存値)。
+    var fields: [ItemFieldModel] {
+        guard let d = detail?.draft else { return [] }
+        return ItemDisplayFormatter.fields(d, revealSecrets: revealSecrets)
+    }
+
+    var updatedByText: String? {
+        guard let s = detail?.summary else { return nil }
+        return UpdatedByText.text(author: s.authorMember, currentMemberId: gateway.currentMemberId, at: s.updatedAt, pending: s.isPending)
+    }
+
+    func toggleReveal() { revealSecrets.toggle() }
+
+    func copy(_ field: ItemFieldModel) {
+        copier.copy(field.rawValue, isSecret: field.isSecret)
+        copiedField = field.field
+    }
+
+    func loadHistory() { history = gateway.history(itemId: itemId) }
+
+    func updatedByText(for v: ItemVersionModel) -> String {
+        UpdatedByText.text(author: v.authorMember, currentMemberId: gateway.currentMemberId, at: v.updatedAt, pending: v.isPending)
+    }
+
+    /// 履歴の版の内容を新しい版として保存する(上書きされた版の取り出し。FR-008)。
+    func restore(_ version: ItemVersionModel) -> Bool {
+        guard let draft = version.draft else {
+            errorMessage = "この版は内容を開けないため、取り出せません"
+            return false
+        }
+        do {
+            try gateway.update(itemId: itemId, draft)
+            reload()
+            loadHistory()
+            return true
+        } catch let e as ItemsGatewayError {
+            errorMessage = e.message
+        } catch {
+            errorMessage = "保存できませんでした"
+        }
+        return false
+    }
+
+    func delete() -> Bool {
+        do {
+            try gateway.delete(itemId: itemId)
+            return true
+        } catch let e as ItemsGatewayError {
+            errorMessage = e.message
+        } catch {
+            errorMessage = "削除できませんでした"
+        }
+        return false
+    }
+}
+
+// MARK: - 作成・編集
+
+@MainActor
+final class ItemEditViewModel: ObservableObject {
+    @Published var draft: ItemDraft
+    @Published private(set) var errors: [ItemDraftError] = []
+    @Published var failure: String?
+    @Published private(set) var loaded = false
+
+    let itemId: String?
+    private let gateway: ItemsGateway
+
+    var isNew: Bool { itemId == nil }
+    /// 保存先(既定は個人保管庫。M1 は個人保管庫のみ)。
+    let destinationName = "個人保管庫"
+
+    init(itemId: String?, gateway: ItemsGateway) {
+        self.itemId = itemId
+        self.gateway = gateway
+        self.draft = ItemDraft(kind: .login)
+        if itemId == nil { loaded = true }
+    }
+
+    /// 編集のときに現在の内容を読む。読めなければ失敗の文を出し、保存はできない。
+    func load() {
+        guard let id = itemId, !loaded else { return }
+        guard let d = gateway.detail(itemId: id) else {
+            failure = ItemsGatewayError.notFound.message
+            loaded = true
+            return
+        }
+        if let draft = d.draft {
+            self.draft = draft
+        } else {
+            failure = (d.summary.issue ?? .bridgeMissing).message
+        }
+        loaded = true
+    }
+
+    var canSave: Bool { loaded && (isNew || !(failure != nil)) }
+
+    /// 入力のたびに検証し直す(保存後でなく入力中にも表示できる)。
+    func validate() { errors = draft.validate() }
+
+    /// 保存する。成功したら true(画面を閉じる)。検証エラーは `errors`、そのほかは `failure`。
+    func save() -> Bool {
+        failure = nil
+        errors = draft.validate()
+        guard errors.isEmpty else { return false }
+        do {
+            if let id = itemId { try gateway.update(itemId: id, draft) } else { _ = try gateway.create(draft) }
+            return true
+        } catch ItemsGatewayError.invalid(let e) {
+            errors = e
+        } catch let e as ItemsGatewayError {
+            failure = e.message
+        } catch {
+            failure = "保存できませんでした"
+        }
+        return false
+    }
+
+    func delete() -> Bool {
+        guard let id = itemId else { return false }
+        do {
+            try gateway.delete(itemId: id)
+            return true
+        } catch let e as ItemsGatewayError {
+            failure = e.message
+        } catch {
+            failure = "削除できませんでした"
+        }
+        return false
+    }
+}
+
+// MARK: - 復元の印の解消
+
+@MainActor
+final class RestoreResolveViewModel: ObservableObject {
+    @Published private(set) var items: [RestoreMarkedModel] = []
+    @Published var errorMessage: String?
+    private let gateway: ItemsGateway
+
+    init(gateway: ItemsGateway) { self.gateway = gateway }
+
+    var currentMemberId: String { gateway.currentMemberId }
+
+    func reload() { items = gateway.restoreMarkedItems() }
+
+    func versions(for itemId: String) -> [PreRestoreVersionModel] { gateway.preRestoreVersions(itemId: itemId) }
+
+    /// 「現在の版のままにする」(復元前の版は消える)。
+    func keepCurrent(itemId: String) {
+        gateway.keepCurrentVersion(itemId: itemId)
+        reload()
+    }
+
+    /// 「復元前の版を新しい版として送る」。
+    func restore(orphanId: Int64) {
+        do {
+            try gateway.restorePreRestoreVersion(orphanId: orphanId)
+        } catch let e as ItemsGatewayError {
+            errorMessage = e.message
+        } catch {
+            errorMessage = "復元できませんでした"
+        }
+        reload()
+    }
+}

@@ -1,0 +1,193 @@
+import GkxApp
+import XCTest
+@testable import GilKaxa
+
+@MainActor
+private final class SpyCopier: SecretCopying {
+    var copied: [(String, Bool)] = []
+    func copy(_ value: String, isSecret: Bool) { copied.append((value, isSecret)) }
+}
+
+@MainActor
+final class ItemsViewModelTests: XCTestCase {
+    private func gateway() -> InMemoryItemsGateway {
+        let g = InMemoryItemsGateway(memberId: "me")
+        g.seed(.login(name: "GitHub", username: "taro", password: "pw-1", url: "https://github.com"))
+        g.seed(.login(name: "銀行", username: "hanako", password: "pw-2", url: "https://bank.example.jp"))
+        g.seed(.secureNote(name: "Wi-Fi", body: "secret body"))
+        return g
+    }
+
+    // 作成・閲覧・編集・削除
+    func testCreateViewEditDelete() throws {
+        let g = InMemoryItemsGateway(memberId: "me")
+        let edit = ItemEditViewModel(itemId: nil, gateway: g)
+        edit.draft = .login(name: "A", username: "u", password: "p")
+        XCTAssertTrue(edit.save())
+        let list = ItemListViewModel(gateway: g); list.reload()
+        XCTAssertEqual(list.items.map(\.name), ["A"])
+        let id = list.items[0].itemId
+
+        let note = ItemEditViewModel(itemId: nil, gateway: g)
+        note.draft = .secureNote(name: "N", body: "b")
+        XCTAssertTrue(note.save())
+
+        let e2 = ItemEditViewModel(itemId: id, gateway: g); e2.load()
+        XCTAssertEqual(e2.draft.username, "u")
+        e2.draft.name = "A2"
+        XCTAssertTrue(e2.save())
+        let detail = ItemDetailViewModel(itemId: id, gateway: g, copier: SpyCopier()); detail.reload()
+        XCTAssertEqual(detail.detail?.summary.name, "A2")
+        XCTAssertEqual(g.history(itemId: id).count, 2)
+
+        XCTAssertTrue(detail.delete())
+        list.reload()
+        XCTAssertEqual(list.items.map(\.name), ["N"])
+    }
+
+    func testValidationErrorsShown() {
+        let g = InMemoryItemsGateway()
+        let edit = ItemEditViewModel(itemId: nil, gateway: g)
+        edit.draft = .login(name: "  ", username: "", password: String(repeating: "x", count: 4097))
+        XCTAssertFalse(edit.save())
+        XCTAssertEqual(edit.errors, [.nameEmpty, .tooLong(field: .password, max: 4096)])
+        XCTAssertTrue(g.list().isEmpty)
+    }
+
+    func testReadOnlyShowsFailure() {
+        let g = InMemoryItemsGateway(); g.canWrite = false
+        let edit = ItemEditViewModel(itemId: nil, gateway: g)
+        edit.draft = .secureNote(name: "x", body: "")
+        XCTAssertFalse(edit.save())
+        XCTAssertEqual(edit.failure, ItemsGatewayError.readOnly.message)
+    }
+
+    // 検索: タイトル・URL・ユーザー名
+    func testSearchByTitleUrlUsername() {
+        let list = ItemListViewModel(gateway: gateway()); list.reload()
+        list.query = "git"; XCTAssertEqual(list.filtered.map(\.name), ["GitHub"])
+        list.query = "BANK.example"; XCTAssertEqual(list.filtered.map(\.name), ["銀行"])
+        list.query = "hanako"; XCTAssertEqual(list.filtered.map(\.name), ["銀行"])
+        list.query = "wi-fi"; XCTAssertEqual(list.filtered.map(\.name), ["Wi-Fi"])
+        list.query = "taro github"; XCTAssertEqual(list.filtered.map(\.name), ["GitHub"])
+        list.query = "pw-1"; XCTAssertTrue(list.filtered.isEmpty, "パスワードは検索の対象にしない")
+        list.query = ""; XCTAssertEqual(list.filtered.count, 3)
+    }
+
+    // 誰がいつ更新したか(FR-006)
+    func testUpdatedBy() {
+        let g = InMemoryItemsGateway(memberId: "me")
+        let mine = g.seed(.secureNote(name: "a", body: ""), author: "me", updatedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let theirs = g.seed(.secureNote(name: "b", body: ""), author: "member-abcdef123456", updatedAt: Date(timeIntervalSince1970: 1_700_000_000), pending: true)
+        let d1 = ItemDetailViewModel(itemId: mine, gateway: g, copier: SpyCopier()); d1.reload()
+        XCTAssertTrue(d1.updatedByText!.hasPrefix("あなたが "))
+        XCTAssertTrue(d1.updatedByText!.contains("2023"))
+        let d2 = ItemDetailViewModel(itemId: theirs, gateway: g, copier: SpyCopier()); d2.reload()
+        XCTAssertTrue(d2.updatedByText!.hasPrefix("メンバー member-a"))
+        XCTAssertTrue(d2.updatedByText!.hasSuffix("(未送信)"))
+    }
+
+    // 伏せ字とコピー
+    func testSecretsMaskedByDefaultAndCopy() {
+        let g = gateway(); let spy = SpyCopier()
+        let id = g.list().first { $0.name == "GitHub" }!.itemId
+        let m = ItemDetailViewModel(itemId: id, gateway: g, copier: spy); m.reload()
+        XCTAssertEqual(m.fields.first { $0.field == .password }?.displayText, ItemDisplayFormatter.mask)
+        XCTAssertEqual(m.fields.first { $0.field == .username }?.displayText, "taro")
+        m.toggleReveal()
+        XCTAssertEqual(m.fields.first { $0.field == .password }?.displayText, "pw-1")
+        m.toggleReveal()
+        m.copy(m.fields.first { $0.field == .password }!)
+        XCTAssertEqual(spy.copied.first?.0, "pw-1")
+        XCTAssertEqual(spy.copied.first?.1, true)
+    }
+
+    // 履歴から取り出す(FR-008)
+    func testRestoreFromHistory() throws {
+        let g = InMemoryItemsGateway()
+        let id = g.seed(.login(name: "x", username: "u", password: "old"))
+        try g.update(itemId: id, .login(name: "x", username: "u", password: "new"))
+        let m = ItemDetailViewModel(itemId: id, gateway: g, copier: SpyCopier()); m.reload(); m.loadHistory()
+        XCTAssertEqual(m.history.map(\.version), [2, 1])
+        XCTAssertTrue(m.restore(m.history[1]))
+        XCTAssertEqual(g.detail(itemId: id)?.draft?.password, "old")
+        XCTAssertEqual(g.history(itemId: id).count, 3)
+    }
+
+    // バッジ: 送信待ち・整合性・復元の印
+    func testBadgesAndRestoreBanner() {
+        let g = InMemoryItemsGateway()
+        let id = g.seed(.secureNote(name: "x", body: ""), pending: true)
+        g.integrityWarnings = [id]
+        g.restoreMarks[id] = [PreRestoreVersionModel(orphanId: 5, version: ItemVersionModel(version: 3, draft: .secureNote(name: "x", body: "old"), deleted: false, authorMember: "me", updatedAt: Date(), isPending: false, issue: nil), marked: true)]
+        let l = ItemListViewModel(gateway: g); l.reload()
+        XCTAssertTrue(l.items[0].isPending && l.items[0].integrityWarning && l.items[0].restoreMarked)
+        XCTAssertEqual(l.restoreMarkedCount, 1)
+    }
+
+    // 復元の印の解消
+    func testResolveRestoreMarks() {
+        let g = InMemoryItemsGateway()
+        let a = g.seed(.secureNote(name: "a", body: "now"))
+        let b = g.seed(.secureNote(name: "b", body: "now"))
+        for id in [a, b] {
+            g.restoreMarks[id] = [PreRestoreVersionModel(orphanId: id == a ? 1 : 2, version: ItemVersionModel(version: 9, draft: .secureNote(name: "x", body: "before"), deleted: false, authorMember: "me", updatedAt: Date(), isPending: false, issue: nil), marked: true)]
+        }
+        let m = RestoreResolveViewModel(gateway: g); m.reload()
+        XCTAssertEqual(m.items.count, 2)
+        m.keepCurrent(itemId: a)
+        XCTAssertEqual(m.items.map(\.itemId), [b])
+        m.restore(orphanId: 2)
+        XCTAssertTrue(m.items.isEmpty)
+        XCTAssertEqual(g.detail(itemId: b)?.draft?.body, "before")
+    }
+
+    // 送れなかった変更の再送・破棄 / 同期状態
+    func testRejectedRetryDiscardAndStatusFollowing() async {
+        let g = InMemoryItemsGateway()
+        g.rejected = [RejectedChangeModel(id: 1, kind: .put, itemId: "i", reason: "viewer_cannot_write", attempts: 1, createdAt: Date()),
+                      RejectedChangeModel(id: 2, kind: .delete, itemId: "j", reason: "not_found", attempts: 2, createdAt: Date())]
+        let src = ManualSyncSource(.idle(lastSyncedAt: Date()))
+        let m = SyncStatusViewModel(source: src, gateway: g)
+        m.start()
+        XCTAssertEqual(m.rejected.count, 2)
+        m.retry(m.rejected[0]); m.discard(m.rejected[0])
+        XCTAssertEqual(g.retried, [1]); XCTAssertEqual(g.discarded, [2])
+        XCTAssertTrue(m.rejected.isEmpty)
+        src.emit(.offline(reason: "x"))
+        XCTAssertEqual(m.state, .offline(reason: "x"))
+        XCTAssertTrue(m.presentation.barText.contains("オフラインでも使えます"))
+        await m.syncNow()
+        XCTAssertEqual(src.syncNowCount, 1)
+        m.stop()
+        XCTAssertEqual(src.observerCount, 0)
+    }
+
+    func testListReloadsOnSyncChange() {
+        let g = InMemoryItemsGateway(); let src = ManualSyncSource()
+        let l = ItemListViewModel(gateway: g, source: src); l.start()
+        XCTAssertTrue(l.items.isEmpty)
+        g.seed(.secureNote(name: "new", body: ""))
+        src.emit(.syncing)
+        XCTAssertEqual(l.items.count, 1)
+        l.stop()
+    }
+
+    // MARK: Kotlin の型からの変換(ItemView / RejectedChange など)
+
+    func testKotlinMapping() {
+        let v = ItemView(vaultId: "v", itemId: "i", version: 2, content: nil, failure: ItemReadFailure.authenticationFailed,
+                         deleted: false, authorMember: "m", updatedAt: 1_700_000_000, isPending: true, integrityWarning: true, restoreMarked: true)
+        let s = KotlinItemsGateway.summary(from: v)
+        XCTAssertEqual(s.issue, .authenticationFailed)
+        XCTAssertTrue(s.isPending && s.integrityWarning && s.restoreMarked)
+        XCTAssertEqual(s.updatedAt, Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertEqual(s.authorMember, "m")
+        let r = RejectedChange(id: 7, kind: SyncPendingKind.delete_, vaultId: "v", itemId: "i", baseVersion: 1, reason: "not_member", attempts: 3, createdAt: 10)
+        let rm = KotlinItemsGateway.rejected(from: r)
+        XCTAssertEqual(rm.kind, .delete); XCTAssertEqual(rm.id, 7); XCTAssertEqual(rm.reason, "not_member")
+        let p = PreRestoreVersion(orphanId: 4, view: v, marked: true)
+        XCTAssertEqual(KotlinItemsGateway.preRestore(from: p).orphanId, 4)
+        XCTAssertEqual(KotlinItemsGateway.issue(ItemReadFailure.noVaultKey), .noVaultKey)
+    }
+}

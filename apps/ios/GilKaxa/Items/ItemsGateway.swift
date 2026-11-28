@@ -1,0 +1,221 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+/// アイテム操作の口。画面と ViewModel はこれだけを見る(Kotlin の `ItemRepository` は `KotlinItemsGateway` が包む)。
+/// アイテムは ID だけで指す(M1 は個人保管庫のみで、アイテム ID は UUID なので保管庫をまたいで一意)。
+@MainActor
+protocol ItemsGateway: AnyObject {
+    /// 自分のメンバー ID(「あなた」の表示用)。
+    var currentMemberId: String { get }
+    func list() -> [ItemSummary]
+    func detail(itemId: String) -> ItemDetailModel?
+    /// 履歴(新しい版が先頭。削除の版も含む)。
+    func history(itemId: String) -> [ItemVersionModel]
+    /// 個人保管庫(既定)に作る。作ったアイテムの ID を返す。
+    func create(_ draft: ItemDraft) throws -> String
+    func update(itemId: String, _ draft: ItemDraft) throws
+    func delete(itemId: String) throws
+
+    func rejectedChanges() -> [RejectedChangeModel]
+    @discardableResult func retryRejected(id: Int64) -> Bool
+    @discardableResult func discardRejected(id: Int64) -> Bool
+
+    func restoreMarkedItems() -> [RestoreMarkedModel]
+    func preRestoreVersions(itemId: String) -> [PreRestoreVersionModel]
+    /// 「現在の版のままにする」。消した件数。
+    @discardableResult func keepCurrentVersion(itemId: String) -> Int
+    /// 「復元前の版を新しい版として送る」。
+    func restorePreRestoreVersion(orphanId: Int64) throws
+}
+
+/// コピーの口。T52 の `Security/ClipboardGuard.swift`(自動消去つき)が出来たら、`ItemsBackend.copier` をそれに差し替える。
+@MainActor
+protocol SecretCopying: AnyObject {
+    func copy(_ value: String, isSecret: Bool)
+}
+
+/// 暫定のコピー(T52 の ClipboardGuard が無い間)。秘密は端末内だけ(Handoff 不可)・60 秒で消える期限つきで置く。
+@MainActor
+final class FallbackClipboardCopier: SecretCopying {
+    static let secretLifetime: TimeInterval = 60
+
+    func copy(_ value: String, isSecret: Bool) {
+        #if canImport(UIKit)
+        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if isSecret { options[.expirationDate] = Date().addingTimeInterval(Self.secretLifetime) }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": value]], options: options)
+        #endif
+    }
+}
+
+/// 解錠中でないときの口(空の一覧。書き込みは `locked`)。
+@MainActor
+final class UnavailableItemsGateway: ItemsGateway {
+    var currentMemberId: String { "" }
+    func list() -> [ItemSummary] { [] }
+    func detail(itemId: String) -> ItemDetailModel? { nil }
+    func history(itemId: String) -> [ItemVersionModel] { [] }
+    func create(_ draft: ItemDraft) throws -> String { throw ItemsGatewayError.locked }
+    func update(itemId: String, _ draft: ItemDraft) throws { throw ItemsGatewayError.locked }
+    func delete(itemId: String) throws { throw ItemsGatewayError.locked }
+    func rejectedChanges() -> [RejectedChangeModel] { [] }
+    func retryRejected(id: Int64) -> Bool { false }
+    func discardRejected(id: Int64) -> Bool { false }
+    func restoreMarkedItems() -> [RestoreMarkedModel] { [] }
+    func preRestoreVersions(itemId: String) -> [PreRestoreVersionModel] { [] }
+    func keepCurrentVersion(itemId: String) -> Int { 0 }
+    func restorePreRestoreVersion(orphanId: Int64) throws { throw ItemsGatewayError.locked }
+}
+
+/// メモリ上の実装。ViewModel のテストの差し替えと、DEBUG の画面確認(`-gkxDemoItems 1`。T55 の XCUITest 用)に使う。
+/// 版の履歴・未送信・送れなかった変更・復元の印を再現できる(テストが直接 `rejected` などを書き換える)。
+@MainActor
+final class InMemoryItemsGateway: ItemsGateway {
+    struct StoredVersion {
+        var version: Int64
+        var draft: ItemDraft?
+        var deleted: Bool
+        var author: String
+        var updatedAt: Date
+        var pending: Bool
+    }
+
+    var currentMemberId: String
+    var canWrite = true
+    var hasPersonalVault = true
+    var now: () -> Date
+    private(set) var versions: [String: [StoredVersion]] = [:]
+    private var order: [String] = []
+    var rejected: [RejectedChangeModel] = []
+    var integrityWarnings: Set<String> = []
+    var restoreMarks: [String: [PreRestoreVersionModel]] = [:]
+    private(set) var retried: [Int64] = []
+    private(set) var discarded: [Int64] = []
+    private(set) var kept: [String] = []
+    private var nextId = 1
+
+    init(memberId: String = "me", now: @escaping () -> Date = Date.init) {
+        self.currentMemberId = memberId
+        self.now = now
+    }
+
+    /// テスト・デモ用に確定済みの版を直接入れる(他のメンバーが書いた版など)。
+    @discardableResult
+    func seed(_ draft: ItemDraft, itemId: String? = nil, author: String? = nil, updatedAt: Date? = nil, pending: Bool = false) -> String {
+        let id = itemId ?? "item-\(nextId)"
+        nextId += 1
+        if versions[id] == nil { order.append(id) }
+        let v = Int64((versions[id]?.count ?? 0) + 1)
+        versions[id, default: []].append(
+            StoredVersion(version: v, draft: draft, deleted: false, author: author ?? currentMemberId, updatedAt: updatedAt ?? now(), pending: pending)
+        )
+        return id
+    }
+
+    func markSynced() {
+        for k in versions.keys { for i in versions[k]!.indices { versions[k]![i].pending = false } }
+    }
+
+    private func latest(_ id: String) -> StoredVersion? { versions[id]?.last }
+
+    private func summary(_ id: String, _ v: StoredVersion) -> ItemSummary? {
+        guard let d = v.draft else { return nil }
+        return ItemSummary(
+            vaultId: "personal", itemId: id, kind: d.kind, name: d.name,
+            username: d.kind == .login ? d.username : nil, url: d.url.isEmpty ? nil : d.url,
+            updatedAt: v.updatedAt, authorMember: v.author, isPending: v.pending,
+            integrityWarning: integrityWarnings.contains(id), restoreMarked: !(restoreMarks[id] ?? []).isEmpty, issue: nil
+        )
+    }
+
+    func list() -> [ItemSummary] {
+        order.compactMap { id in latest(id).flatMap { $0.deleted ? nil : summary(id, $0) } }
+    }
+
+    func detail(itemId: String) -> ItemDetailModel? {
+        guard let v = latest(itemId), !v.deleted, let s = summary(itemId, v) else { return nil }
+        return ItemDetailModel(summary: s, draft: v.draft)
+    }
+
+    func history(itemId: String) -> [ItemVersionModel] {
+        (versions[itemId] ?? []).reversed().map {
+            ItemVersionModel(version: $0.version, draft: $0.draft, deleted: $0.deleted, authorMember: $0.author, updatedAt: $0.updatedAt, isPending: $0.pending, issue: nil)
+        }
+    }
+
+    private func requireWritable() throws {
+        guard canWrite else { throw ItemsGatewayError.readOnly }
+    }
+
+    func create(_ draft: ItemDraft) throws -> String {
+        try requireWritable()
+        guard hasPersonalVault else { throw ItemsGatewayError.noPersonalVault }
+        let errors = draft.validate()
+        guard errors.isEmpty else { throw ItemsGatewayError.invalid(errors) }
+        return seed(draft, pending: true)
+    }
+
+    func update(itemId: String, _ draft: ItemDraft) throws {
+        try requireWritable()
+        let errors = draft.validate()
+        guard errors.isEmpty else { throw ItemsGatewayError.invalid(errors) }
+        guard let l = latest(itemId), !l.deleted else { throw ItemsGatewayError.notFound }
+        versions[itemId]!.append(StoredVersion(version: l.version + 1, draft: draft, deleted: false, author: currentMemberId, updatedAt: now(), pending: true))
+    }
+
+    func delete(itemId: String) throws {
+        try requireWritable()
+        guard let l = latest(itemId), !l.deleted else { throw ItemsGatewayError.notFound }
+        versions[itemId]!.append(StoredVersion(version: l.version + 1, draft: nil, deleted: true, author: currentMemberId, updatedAt: now(), pending: true))
+    }
+
+    func rejectedChanges() -> [RejectedChangeModel] { rejected }
+
+    func retryRejected(id: Int64) -> Bool {
+        guard rejected.contains(where: { $0.id == id }) else { return false }
+        retried.append(id)
+        rejected.removeAll { $0.id == id }
+        return true
+    }
+
+    func discardRejected(id: Int64) -> Bool {
+        guard rejected.contains(where: { $0.id == id }) else { return false }
+        discarded.append(id)
+        rejected.removeAll { $0.id == id }
+        return true
+    }
+
+    func restoreMarkedItems() -> [RestoreMarkedModel] {
+        restoreMarks.keys.sorted().compactMap { id in
+            guard let marks = restoreMarks[id], !marks.isEmpty else { return nil }
+            let current = latest(id).flatMap { $0.deleted ? nil : summary(id, $0) }
+            return RestoreMarkedModel(vaultId: "personal", itemId: id, current: current, preRestoreCount: marks.filter(\.marked).count)
+        }
+    }
+
+    func preRestoreVersions(itemId: String) -> [PreRestoreVersionModel] { restoreMarks[itemId] ?? [] }
+
+    func keepCurrentVersion(itemId: String) -> Int {
+        let n = (restoreMarks[itemId] ?? []).filter(\.marked).count
+        restoreMarks[itemId] = nil
+        kept.append(itemId)
+        return n
+    }
+
+    func restorePreRestoreVersion(orphanId: Int64) throws {
+        try requireWritable()
+        for (id, marks) in restoreMarks {
+            guard let m = marks.first(where: { $0.orphanId == orphanId && $0.marked }) else { continue }
+            if let d = m.version.draft {
+                try update(itemId: id, d)
+            } else {
+                try delete(itemId: id)
+            }
+            restoreMarks[id] = nil
+            return
+        }
+        throw ItemsGatewayError.notFound
+    }
+}

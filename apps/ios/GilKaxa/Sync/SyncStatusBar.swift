@@ -1,21 +1,167 @@
 import SwiftUI
 
-/// T53: 同期状態(同期済み / オフライン)の常時表示バー。MainView の下部に常に出る(FR-007)。
-struct SyncStatusBar: View {
-    var body: some View {
-        Text("同期状態(T53)")
-            .font(.caption)
-            .foregroundStyle(Theme.Palette.secondaryText)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, Theme.Spacing.xs)
-            .background(.bar)
-            .accessibilityIdentifier("sync.bar")
+extension SyncTone {
+    var color: Color {
+        switch self {
+        case .ok: return Color(.systemGreen)
+        case .info: return Theme.Palette.secondaryText
+        case .warning: return Color(.systemOrange)
+        case .error: return Theme.Palette.danger
+        }
     }
 }
 
-/// T53: バーから開く詳細(「サーバーの更新が必要」の表示など。FR-013)。
-struct SyncStatusDetailView: View {
+/// 同期状態の常時表示バー。MainView の下部に常に出る(FR-007)。タップで詳細(`SyncStatusDetailView`)へ。
+struct SyncStatusBar: View {
+    @EnvironmentObject private var container: AppContainer
+
     var body: some View {
-        PlaceholderScreen(title: "SyncStatus", note: "T53 が実装する").navigationTitle("同期")
+        SyncStatusBarContent(model: ItemsBackend.syncModel(for: container))
+    }
+}
+
+struct SyncStatusBarContent: View {
+    @EnvironmentObject private var router: AppRouter
+    @StateObject private var model: SyncStatusViewModel
+
+    init(model: SyncStatusViewModel) { _model = StateObject(wrappedValue: model) }
+
+    var body: some View {
+        let p = model.presentation
+        Button {
+            if router.path.last != .syncStatus { router.push(.syncStatus) }
+        } label: {
+            HStack(spacing: Theme.Spacing.s) {
+                Image(systemName: p.symbol).foregroundStyle(p.tone.color)
+                Text(p.barText)
+                    .font(.caption)
+                    .foregroundStyle(Theme.Palette.primaryText)
+                    .accessibilityIdentifier("sync.bar.label")
+                if model.rejected.count > 0 || !model.restoreMarked.isEmpty {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color(.systemOrange)).imageScale(.small)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(Theme.Palette.secondaryText)
+            }
+            .padding(.horizontal, Theme.Spacing.m)
+            .padding(.vertical, Theme.Spacing.s)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("同期の状態: \(p.barText)")
+        .accessibilityHint("タップで詳細を開く")
+        .accessibilityIdentifier("sync.bar")
+        .onAppear { model.start(); model.reloadLists() }
+        .onDisappear { model.stop() }
+    }
+}
+
+/// バーから開く詳細(状態ごとの説明・「サーバーの更新が必要」(FR-013)・送れなかった変更の再送 / 破棄・復元の印)。
+struct SyncStatusDetailView: View {
+    @EnvironmentObject private var container: AppContainer
+
+    var body: some View {
+        SyncStatusDetailContent(model: ItemsBackend.syncModel(for: container), gateway: ItemsBackend.gateway(for: container))
+            .navigationTitle("同期")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct SyncStatusDetailContent: View {
+    @StateObject private var model: SyncStatusViewModel
+    private let gateway: ItemsGateway
+    @State private var discarding: RejectedChangeModel?
+    @State private var showRestore = false
+
+    init(model: SyncStatusViewModel, gateway: ItemsGateway) {
+        _model = StateObject(wrappedValue: model)
+        self.gateway = gateway
+    }
+
+    var body: some View {
+        let p = model.presentation
+        List {
+            Section {
+                HStack(alignment: .top, spacing: Theme.Spacing.m) {
+                    Image(systemName: p.symbol).font(.title2).foregroundStyle(p.tone.color)
+                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                        Text(p.title).font(.headline).accessibilityIdentifier("sync.detail.title")
+                        Text(p.message).font(.subheadline).foregroundStyle(Theme.Palette.secondaryText)
+                            .accessibilityIdentifier("sync.detail.message")
+                    }
+                }
+                if case .rollbackSuspected(_, let reason) = model.state, !reason.isEmpty {
+                    LabeledContent("詳細", value: reason).font(.footnote).accessibilityIdentifier("sync.detail.reason")
+                }
+                if p.canSyncNow {
+                    Button {
+                        Task { await model.syncNow() }
+                    } label: {
+                        if model.isSyncing { ProgressView() } else { Label("今すぐ同期", systemImage: "arrow.triangle.2.circlepath") }
+                    }
+                    .disabled(model.isSyncing)
+                    .accessibilityIdentifier("sync.syncNow")
+                }
+            }
+
+            if !model.rejected.isEmpty {
+                Section {
+                    ForEach(model.rejected) { change in
+                        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                            Text(change.kind == .delete ? "削除の変更" : "追加・編集の変更").font(.subheadline.weight(.semibold))
+                            Text(change.reasonText).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                            HStack {
+                                Button("再送", systemImage: "arrow.clockwise") { model.retry(change) }
+                                    .accessibilityIdentifier("sync.retry.\(change.id)")
+                                Button("破棄", systemImage: "trash", role: .destructive) { discarding = change }
+                                    .accessibilityIdentifier("sync.discard.\(change.id)")
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.footnote)
+                        }
+                        .accessibilityIdentifier("sync.rejected.row.\(change.id)")
+                    }
+                } header: {
+                    Text("送信できなかった変更")
+                } footer: {
+                    Text("再送は次の同期で送り直します。破棄すると、その変更は端末からも消え、元に戻せません。")
+                }
+            }
+
+            if !model.restoreMarked.isEmpty {
+                Section {
+                    Button { showRestore = true } label: {
+                        Label("復元前の版を確認(\(model.restoreMarked.count) 件)", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("sync.restoreMarked")
+                } footer: {
+                    Text("サーバーの復元のあと、先に書かれた内容と復元前の内容が食い違ったアイテムがあります。どちらを残すか選んでください。")
+                }
+            }
+
+            Section {
+                Label("オフラインでも使えます。変更はこの端末に保存され、つながったときに送られます。", systemImage: "iphone")
+                    .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                    .accessibilityIdentifier("sync.offlineNote")
+            }
+        }
+        .alert("変更を破棄しますか?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { change in
+            Button("破棄", role: .destructive) { model.discard(change); discarding = nil }
+                .accessibilityIdentifier("sync.discard.confirm")
+            Button("キャンセル", role: .cancel) { discarding = nil }
+        } message: { _ in
+            Text("この変更は端末から削除され、元に戻せません。")
+        }
+        .alert("操作できませんでした", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.actionError ?? "") }
+        .sheet(isPresented: $showRestore, onDismiss: { model.reloadLists() }) {
+            NavigationStack { RestoreMarkedListContent(model: RestoreResolveViewModel(gateway: gateway)) }
+        }
+        .onAppear { model.start(); model.reloadLists() }
+        .onDisappear { model.stop() }
+        .accessibilityIdentifier("sync.detail")
     }
 }
