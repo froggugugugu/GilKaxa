@@ -20,7 +20,7 @@ const ServerSecretLen = 32
 func LoadOrCreateServerSecret(dataDir string) ([]byte, error) {
 	path := filepath.Join(dataDir, ServerSecretFile)
 	for range 2 {
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G304 -- 運用者が決める data ディレクトリ配下の固定名
 		if err == nil {
 			if len(b) != ServerSecretLen {
 				return nil, fmt.Errorf("%s の長さが不正です(%d バイト。期待 %d)", path, len(b), ServerSecretLen)
@@ -34,7 +34,7 @@ func LoadOrCreateServerSecret(dataDir string) ([]byte, error) {
 		if _, err := rand.Read(secret); err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- 運用者が決める data ディレクトリ配下の固定名
 		if errors.Is(err, fs.ErrExist) {
 			continue // 別プロセスが先に作った。読み直す
 		}
@@ -46,7 +46,7 @@ func LoadOrCreateServerSecret(dataDir string) ([]byte, error) {
 			werr = cerr
 		}
 		if werr != nil {
-			os.Remove(path)
+			_ = os.Remove(path)
 			return nil, fmt.Errorf("%s に書けません: %w", path, werr)
 		}
 		return secret, nil

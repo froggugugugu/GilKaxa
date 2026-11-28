@@ -165,16 +165,16 @@ func encryptSnapshot(ctx context.Context, st *store.Store, dataDir, dir, final s
 		archiveSecret: filepath.Join(dataDir, ServerSecretFile),
 	}
 	partial := filepath.Join(tmpDir, "out.age")
-	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- パスはサーバーが決めた tmp ディレクトリ配下の固定名
 	if err != nil {
 		return err
 	}
 	if err := writeArchive(out, srcs, rcpt, now); err != nil {
-		out.Close()
+		_ = out.Close()
 		return fmt.Errorf("暗号化に失敗: %w", err)
 	}
 	if err := out.Sync(); err != nil {
-		out.Close()
+		_ = out.Close()
 		return err
 	}
 	if err := out.Close(); err != nil {
@@ -202,7 +202,7 @@ func writeArchive(dst io.Writer, srcs map[string]string, rcpt age.Recipient, now
 }
 
 func addArchiveFile(tw *tar.Writer, name, path string, now time.Time) error {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- パスは data ディレクトリ内の固定名(外部入力ではない)
 	if err != nil {
 		return fmt.Errorf("%s を読めません(バックアップには DB・証明書・鍵・server_secret が必要です): %w", name, err)
 	}
@@ -232,7 +232,7 @@ func copyToDir(src, dstDir string, ret RetentionConfig) error {
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return fmt.Errorf("コピー先を作れません: %w", err)
 	}
-	in, err := os.Open(src)
+	in, err := os.Open(src) // #nosec G304 -- コピー元はサーバーが作った自前のバックアップ
 	if err != nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func copyToDir(src, dstDir string, ret RetentionConfig) error {
 	}
 	defer os.Remove(tmp.Name()) // rename 後は失敗するだけで無害
 	if _, err := io.Copy(tmp, in); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("コピーに失敗: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
@@ -284,7 +284,7 @@ func runCopyCmd(ctx context.Context, cfg BackupConfig, file, name string) error 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	argv := expandCopyCmd(cfg.CopyCmd, file, name)
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- コマンドは運用者が env(GILKAXA_BACKUP_COPY_CMD)で設定した値で、リクエスト由来ではない
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("コピーコマンド(%s)が失敗: %w", filepath.Base(argv[0]), err)

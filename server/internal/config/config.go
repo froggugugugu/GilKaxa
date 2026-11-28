@@ -36,7 +36,7 @@ const (
 	EnvBackupCopyDir = "GILKAXA_BACKUP_COPY_DIR" // コピー先のローカルパス(任意)
 	EnvBackupCopyCmd = "GILKAXA_BACKUP_COPY_CMD" // コピー用の外部コマンド(任意。空白区切り・シェル非経由)
 	EnvBackupDaily   = "GILKAXA_BACKUP_DAILY"    // 日次の保持世代数
-	EnvBackupWeekly  = "GILKAXA_BACKUP_WEEKLY"   // 週次の保持世代数
+	EnvBackupWeekly  = "GILKAXA_BACKUP_WEEKLY"   // #nosec G101 -- 環境変数の名前であり資格情報の値ではない(週次の保持世代数)
 )
 
 // 既定値。

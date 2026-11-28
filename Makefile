@@ -6,6 +6,8 @@
 GO_IMAGE   ?= golang:1.26.11-bookworm
 # govulncheck の版固定(再現性のため @latest を使わない)
 GOVULNCHECK_VERSION ?= v1.1.4
+# gosec の版固定(Docker Hub に版タグのイメージが無いため、固定した golang イメージで go install する)
+GOSEC_VERSION ?= v2.30.0
 SERVER_DIR := server
 # リポジトリ全体を読み取り専用で /repo に、server/ だけを書き込み可で /repo/server に重ねる。
 # テストが ../../../protocol/vectors/ の原本を読むため。go のビルド / モジュールキャッシュはコンテナ内(書込可)に置かれる。
@@ -14,11 +16,20 @@ DOCKER_GO  := docker run --rm -v "$(CURDIR)":/repo:ro -v "$(CURDIR)/$(SERVER_DIR
 FUZZ_PKG    ?= ./internal/auth
 FUZZ_TARGET ?= FuzzParseHeaders
 FUZZ_TIME   ?= 30s
+# server-fuzz-all が順に回す Fuzz ターゲット(パッケージ:ターゲット)。Fuzz を足したらここにも足す
+FUZZ_ALL    ?= ./internal/auth:FuzzParseHeaders \
+               ./internal/api:FuzzPutItemRequest \
+               ./internal/api:FuzzParseRecoverRequest \
+               ./internal/api:FuzzParseUpdateCredentials \
+               ./internal/api:FuzzRestoreDeclarationBody
+FUZZ_ALL_TIME ?= 60s
+IMAGE_TAG   ?= gilkaxa-server:dev
+IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
 
-.PHONY: help check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz
+.PHONY: help check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all
 
 help:
-	@echo "ターゲット: check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz"
+	@echo "ターゲット: check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all"
 
 # --- 依存方向の検査 ---
 # check-layers: apps/ から暗号への import + サーバー(Go)の依存方向(Docker の go list -deps)
@@ -45,7 +56,7 @@ server-test:
 
 server-vet:
 	$(call require_server,server-vet)
-	$(DOCKER_GO) sh -c 'go vet ./... && go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) && govulncheck ./...'
+	$(DOCKER_GO) sh -c 'go vet ./... && go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) && govulncheck ./... && go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) && gosec -quiet ./...'
 
 server-build:
 	$(call require_server,server-build)
@@ -55,7 +66,15 @@ server-build:
 
 server-image:
 	$(call require_server,server-image)
-	docker buildx build --platform linux/amd64,linux/arm64 -t gilkaxa-server:dev $(SERVER_DIR)
+	# マルチアーキの結果はローカルのイメージストアに載らない(--load は単一アーキのみ)ため、OCI の tar に出力する。
+	@mkdir -p $(SERVER_DIR)/dist
+	docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=$(IMAGE_OCI) -t $(IMAGE_TAG) $(SERVER_DIR)
+
+# 単一アーキをローカルに載せる(例: make server-image-load ARCH=amd64)
+ARCH ?= arm64
+server-image-load:
+	$(call require_server,server-image-load)
+	docker buildx build --platform linux/$(ARCH) --load -t $(IMAGE_TAG)-$(ARCH) $(SERVER_DIR)
 
 server-up:
 	$(call require_server,server-up)
@@ -64,6 +83,14 @@ server-up:
 server-fuzz:
 	$(call require_server,server-fuzz)
 	$(DOCKER_GO) go test -run '^$$' -fuzz '^$(FUZZ_TARGET)$$' -fuzztime $(FUZZ_TIME) $(FUZZ_PKG)
+
+# 全 Fuzz ターゲットを FUZZ_ALL_TIME ずつ順に回す(1 つでもクラッシュすれば止まる)
+server-fuzz-all:
+	$(call require_server,server-fuzz-all)
+	@for e in $(FUZZ_ALL); do \
+	  pkg=$${e%%:*}; tgt=$${e##*:}; echo "== fuzz $$pkg $$tgt ($(FUZZ_ALL_TIME))"; \
+	  $(DOCKER_GO) go test -run '^$$' -fuzz "^$$tgt\$$" -fuzztime $(FUZZ_ALL_TIME) $$pkg || exit 1; \
+	done
 
 # --- protocol/(HTTP 契約とテストベクタ。Docker のみで動く。イメージのタグは固定) ---
 OPENAPI_IMAGE ?= openapitools/openapi-generator-cli:v7.12.0
@@ -104,3 +131,16 @@ ios-test:
 # ハードコード色・URL 手入力欄の検査(apps/ios のソース)
 ios-check:
 	@$(IOS_DIR)/scripts/check-ios-rules.sh
+
+# --- CI(.github/workflows/ci.yml が呼ぶ。ロックファイルの再生成。差分の判定は CI 側の git diff --exit-code) ---
+CI_GRADLE_MODULES := crypto domain storage sync app platform testvectors
+CI_GO_TIDY ?= $(DOCKER_GO) go mod tidy
+
+.PHONY: ci-lock-gradle ci-lock-go
+
+ci-lock-gradle:
+	./gradlew $(foreach m,$(CI_GRADLE_MODULES),:shared:$(m):dependencies) --write-locks -q >/dev/null
+
+ci-lock-go:
+	$(call require_server,ci-lock-go)
+	$(CI_GO_TIDY)

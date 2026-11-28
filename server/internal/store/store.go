@@ -61,22 +61,22 @@ func Open(ctx context.Context, path string, opt Options) (*Store, error) {
 	}
 	w.SetMaxOpenConns(1)
 	if err := w.PingContext(ctx); err != nil {
-		w.Close()
+		_ = w.Close()
 		return nil, fmt.Errorf("store: ping writer: %w", err)
 	}
 	if err := migrate(ctx, w, path, opt.Clock); err != nil {
-		w.Close()
+		_ = w.Close()
 		return nil, err
 	}
 	r, err := sql.Open("sqlite", dsn(path, true))
 	if err != nil {
-		w.Close()
+		_ = w.Close()
 		return nil, fmt.Errorf("store: open reader: %w", err)
 	}
 	r.SetMaxOpenConns(opt.ReadConns)
 	if err := r.PingContext(ctx); err != nil {
-		w.Close()
-		r.Close()
+		_ = w.Close()
+		_ = r.Close()
 		return nil, fmt.Errorf("store: ping reader: %w", err)
 	}
 	return &Store{w: w, r: r, path: path, clock: opt.Clock, R: &Queries{x: r, clock: opt.Clock}}, nil

@@ -105,7 +105,7 @@ func Restore(ctx context.Context, identityPath, inPath, dataDir string, opt Rest
 	var placed []string // 今回新しく置いたもの(DB の配置に失敗したら取り除く。ForceKeys のときは置き換えなので戻せない)
 	rollback := func() {
 		for _, p := range placed {
-			os.Remove(p)
+			_ = os.Remove(p)
 		}
 	}
 	for _, n := range []string{keyFile, certFile, ServerSecretFile} {
@@ -199,16 +199,16 @@ func RestoreConfirmCode(serverID, restoreID, baseID string, headSeq int64) strin
 // 4 つ以外のファイル名・重複・不足・不正な内容(SQLite でない / 証明書と鍵が対応しない / server_secret の長さが違う)は拒否する。
 // 書き出すファイルの権限は cert.pem 以外 0600、cert.pem は 0644。平文の tar はディスクに書かない。
 func extractBackup(identityPath, inPath, dest string) error {
-	idf, err := os.Open(identityPath)
+	idf, err := os.Open(identityPath) // #nosec G304 -- 運用者が CLI 引数で指定する鍵ファイル
 	if err != nil {
 		return fmt.Errorf("秘密鍵ファイルを開けません: %w", err)
 	}
 	ids, err := age.ParseIdentities(idf)
-	idf.Close()
+	_ = idf.Close()
 	if err != nil {
 		return errors.New("秘密鍵ファイルを解釈できません")
 	}
-	in, err := os.Open(inPath)
+	in, err := os.Open(inPath) // #nosec G304 -- 運用者が CLI 引数で指定するバックアップ
 	if err != nil {
 		return fmt.Errorf("バックアップを開けません: %w", err)
 	}
@@ -239,7 +239,7 @@ func extractBackup(identityPath, inPath, dest string) error {
 		if h.Name == archiveCert {
 			mode = 0o644
 		}
-		if err := writeExtracted(filepath.Join(dest, h.Name), tr, mode); err != nil {
+		if err := writeExtracted(filepath.Join(dest, h.Name), tr, mode); err != nil { // #nosec G305 -- h.Name は allowed の固定名のみ通した後(上の検査)で、パス区切りを含めない
 			return err
 		}
 	}
@@ -255,16 +255,16 @@ func extractBackup(identityPath, inPath, dest string) error {
 }
 
 func writeExtracted(path string, src io.Reader, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- 復元先 dest 配下の固定名(呼び出し側で allowed 検査済み)
 	if err != nil {
 		return err
 	}
 	if _, err := io.Copy(f, src); err != nil { // 認証付き暗号なので改ざん・切り詰めはここで失敗する
-		f.Close()
+		_ = f.Close()
 		return fmt.Errorf("復号に失敗: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -274,13 +274,13 @@ func writeExtracted(path string, src io.Reader, mode os.FileMode) error {
 }
 
 func verifyExtracted(dir string) error {
-	f, err := os.Open(filepath.Join(dir, DBFileName))
+	f, err := os.Open(filepath.Join(dir, DBFileName)) // #nosec G304 -- 復元先 dir 配下の固定名
 	if err != nil {
 		return err
 	}
 	head := make([]byte, len(sqliteMagic))
 	_, rerr := io.ReadFull(f, head)
-	f.Close()
+	_ = f.Close()
 	if rerr != nil || !bytes.Equal(head, sqliteMagic) {
 		return errors.New("復号結果の DB が SQLite ではありません")
 	}
