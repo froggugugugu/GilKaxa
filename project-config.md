@@ -122,6 +122,7 @@ make restore-interop-test         # 復元後の再同期の結合(Docker が無
 make server-build                 # dist/gilkaxad-linux-{amd64,arm64}(CGO なし)
 make server-image                 # buildx で amd64 / arm64 を OCI tar(server/dist/)に出力
 make server-image-load ARCH=arm64 # 単一アーキをローカルに載せる
+make server-image-smoke ARCH=amd64 # 一時ボリュームで起動し /v1/hello と SPKI 指紋を確認
 make server-up                    # server/compose.yaml を起動(事前に server/.env が必要)
 
 # 契約とテストベクタ(Docker のみ)

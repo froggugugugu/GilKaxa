@@ -110,6 +110,7 @@
 | `gilkaxad restore` が拒否される | 復元先に DB がある(常に拒否)/ 証明書・鍵・秘密がある(`--force-keys` が無い) | 空のデータディレクトリに復元する |
 | iOS の指紋固定のテストが単体で失敗する | テストは Gradle がホスト側に立てる HTTPS サーバーに接続する | 必ず Gradle 経由で実行する(`./gradlew allTests`) |
 | libsodium を ionspin で使おうとして保守が不安 | 保守者が実質 1 人。`String` パスワードもゼロ化できない | 採用しない(ADR-002)。公式 tarball を minisign 検証して自前ビルドし、JVM は JNA、iOS は cinterop(S-1b) |
+| amd64 のイメージを Apple Silicon で起動すると TLS が `bad decrypt` で壊れる | qemu のエミュレーションの問題(`GODEBUG=cpu.all=off` で動く) | x86_64 の確認は CI のネイティブのランナー(`server-image-amd64`)で行う。回避策は CI に入れない |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約

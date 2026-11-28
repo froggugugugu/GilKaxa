@@ -24,6 +24,7 @@ make server-vet          # go vet + govulncheck + gosec(Docker)
 make server-build        # dist/gilkaxad-linux-{amd64,arm64}
 make server-image        # buildx で amd64 / arm64 のイメージを OCI tar(server/dist/)に出力
 make server-image-load   # 単一アーキ(ARCH=arm64|amd64)をローカルに載せる
+make server-image-smoke  # ARCH=amd64|arm64。一時ボリューム・一時ポートで起動し /v1/hello と SPKI 指紋を確認(GKX_SMOKE_REQUIRE_NATIVE=1 でエミュレーションを禁止)
 make server-up           # server/compose.yaml を起動(server/.env が必要)
 make server-fuzz         # FUZZ_PKG / FUZZ_TARGET で指定(既定は internal/auth の FuzzParseHeaders)
 make server-fuzz-all     # Makefile の FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ回す
@@ -56,7 +57,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | サーバー | Go 1.26、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr` |
 | 共通部 | Kotlin 2.4.21(KMP)、libsodium 1.0.22(JVM は JNA、iOS は cinterop)、Ktor、SQLDelight、Coroutines |
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`) |
-| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles` |
+| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ) |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 
