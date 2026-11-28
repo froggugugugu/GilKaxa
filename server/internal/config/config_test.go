@@ -87,3 +87,41 @@ func TestIgnoresForeignVariables(t *testing.T) {
 		t.Fatalf("ログに設定が出ていない: %s", buf.String())
 	}
 }
+
+func TestLoadBackupDefaultsAndOverrides(t *testing.T) {
+	c, err := Load([]string{"GILKAXA_PUBLIC_HOST=h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.BackupDir != "/data/backups" || c.BackupDaily != 7 || c.BackupWeekly != 4 || c.AgeRecipient != "" || len(c.BackupCopyCmd) != 0 {
+		t.Fatalf("バックアップ既定値が想定と違う: %+v", c)
+	}
+	c, err = Load([]string{"GILKAXA_PUBLIC_HOST=h", "GILKAXA_BACKUP_DIR=/b", "GILKAXA_BACKUP_COPY_DIR=/c",
+		"GILKAXA_BACKUP_COPY_CMD=rclone copyto {file} r:{name}", "GILKAXA_BACKUP_DAILY=3", "GILKAXA_BACKUP_WEEKLY=0",
+		"GILKAXA_AGE_RECIPIENT=age1xyz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.BackupDir != "/b" || c.BackupCopyDir != "/c" || c.BackupDaily != 3 || c.BackupWeekly != 0 || c.AgeRecipient != "age1xyz" ||
+		len(c.BackupCopyCmd) != 4 || c.BackupCopyCmd[1] != "copyto" {
+		t.Fatalf("上書きが反映されていない: %+v", c)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "config", c)
+	if strings.Contains(buf.String(), "rclone") {
+		t.Fatalf("ログにコピーコマンドが出ている: %s", buf.String())
+	}
+}
+
+func TestLoadBackupErrors(t *testing.T) {
+	for name, kv := range map[string]string{
+		"保存先が相対": "GILKAXA_BACKUP_DIR=b", "コピー先が相対": "GILKAXA_BACKUP_COPY_DIR=c",
+		"日次ゼロ": "GILKAXA_BACKUP_DAILY=0", "週次が負": "GILKAXA_BACKUP_WEEKLY=-1", "日次が数でない": "GILKAXA_BACKUP_DAILY=x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load([]string{"GILKAXA_PUBLIC_HOST=h", kv}); err == nil {
+				t.Fatal("エラーになるべき")
+			}
+		})
+	}
+}

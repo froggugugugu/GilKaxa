@@ -13,6 +13,7 @@ import (
 	"net"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,6 +27,14 @@ const (
 	EnvListenAddr      = "GILKAXA_LISTEN_ADDR"
 	EnvLogLevel        = "GILKAXA_LOG_LEVEL"
 	EnvShutdownTimeout = "GILKAXA_SHUTDOWN_TIMEOUT"
+
+	// バックアップ(T19)。
+	EnvAgeRecipient  = "GILKAXA_AGE_RECIPIENT"   // age 公開鍵(age1...)。設定すると meta.age_recipient に保存する
+	EnvBackupDir     = "GILKAXA_BACKUP_DIR"      // 暗号化バックアップの保存先
+	EnvBackupCopyDir = "GILKAXA_BACKUP_COPY_DIR" // コピー先のローカルパス(任意)
+	EnvBackupCopyCmd = "GILKAXA_BACKUP_COPY_CMD" // コピー用の外部コマンド(任意。空白区切り・シェル非経由)
+	EnvBackupDaily   = "GILKAXA_BACKUP_DAILY"    // 日次の保持世代数
+	EnvBackupWeekly  = "GILKAXA_BACKUP_WEEKLY"   // 週次の保持世代数
 )
 
 // 既定値。
@@ -34,6 +43,8 @@ const (
 	DefaultListenAddr      = ":443"
 	DefaultLogLevel        = "info"
 	DefaultShutdownTimeout = 10 * time.Second
+	DefaultBackupDaily     = 7
+	DefaultBackupWeekly    = 4
 )
 
 // Config はサーバーの設定。
@@ -48,11 +59,24 @@ type Config struct {
 	LogLevel slog.Level
 	// ShutdownTimeout は終了シグナル後に処理中リクエストを待つ上限。
 	ShutdownTimeout time.Duration
+
+	// AgeRecipient は環境変数で渡されたバックアップ暗号化の公開鍵(空なら未指定。meta 側の値を使う)。
+	AgeRecipient string
+	// BackupDir は暗号化バックアップの保存先(既定 <DataDir>/backups)。
+	BackupDir string
+	// BackupCopyDir は保存後に複製するローカルパス(空なら複製しない)。
+	BackupCopyDir string
+	// BackupCopyCmd は保存後に実行する外部コマンドの引数配列(空なら実行しない)。{file} {name} を置換する。
+	BackupCopyCmd []string
+	// BackupDaily / BackupWeekly は日次・週次の保持世代数。
+	BackupDaily, BackupWeekly int
 }
 
 var known = map[string]bool{
 	EnvPublicHost: true, EnvDataDir: true, EnvListenAddr: true,
 	EnvLogLevel: true, EnvShutdownTimeout: true,
+	EnvAgeRecipient: true, EnvBackupDir: true, EnvBackupCopyDir: true, EnvBackupCopyCmd: true,
+	EnvBackupDaily: true, EnvBackupWeekly: true,
 }
 
 // Load は environ("KEY=VALUE" の一覧。os.Environ() の形式)から設定を作る。
@@ -119,6 +143,32 @@ func Load(environ []string) (Config, error) {
 		}
 	}
 
+	c.AgeRecipient = strings.TrimSpace(env[EnvAgeRecipient])
+	c.BackupDir = get(EnvBackupDir, filepath.Join(c.DataDir, "backups"))
+	c.BackupCopyDir = strings.TrimSpace(env[EnvBackupCopyDir])
+	c.BackupCopyCmd = strings.Fields(env[EnvBackupCopyCmd])
+	for _, p := range []struct{ key, val string }{{EnvBackupDir, c.BackupDir}, {EnvBackupCopyDir, c.BackupCopyDir}} {
+		if p.val != "" && !filepath.IsAbs(p.val) {
+			errs = append(errs, fmt.Errorf("%s は絶対パスで指定してください", p.key))
+		}
+	}
+	c.BackupDaily = DefaultBackupDaily
+	c.BackupWeekly = DefaultBackupWeekly
+	for _, p := range []struct {
+		key string
+		dst *int
+		min int
+	}{{EnvBackupDaily, &c.BackupDaily, 1}, {EnvBackupWeekly, &c.BackupWeekly, 0}} {
+		if s := strings.TrimSpace(env[p.key]); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < p.min || n > 3650 {
+				errs = append(errs, fmt.Errorf("%s は %d 以上 3650 以下の整数で指定してください", p.key, p.min))
+			} else {
+				*p.dst = n
+			}
+		}
+	}
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -140,5 +190,10 @@ func (c Config) LogValue() slog.Value {
 		slog.String("listen_addr", c.ListenAddr),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("shutdown_timeout", c.ShutdownTimeout.String()),
+		slog.String("backup_dir", c.BackupDir),
+		slog.Int("backup_daily", c.BackupDaily),
+		slog.Int("backup_weekly", c.BackupWeekly),
+		slog.Bool("backup_copy_dir", c.BackupCopyDir != ""),
+		slog.Bool("backup_copy_cmd", len(c.BackupCopyCmd) > 0), // コマンド本体は認証情報を含み得るので出さない
 	)
 }

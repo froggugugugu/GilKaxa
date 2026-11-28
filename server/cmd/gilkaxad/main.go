@@ -35,6 +35,13 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "restore" {
+		if err := runRestore(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "gilkaxad:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Environ(), os.Stderr, os.Stdout); err != nil {
@@ -125,6 +132,17 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 		purgeLoop(ctx, st, clock, log, purgeInterval)
 	}()
 	defer func() { <-purgeDone }()
+
+	// 日次バックアップ(age_recipient が未設定ならログを 1 回出して何もしない)
+	if err := syncAgeRecipient(ctx, st, cfg); err != nil {
+		return fmt.Errorf("バックアップ設定エラー(%s): %w", config.EnvAgeRecipient, err)
+	}
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		backupLoop(ctx, st, clock, log, backupConfig(cfg), backupInterval)
+	}()
+	defer func() { <-backupDone }()
 
 	rawLn, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
