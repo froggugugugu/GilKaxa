@@ -372,6 +372,93 @@ def gen_e_wrap(out):
           ENC_COMMON + " 入力 `password_input` は正規化前の文字列。`derive_and_wrap` は入力から期待値をすべて再計算できる。`open_fails` は復号が失敗すること。")
 
 
+# ---------------------------------------------------------------- admin_sign_wrap
+
+
+def gen_admin_sign_wrap(out):
+    """管理者署名鍵の AK 包み(member.admin_sign_wrap)。E_wrap と同じ封筒で、AD だけが違う。"""
+    base = ewrap_vector("ewrap-fast-ascii", "(admin_sign_wrap の wrapKey を得るための再計算)", "correct horse battery staple", 1, 8192, "")
+    wk = bytes.fromhex(base["expected"]["wrap_key_hex"])
+    acc = base["input"]["account_id"]
+    ad_admin = b"GKX-ADMINSIGN-v1" + acc.encode("ascii")
+    ad_ewrap = b"GKX-EWRAP-v1" + acc.encode("ascii")
+    seed = det("adminsign-1:sign-seed", 32)
+    pk, _ = ed_keypair(seed)
+    nonce = det("adminsign-1:wrap-nonce", 24)
+    ct = aead_enc(seed, ad_admin, nonce, wk)
+    env = nonce + ct
+    assert aead_dec(ct, ad_admin, nonce, wk) == seed
+    ct_ewrap_ad = aead_enc(seed, ad_ewrap, nonce, wk)
+    assert ct_ewrap_ad != ct
+    vs = [{
+        "id": "adminsign-wrap-1",
+        "mode": "wrap",
+        "description": "管理者の署名鍵(Ed25519 の種 32B)を wrapKey で包む。同じ wrapKey・ノンス・平文でも E_wrap の AD で包むと暗号文が変わる(AD の違いを固定する)",
+        "source": "ARCH 付録 A.3 / A.5(member.admin_sign_wrap)。AD `GKX-ADMINSIGN-v1` ‖ accountId(ASCII)は Phase 4 で確定。wrapKey は e_wrap の ewrap-fast-ascii と同じ",
+        "input": {
+            "wrap_key_hex": wk.hex(),
+            "account_id": acc,
+            "admin_sign_seed_hex": seed.hex(),
+            "wrap_nonce_hex": nonce.hex(),
+        },
+        "expected": {
+            "admin_sign_pk_hex": pk.hex(),
+            "ad_hex": ad_admin.hex(),
+            "admin_sign_wrap_hex": env.hex(),
+            "admin_sign_wrap_b64": b64(env),
+            "ewrap_ad_hex": ad_ewrap.hex(),
+            "envelope_under_ewrap_ad_hex": (nonce + ct_ewrap_ad).hex(),
+        },
+    }]
+    base_ew = bytes.fromhex(base["expected"]["e_wrap_hex"])
+    other = uuid("adminsign-other-account")
+    tampered = bytearray(env)
+    tampered[30] ^= 1
+    assert aead_dec(env[24:], ad_ewrap, env[:24], wk) is None
+    assert aead_dec(base_ew[24:], ad_admin, base_ew[:24], wk) is None
+    assert aead_dec(env[24:], b"GKX-ADMINSIGN-v1" + other.encode(), env[:24], wk) is None
+    assert aead_dec(bytes(tampered[24:]), ad_admin, env[:24], wk) is None
+    for vid, desc, e, who, a in [
+        ("neg-adminsign-opened-with-ewrap-ad", "admin_sign_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する", env, "ewrap", acc),
+        ("neg-ewrap-opened-with-adminsign-ad", "E_wrap(personal_sk)を admin_sign_wrap の AD(GKX-ADMINSIGN-v1)で開こうとすると失敗する(封筒の取り違え防止)", base_ew, "admin_sign", acc),
+        ("neg-adminsign-other-account", "別のアカウント ID の AD では開けない", env, "admin_sign", other),
+        ("neg-adminsign-tampered", "暗号文を 1 ビット反転すると開けない", bytes(tampered), "admin_sign", acc),
+    ]:
+        vs.append({"id": vid, "mode": "open_fails", "description": desc,
+                   "source": "ARCH 付録 A.3 / A.5。負例(AEAD の検証は失敗しなければならない)",
+                   "input": {"wrap_key_hex": wk.hex(), "envelope_hex": e.hex(), "account_id": a, "open_with_ad": who},
+                   "expected": {"opens": False}})
+    write(out, "admin_sign_wrap.json", "admin_sign_wrap",
+          "管理者署名鍵の AK 包み(member.admin_sign_wrap)。E_wrap と同じ封筒で AD だけが違うことを固定する。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.3, A.5", "libsodium crypto_aead_xchacha20poly1305_ietf"],
+          vs,
+          ENC_COMMON + " `open_with_ad` は復号に使う AD の種類(`admin_sign` = `GKX-ADMINSIGN-v1` ‖ accountId、`ewrap` = `GKX-EWRAP-v1` ‖ accountId。accountId は小文字ハイフン区切りの ASCII)。")
+
+
+# ---------------------------------------------------------------- auth_challenge(偽ソルト)
+
+
+def gen_auth_challenge(out):
+    """未知メンバー向けの決定論的な偽ソルト(列挙対策)。salt = BLAKE2b-128(key=server_secret, "GKX-FAKESALT-v1" ‖ member_id)。"""
+    secret = det("fakesalt:server-secret", 32)
+    vs = []
+    for vid in ["fakesalt-1", "fakesalt-2"]:
+        mid = uuid(vid + ":member")
+        salt = gh(b"GKX-FAKESALT-v1" + mid.encode("ascii"), 16, secret)
+        vs.append({
+            "id": vid,
+            "description": "未知のメンバー ID に返す偽ソルト。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+            "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b-128(鍵付き、libsodium crypto_generichash)",
+            "input": {"server_secret_hex": secret.hex(), "member_id": mid},
+            "expected": {"message_hex": (b"GKX-FAKESALT-v1" + mid.encode("ascii")).hex(), "kdf_salt_hex": salt.hex(), "kdf_salt_b64": b64(salt)},
+        })
+    assert vs[0]["expected"]["kdf_salt_hex"] != vs[1]["expected"]["kdf_salt_hex"]
+    write(out, "auth_challenge.json", "auth_challenge",
+          "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトの作り方。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.4", "protocol/openapi.yaml authChallenge"],
+          vs, ENC_COMMON)
+
+
 # ---------------------------------------------------------------- item_aead
 
 
@@ -647,6 +734,8 @@ def main():
     gen_request_signature(out)
     gen_enroll_signature(out)
     gen_e_wrap(out)
+    gen_admin_sign_wrap(out)
+    gen_auth_challenge(out)
     gen_item_aead(out)
     gen_seal(out)
     gen_version_sequence(out)

@@ -64,7 +64,10 @@ paths:
       description: |
         認証は招待トークン(パス)。リクエストは **これから登録する端末の署名鍵**(本文の `device.sign_pk`)で付録 B.1 と同じ形式で署名する
         (`X-GK-Device` = 本文の `device.id`)。サーバーは本文の `sign_pk` で署名を検証する(端末はまだ未登録のため)。
-        登録されるメンバーの役割は `member`、状態は承認待ち(`approval_sig` なし)。個人保管庫と、その鍵 VK を本人の `personal_pk` で
+        登録されるメンバーの役割は **招待の `role`**(`invite.role`。2026-11-28 確定)。`member` は状態が承認待ち(`approval_sig` なし)、
+        `admin` は管理者の初回招待(サーバーが管理者不在のときに限り初回起動で 1 件だけ発行)で、状態は `active`(自己承認は不要。信頼の起点は
+        招待 QR で固定される署名公開鍵)。【仮定】管理者は 1 家庭 1 人(A-01)なので、すでに管理者が居る家庭への admin 招待の redeem は `409` `admin_exists`。
+        `admin_sign_wrap`(管理者署名鍵の AK 包み)は **role=admin の招待では必須、member では禁止**(違反は `400`)。個人保管庫と、その鍵 VK を本人の `personal_pk` で
         `crypto_box_seal` した包み(`key_generation` = 1)も同時に作る(M1 は保管庫作成 API を持たないため)。【仮定】
         トークンは使い切り・期限付き。
       security: [InviteToken: []]
@@ -98,7 +101,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ForbiddenError" }
         "409":
-          description: メンバー ID または端末 ID がすでに存在する
+          description: メンバー ID または端末 ID がすでに存在する、または管理者がすでに居る(`error.code` = `admin_exists`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -111,10 +114,11 @@ paths:
       operationId: authChallenge
       summary: 新端末登録のチャレンジを取得する(FR-014)
       description: |
-        認証なし(まだ AK を導出できないため署名できない)。応答の `kdf_salt` / `kdf_params` で端末が AK を導出する
-        (付録 A.2。導出に必要なソルトはサーバーが保管するため、チャレンジ取得が導出より先になる)。
-        メンバーの存在を知らせないため、未知の `member_id` にも同形式の応答(決定論的な偽ソルト)を返し、
-        失敗は `enroll-device` の段階で `401` にする。【仮定】
+        **署名なし**(まだ AK を導出できないため署名できない。2026-11-28 確定)。順序は「このエンドポイントが challenge・`kdf_salt`・`kdf_params` を返す
+        → 端末が AK を導出 → `authSeed` から作る鍵で署名して `enroll-device`」(付録 A.4)。
+        メンバーの存在を知らせないため、未知の `member_id` にも同形式の応答を返す。ソルトは
+        `BLAKE2b-128(key = サーバーの秘密, msg = "GKX-FAKESALT-v1" ‖ member_id の ASCII)`(ベクタ `auth_challenge`)、`kdf_params` はサーバーの既定値。
+        失敗は `enroll-device` の段階で `401` にする。
         チャレンジは 32 バイト乱数、有効期限 120 秒、一度だけ使える。アカウント単位でレート制限する(付録 A.4-5)。
       security: []
       parameters:
@@ -143,7 +147,7 @@ paths:
         `signature` は `authSeed` から作る Ed25519 鍵(`account_auth`)による署名。署名対象は
         `"GKX-ENROLL-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ challenge ‖ "\n" ‖ device.id ‖ "\n" ‖ device.sign_pk`
         (`challenge` / `sign_pk` は本文の Base64 文字列そのまま。ベクタ `enroll_signature`)。
-        成功すると端末を登録し、`E_wrap(personal_sk)` を返す。
+        成功すると端末を登録し、`E_wrap(personal_sk)` を返す。管理者(`role=admin`)には `admin_sign_wrap`(管理者署名鍵の AK 包み)も返す(それ以外は null)。
       security: [AccountAuth: []]
       parameters:
         - $ref: "#/components/parameters/Proto"
@@ -627,7 +631,7 @@ components:
     MemberStatus:
       type: string
       enum: [pending, active, disabled]
-      description: pending = 登録済み・承認待ち(`approval_sig` なし)。【仮定】
+      description: pending = 登録済み・承認待ち(`approval_sig` なし)。管理者(role=admin)は redeem 時点で active。【仮定】
     DeviceInfo:
       type: object
       required: [id, sign_pk, name]
@@ -638,6 +642,7 @@ components:
     RedeemRequest:
       type: object
       required: [member_id, display_name, personal_pk, account_auth_pk, kdf_salt, kdf_params, e_wrap_personal_sk, device, personal_vault]
+      description: 招待の role が admin のときは `admin_sign_wrap` が必須、member のときは禁止。
       properties:
         member_id: { $ref: "#/components/schemas/Uuid" }
         display_name: { type: string, minLength: 1, maxLength: 100 }
@@ -646,6 +651,7 @@ components:
         kdf_salt: { type: string, description: Argon2id ソルト 16 バイトの Base64, minLength: 24, maxLength: 24 }
         kdf_params: { $ref: "#/components/schemas/KdfParams" }
         e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap: { $ref: "#/components/schemas/AdminSignWrap" }
         device: { $ref: "#/components/schemas/DeviceInfo" }
         personal_vault:
           type: object
@@ -654,6 +660,12 @@ components:
             id: { $ref: "#/components/schemas/Uuid" }
             meta_blob: { $ref: "#/components/schemas/B64" }
             wrapped_vk: { $ref: "#/components/schemas/B64", description: "crypto_box_seal(VK, personal_pk)(80 バイト)" }
+    AdminSignWrap:
+      description: |
+        管理者署名鍵(Ed25519 の種 32 バイト)を wrapKey で包んだもの。`nonce(24) ‖ XChaCha20-Poly1305(ad = "GKX-ADMINSIGN-v1" ‖ accountId の ASCII)`
+        の 72 バイトの Base64(E_wrap と同じ封筒で AD だけが違う。ベクタ `admin_sign_wrap`)。管理者だけが持つ。
+      allOf:
+        - $ref: "#/components/schemas/B64"
     KdfParams:
       type: object
       required: [alg, opslimit, memlimit]
@@ -663,8 +675,9 @@ components:
         memlimit: { type: integer, minimum: 8192, description: バイト, examples: [268435456] }
     RedeemResponse:
       type: object
-      required: [member_id, device_id, personal_vault_id, status]
+      required: [member_id, device_id, personal_vault_id, role, status]
       properties:
+        role: { $ref: "#/components/schemas/Role" }
         member_id: { $ref: "#/components/schemas/Uuid" }
         device_id: { $ref: "#/components/schemas/Uuid" }
         personal_vault_id: { $ref: "#/components/schemas/Uuid" }
@@ -692,10 +705,15 @@ components:
         device: { $ref: "#/components/schemas/DeviceInfo" }
     EnrollResponse:
       type: object
-      required: [device_id, e_wrap_personal_sk, member]
+      required: [device_id, e_wrap_personal_sk, admin_sign_wrap, member]
       properties:
         device_id: { $ref: "#/components/schemas/Uuid" }
         e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap:
+          description: 管理者だけ値あり、それ以外は null
+          oneOf:
+            - $ref: "#/components/schemas/AdminSignWrap"
+            - { type: "null" }
         member: { $ref: "#/components/schemas/MemberPublic" }
     MemberPublic:
       description: メンバーディレクトリの 1 件(秘密になりうる `e_wrap_*` を含まない)
@@ -723,11 +741,16 @@ components:
         last_seen: { type: [integer, "null"], format: int64 }
     Me:
       type: object
-      required: [member, device, e_wrap_personal_sk, kdf_salt, kdf_params]
+      required: [member, device, e_wrap_personal_sk, admin_sign_wrap, kdf_salt, kdf_params]
       properties:
         member: { $ref: "#/components/schemas/MemberPublic" }
         device: { $ref: "#/components/schemas/DevicePublic" }
         e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap:
+          description: 管理者だけ値あり、それ以外は null
+          oneOf:
+            - $ref: "#/components/schemas/AdminSignWrap"
+            - { type: "null" }
         kdf_salt: { type: string }
         kdf_params: { $ref: "#/components/schemas/KdfParams" }
     VaultKind:

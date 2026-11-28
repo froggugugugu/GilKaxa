@@ -1,0 +1,44 @@
+{
+  "format_version": 1,
+  "kind": "auth_challenge",
+  "description": "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトの作り方。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 A.4",
+    "protocol/openapi.yaml authChallenge"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "fakesalt-1",
+      "description": "未知のメンバー ID に返す偽ソルト。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b-128(鍵付き、libsodium crypto_generichash)",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "64faa66d-fd35-452e-b2b4-ef18ed6f20bc"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763136346661613636642d666433352d343532652d623262342d656631386564366632306263",
+        "kdf_salt_hex": "798a0be50cc14a949712fc677681412d",
+        "kdf_salt_b64": "eYoL5QzBSpSXEvxndoFBLQ=="
+      }
+    },
+    {
+      "id": "fakesalt-2",
+      "description": "未知のメンバー ID に返す偽ソルト。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b-128(鍵付き、libsodium crypto_generichash)",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "009fe8c7-cbf0-4e6b-8db3-1cf5ac1a3741"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763130303966653863372d636266302d346536622d386462332d316366356163316133373431",
+        "kdf_salt_hex": "748b70cd8b530d3eb31ba5ed970a58dd",
+        "kdf_salt_b64": "dItwzYtTDT6zG6XtlwpY3Q=="
+      }
+    }
+  ]
+}

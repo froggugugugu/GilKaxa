@@ -1,0 +1,96 @@
+{
+  "format_version": 1,
+  "kind": "admin_sign_wrap",
+  "description": "管理者署名鍵の AK 包み(member.admin_sign_wrap)。E_wrap と同じ封筒で AD だけが違うことを固定する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `open_with_ad` は復号に使う AD の種類(`admin_sign` = `GKX-ADMINSIGN-v1` ‖ accountId、`ewrap` = `GKX-EWRAP-v1` ‖ accountId。accountId は小文字ハイフン区切りの ASCII)。",
+  "source": [
+    "output/design/ARCH_GilKaxa.md 付録 A.3, A.5",
+    "libsodium crypto_aead_xchacha20poly1305_ietf"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "adminsign-wrap-1",
+      "mode": "wrap",
+      "description": "管理者の署名鍵(Ed25519 の種 32B)を wrapKey で包む。同じ wrapKey・ノンス・平文でも E_wrap の AD で包むと暗号文が変わる(AD の違いを固定する)",
+      "source": "ARCH 付録 A.3 / A.5(member.admin_sign_wrap)。AD `GKX-ADMINSIGN-v1` ‖ accountId(ASCII)は Phase 4 で確定。wrapKey は e_wrap の ewrap-fast-ascii と同じ",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a",
+        "admin_sign_seed_hex": "f74571b339aa165ab6dd0b6fb0823da2d2ebb1814d0a9c04e0ff02f2d9bc354b",
+        "wrap_nonce_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853"
+      },
+      "expected": {
+        "admin_sign_pk_hex": "4f015921630de90ccda9793156a4e151bca06ff017735aae62626478c4528d1a",
+        "ad_hex": "474b582d41444d494e5349474e2d763161306334356261662d666339352d346464332d623232302d373330373663313333663361",
+        "admin_sign_wrap_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853a35523a347ca60204582e01b7086101d52be8821ecfdcd2a86e2c17b3f97bee1c355bb7ba77a1b8816f1d834a858ba66",
+        "admin_sign_wrap_b64": "77EpcR8zchNHd+U/31AozVxRaZ3JBPhTo1Ujo0fKYCBFguAbcIYQHVK+iCHs/c0qhuLBez+XvuHDVbt7p3obiBbx2DSoWLpm",
+        "ewrap_ad_hex": "474b582d45575241502d763161306334356261662d666339352d346464332d623232302d373330373663313333663361",
+        "envelope_under_ewrap_ad_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853a35523a347ca60204582e01b7086101d52be8821ecfdcd2a86e2c17b3f97bee1007acdcf75edd8bbb4bc755bc149cd85"
+      }
+    },
+    {
+      "id": "neg-adminsign-opened-with-ewrap-ad",
+      "mode": "open_fails",
+      "description": "admin_sign_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する",
+      "source": "ARCH 付録 A.3 / A.5。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "envelope_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853a35523a347ca60204582e01b7086101d52be8821ecfdcd2a86e2c17b3f97bee1c355bb7ba77a1b8816f1d834a858ba66",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a",
+        "open_with_ad": "ewrap"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-ewrap-opened-with-adminsign-ad",
+      "mode": "open_fails",
+      "description": "E_wrap(personal_sk)を admin_sign_wrap の AD(GKX-ADMINSIGN-v1)で開こうとすると失敗する(封筒の取り違え防止)",
+      "source": "ARCH 付録 A.3 / A.5。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "envelope_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394de6816893cedf93984832334f3d0ea4b72a590d4d85629acb7c8bbdf3c60f85c62d0920348231a46c2290374373b55d6",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a",
+        "open_with_ad": "admin_sign"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-adminsign-other-account",
+      "mode": "open_fails",
+      "description": "別のアカウント ID の AD では開けない",
+      "source": "ARCH 付録 A.3 / A.5。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "envelope_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853a35523a347ca60204582e01b7086101d52be8821ecfdcd2a86e2c17b3f97bee1c355bb7ba77a1b8816f1d834a858ba66",
+        "account_id": "23e10bb8-9bba-4563-bb9c-9ca4043f2d66",
+        "open_with_ad": "admin_sign"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-adminsign-tampered",
+      "mode": "open_fails",
+      "description": "暗号文を 1 ビット反転すると開けない",
+      "source": "ARCH 付録 A.3 / A.5。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "envelope_hex": "efb129711f3372134777e53fdf5028cd5c51699dc904f853a35523a347ca61204582e01b7086101d52be8821ecfdcd2a86e2c17b3f97bee1c355bb7ba77a1b8816f1d834a858ba66",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a",
+        "open_with_ad": "admin_sign"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

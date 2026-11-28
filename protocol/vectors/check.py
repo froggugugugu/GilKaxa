@@ -7,6 +7,7 @@
      crypto_box_seal_open、sodium_unpad。負例は「失敗すること」を確認する。
 3. version_sequence / rollback_detection / proto_negotiation を、生成器とは別に書いた小さなモデルで再生する。
 """
+import base64
 import ctypes
 import ctypes.util
 import glob
@@ -175,6 +176,36 @@ for v in docs["e_wrap"]["vectors"]:
         ew = H(i["e_wrap_hex"])
         if aead_open(ew[24:], b"GKX-EWRAP-v1" + i["account_id"].encode(), ew[:24], H(i["wrap_key_hex"])) is not None:
             fail(f"{v['id']}: 負例が開いてしまった")
+
+# admin_sign_wrap(E_wrap と AD だけが違う封筒)
+AD_ADMIN, AD_EWRAP = b"GKX-ADMINSIGN-v1", b"GKX-EWRAP-v1"
+for v in docs["admin_sign_wrap"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "wrap":
+        wk = H(i["wrap_key_hex"])
+        env = H(e["admin_sign_wrap_hex"])
+        ad = AD_ADMIN + i["account_id"].encode()
+        seed = H(i["admin_sign_seed_hex"])
+        if ad.hex() != e["ad_hex"] or aead_open(env[24:], ad, env[:24], wk) != seed or env[:24].hex() != i["wrap_nonce_hex"]:
+            fail(f"{v['id']}: admin_sign_wrap を開けない")
+        if ed_pk(seed).hex() != e["admin_sign_pk_hex"]:
+            fail(f"{v['id']}: admin_sign_pk")
+        ad2 = AD_EWRAP + i["account_id"].encode()
+        env2 = H(e["envelope_under_ewrap_ad_hex"])
+        if ad2.hex() != e["ewrap_ad_hex"] or env2 == env or aead_open(env2[24:], ad2, env2[:24], wk) != seed or aead_open(env[24:], ad2, env[:24], wk) is not None:
+            fail(f"{v['id']}: E_wrap の AD との違い")
+    else:
+        env = H(i["envelope_hex"])
+        ad = (AD_ADMIN if i["open_with_ad"] == "admin_sign" else AD_EWRAP) + i["account_id"].encode()
+        if aead_open(env[24:], ad, env[:24], H(i["wrap_key_hex"])) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+
+# auth_challenge(偽ソルト)
+for v in docs["auth_challenge"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    salt = gh(b"GKX-FAKESALT-v1" + i["member_id"].encode(), 16, H(i["server_secret_hex"]))
+    if salt.hex() != e["kdf_salt_hex"] or base64.b64encode(salt).decode() != e["kdf_salt_b64"]:
+        fail(f"{v['id']}: 偽ソルト")
 
 # item_aead
 for v in docs["item_aead"]["vectors"]:

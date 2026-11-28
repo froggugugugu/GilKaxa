@@ -28,9 +28,13 @@ CREATE TABLE member (
   kdf_params          TEXT NOT NULL,        -- JSON: {"alg":"argon2id13","opslimit":N,"memlimit":N}
   e_wrap_personal_sk  BLOB NOT NULL,        -- AK 由来の鍵で暗号化した個人秘密鍵(nonce ‖ ct ‖ tag)
   approval_sig        BLOB,                 -- 管理者の署名。未承認は NULL
+  admin_sign_wrap     BLOB,                 -- 管理者署名鍵(Ed25519 の種)を wrapKey で包んだ封筒(nonce ‖ ct ‖ tag、AD は "GKX-ADMINSIGN-v1" ‖ accountId)。管理者だけが値を持つ
   created_at          INTEGER NOT NULL,
-  status              TEXT NOT NULL CHECK (status IN ('pending', 'active', 'disabled'))
+  status              TEXT NOT NULL CHECK (status IN ('pending', 'active', 'disabled')),
+  CHECK (role = 'admin' OR admin_sign_wrap IS NULL)
 ) STRICT;
+-- 管理者は 1 家庭 1 人(A-01)。サービスの検査に加え、DB でも 2 人目の admin を拒否する。
+CREATE UNIQUE INDEX member_single_admin ON member (role) WHERE role = 'admin';
 
 CREATE TABLE device (
   id         TEXT PRIMARY KEY,
@@ -44,10 +48,13 @@ CREATE INDEX device_member ON device (member_id);
 
 CREATE TABLE invite (
   token_hash  BLOB PRIMARY KEY,             -- SHA-256(トークン) 32B。平文は保存しない
-  created_by  TEXT REFERENCES member (id),  -- 【仮定】NULL = サーバー CLI による最初の管理者招待(ブートストラップ)
+  role        TEXT NOT NULL CHECK (role IN ('admin', 'member')), -- redeem で作るメンバーの役割。admin はサーバーが初回起動で 1 件だけ発行する
+  created_by  TEXT REFERENCES member (id),  -- 【仮定】NULL = サーバーが初回起動で発行した最初の管理者招待(ブートストラップ)
   expires_at  INTEGER NOT NULL,
   used_at     INTEGER                       -- 使い切り。NULL = 未使用
 ) STRICT;
+-- 未使用の admin 招待は同時に 1 件まで(A-01。管理者が居るかの検査はサービスと member_single_admin が受け持つ)。
+CREATE UNIQUE INDEX invite_single_open_admin ON invite (role) WHERE role = 'admin' AND used_at IS NULL;
 
 CREATE TABLE vault (
   id         TEXT PRIMARY KEY,

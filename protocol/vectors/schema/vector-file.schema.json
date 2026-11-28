@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "format_version": { "const": 1 },
-    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation"] },
+    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation"] },
     "description": { "type": "string", "minLength": 1 },
     "encoding": { "type": "string", "minLength": 1 },
     "source": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -24,6 +24,8 @@
     { "if": { "properties": { "kind": { "const": "request_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/request_signature" } } } } },
     { "if": { "properties": { "kind": { "const": "enroll_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/enroll_signature" } } } } },
     { "if": { "properties": { "kind": { "const": "e_wrap" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/e_wrap" } } } } },
+    { "if": { "properties": { "kind": { "const": "admin_sign_wrap" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/admin_sign_wrap" } } } } },
+    { "if": { "properties": { "kind": { "const": "auth_challenge" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/auth_challenge" } } } } },
     { "if": { "properties": { "kind": { "const": "item_aead" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/item_aead" } } } } },
     { "if": { "properties": { "kind": { "const": "seal" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/seal" } } } } },
     { "if": { "properties": { "kind": { "const": "version_sequence" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/version_sequence" } } } } },
@@ -176,6 +178,79 @@
           }
         }
       ]
+    },
+    "admin_sign_wrap": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "required": ["mode"],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": { "const": "wrap" },
+            "input": {
+              "type": "object",
+              "required": ["wrap_key_hex", "account_id", "admin_sign_seed_hex", "wrap_nonce_hex"],
+              "additionalProperties": false,
+              "properties": {
+                "wrap_key_hex": { "$ref": "#/$defs/hex32" },
+                "account_id": { "$ref": "#/$defs/uuid" },
+                "admin_sign_seed_hex": { "$ref": "#/$defs/hex32" },
+                "wrap_nonce_hex": { "type": "string", "pattern": "^[0-9a-f]{48}$" }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "required": ["admin_sign_pk_hex", "ad_hex", "admin_sign_wrap_hex", "admin_sign_wrap_b64", "ewrap_ad_hex", "envelope_under_ewrap_ad_hex"],
+              "additionalProperties": false,
+              "properties": {
+                "admin_sign_pk_hex": { "$ref": "#/$defs/hex32" },
+                "ad_hex": { "$ref": "#/$defs/hex" },
+                "admin_sign_wrap_hex": { "type": "string", "pattern": "^([0-9a-f]{2}){72}$" },
+                "admin_sign_wrap_b64": { "$ref": "#/$defs/b64" },
+                "ewrap_ad_hex": { "$ref": "#/$defs/hex" },
+                "envelope_under_ewrap_ad_hex": { "type": "string", "pattern": "^([0-9a-f]{2}){72}$" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": { "const": "open_fails" },
+            "input": {
+              "type": "object",
+              "required": ["wrap_key_hex", "envelope_hex", "account_id", "open_with_ad"],
+              "additionalProperties": false,
+              "properties": {
+                "wrap_key_hex": { "$ref": "#/$defs/hex32" },
+                "envelope_hex": { "$ref": "#/$defs/hex" },
+                "account_id": { "$ref": "#/$defs/uuid" },
+                "open_with_ad": { "enum": ["admin_sign", "ewrap"] }
+              }
+            },
+            "expected": { "type": "object", "required": ["opens"], "additionalProperties": false, "properties": { "opens": { "const": false } } }
+          }
+        }
+      ]
+    },
+    "auth_challenge": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["server_secret_hex", "member_id"],
+          "additionalProperties": false,
+          "properties": { "server_secret_hex": { "$ref": "#/$defs/hex32" }, "member_id": { "$ref": "#/$defs/uuid" } }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["message_hex", "kdf_salt_hex", "kdf_salt_b64"],
+          "additionalProperties": false,
+          "properties": {
+            "message_hex": { "$ref": "#/$defs/hex" },
+            "kdf_salt_hex": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+            "kdf_salt_b64": { "type": "string", "pattern": "^[A-Za-z0-9+/]{22}==$" }
+          }
+        }
+      }
     },
     "item_aead": {
       "allOf": [{ "$ref": "#/$defs/vector_base" }],

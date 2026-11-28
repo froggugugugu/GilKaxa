@@ -23,3 +23,10 @@ make vectors-check       # 再生成の一致 + JSON Schema 検証 + 別経路�
 - エラーは常に `{"error":{"code","message"}}`(JSON)。409 は `latest`(最新版)、426 は `proto` / `min_proto`、403 は `error.code` で理由(`viewer_cannot_write` など)を返す。
 - `X-GK-Proto` は `GET /v1/hello` 以外で必須。現行と一つ前を受理し、それ以外・欠落・非整数は 426。
 - 認証が「端末署名」の操作は、canonical `method \n path+query \n sha256(body) hex \n ts \n nonce \n proto` を Ed25519 で署名する。
+
+## 2026-11-28 改訂(Phase 4 で確定)
+
+- 初代管理者: `invite.role`(admin / member)。redeem は招待の role でメンバーを作る。admin の redeem は `admin_sign_wrap` が必須で、状態は最初から `active`。すでに管理者が居れば `409` `admin_exists`。
+- 管理者署名鍵: `member.admin_sign_wrap`(`AdminSignWrap`)を redeem の要求と、enroll-device / `GET /v1/me` の応答に追加(管理者以外の応答は null)。AD の違いはベクタ `admin_sign_wrap` で固定。
+- `POST /v1/auth/challenge` は署名なしで challenge・`kdf_salt`・`kdf_params` を返し、未知のメンバーには決定論的な偽ソルトを返す(ベクタ `auth_challenge`)。
+- 設計書(`output/design/ARCH_GilKaxa.md`)の付録 A.3 に、ベクタで固定した形式の表を足した。ベクタは 10 ファイルになった。
