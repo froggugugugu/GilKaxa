@@ -61,7 +61,10 @@ func RunPurge(ctx context.Context, st *store.Store, clock store.Clock, cfg Purge
 		if res.Nonces, err = q.PurgeNonces(ctx, now.Add(-cfg.NonceMaxAge).Unix()); err != nil {
 			return err
 		}
-		res.OpsEvents, err = q.PurgeOpsEvents(ctx, now.Add(-cfg.OpsEventRetention).Unix())
+		if res.OpsEvents, err = q.PurgeOpsEvents(ctx, now.Add(-cfg.OpsEventRetention).Unix()); err != nil {
+			return err
+		}
+		_, err = q.PurgeAuthChallenges(ctx) // 期限切れの認証チャレンジ(件数は報告しない)
 		return err
 	})
 	if err != nil {

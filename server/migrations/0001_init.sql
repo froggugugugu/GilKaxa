@@ -115,6 +115,17 @@ CREATE TABLE request_nonce (
 ) STRICT;
 CREATE INDEX request_nonce_ts ON request_nonce (ts);
 
+-- 認証用のチャレンジ(T16)。用途別に保存し(enroll = /v1/auth/challenge、recover = /v1/auth/recovery-challenge)、
+-- 有効期限 120 秒・使い捨て(消費は DELETE)。未知のメンバーのチャレンジは保存しない。
+CREATE TABLE auth_challenge (
+  purpose    TEXT NOT NULL CHECK (purpose IN ('enroll', 'recover')),
+  challenge  BLOB NOT NULL,                 -- 32B 乱数
+  member_id  TEXT NOT NULL REFERENCES member (id),
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (purpose, challenge)
+) STRICT;
+CREATE INDEX auth_challenge_expires ON auth_challenge (expires_at);
+
 -- セルフチェック・バックアップ結果。detail に内容(アイテム名など)を入れない。
 CREATE TABLE ops_event (
   ts     INTEGER NOT NULL,

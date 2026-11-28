@@ -30,6 +30,10 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			if st.LastBackup != nil {
 				last = map[string]any{"ts": st.LastBackup.TS, "ok": st.LastBackup.OK}
 			}
+			var recovery any
+			if st.LastRecovery != nil {
+				recovery = map[string]any{"member_id": st.LastRecovery.MemberID, "device_id": st.LastRecovery.DeviceID, "ts": st.LastRecovery.TS}
+			}
 			members := make([]map[string]any, 0, len(st.Members))
 			for _, m := range st.Members {
 				members = append(members, memberPublicT15(m))
@@ -40,7 +44,7 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"server_id": d.ServerID, "server_version": d.ServerVersion, "schema_version": st.SchemaVersion, "proto": d.Proto,
-				"checks": checks, "last_backup": last, "members": members, "devices": devices,
+				"checks": checks, "last_backup": last, "last_recovery": recovery, "members": members, "devices": devices,
 			})
 		})))
 	}

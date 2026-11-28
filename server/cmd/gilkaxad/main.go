@@ -107,13 +107,20 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 		log.Info("初代管理者の招待を発行し、接続 QR を標準出力に表示しました(再表示はできません)", "server_id", serverID)
 	}
 
-	// 5. 署名認証(全モジュールで 1 つを共用)→ バージョン交換 → ルーター(T12〜T17)
+	// 5. 署名認証(全モジュールで 1 つを共用)→ バージョン交換 → ルーター(T12〜T18)
 	a := auth.New(auth.Config{Store: st, Clock: clock, Logger: log})
 	od := api.OnboardingDeps{
 		Members: service.NewMemberService(st, clock),
 		Invites: service.NewInviteService(st, clock, nil),
 		Auth:    a, Clock: clock,
 	}
+	// 偽ソルト・偽 recovery_wrap の鍵(初回起動で作り DATA_DIR/server_secret に 0600 で置く)
+	secret, err := ops.LoadOrCreateServerSecret(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	ed := api.EnrollDeps{Enroll: service.NewEnrollService(st, clock), Auth: a, Secret: secret, Clock: clock}
+	ds := service.NewDeviceService(st)
 	handler := api.NewRouter(api.Deps{
 		Proto: protoCurrent, MinProto: protoMin,
 		ServerID: serverID, ServerVersion: serverVersion, Logger: log,
@@ -122,6 +129,10 @@ func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer,
 		api.AdminMembersModule(od),
 		api.SyncModule(service.NewSyncService(st), a, log),
 		api.ItemsModule(service.NewItemService(st), a, log),
+		api.AuthEnrollModule(ed),
+		api.MeModule(ed),
+		api.AdminDevicesModule(ds, a),
+		api.AdminStatusModule(ds, a),
 	)
 
 	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと。ctx の終了で止める)。

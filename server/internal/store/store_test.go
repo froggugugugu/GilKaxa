@@ -52,6 +52,7 @@ var wantTables = map[string][]string{
 	"change_log":     {"seq*1", "vault_id", "kind", "ref"},
 	"request_nonce":  {"device_id*1", "nonce*2", "ts"},
 	"ops_event":      {"ts", "kind", "detail"},
+	"auth_challenge": {"purpose*1", "challenge*2", "member_id", "expires_at"},
 }
 
 func TestSchemaMatchesAppendixC(t *testing.T) {

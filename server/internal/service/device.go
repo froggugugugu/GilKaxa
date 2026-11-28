@@ -82,12 +82,23 @@ type StatusCheck struct {
 	Detail string
 }
 
+// OpsMemberRecovered は復旧(recover の成功)の ops_event.kind。detail は "member_id=<uuid> device_id=<uuid>" だけ。
+const OpsMemberRecovered = "member_recovered"
+
+// StatusRecovery は直近の復旧(管理者への通知。承認は要らない)。
+type StatusRecovery struct {
+	TS       int64
+	MemberID string
+	DeviceID string
+}
+
 // AdminStatus は GET /v1/admin/status の中身。暗号文・鍵の包みは取得すらしない(Members は store.Member のまま
 // 返るので、API 層が公開フィールドだけに絞る)。
 type AdminStatus struct {
 	SchemaVersion int
 	Checks        []StatusCheck
 	LastBackup    *StatusCheck
+	LastRecovery  *StatusRecovery
 	Members       []store.Member
 	Devices       []store.Device
 }
@@ -113,6 +124,14 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 	}
 	out.Checks = []StatusCheck{}
 	for _, e := range evs { // 新しい順
+		if e.Kind == OpsMemberRecovered {
+			if out.LastRecovery == nil {
+				if r, ok := parseRecoveryDetail(e); ok {
+					out.LastRecovery = &r
+				}
+			}
+			continue
+		}
 		base, ok := strings.CutSuffix(e.Kind, "_failed")
 		if base != "self_check" && base != "backup" {
 			continue
@@ -138,4 +157,17 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 		out.Devices = append(out.Devices, ds...)
 	}
 	return out, nil
+}
+
+// parseRecoveryDetail は "member_id=<uuid> device_id=<uuid>" を読む。形が違えば ok=false。
+func parseRecoveryDetail(e store.OpsEvent) (StatusRecovery, bool) {
+	rest, ok := strings.CutPrefix(e.Detail, "member_id=")
+	if !ok {
+		return StatusRecovery{}, false
+	}
+	mid, did, ok := strings.Cut(rest, " device_id=")
+	if !ok || mid == "" || did == "" {
+		return StatusRecovery{}, false
+	}
+	return StatusRecovery{TS: e.TS, MemberID: mid, DeviceID: did}, true
 }

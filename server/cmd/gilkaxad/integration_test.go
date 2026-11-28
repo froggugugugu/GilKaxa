@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,8 +29,11 @@ type actor struct {
 	memberID, deviceID, vID string
 	pub                     ed25519.PublicKey
 	priv                    ed25519.PrivateKey
-	clock                   store.Clock
-	client                  *http.Client
+	// account_auth(パスワード由来)と recovery_auth(復旧コード由来)の鍵
+	authPub, recPub   ed25519.PublicKey
+	authPriv, recPriv ed25519.PrivateKey
+	clock             store.Clock
+	client            *http.Client
 }
 
 func newUUID(t *testing.T) string {
@@ -56,9 +61,11 @@ func newActor(t *testing.T, addr string, clock store.Clock) *actor {
 	if err != nil {
 		t.Fatal(err)
 	}
+	apub, apriv, _ := ed25519.GenerateKey(rand.Reader)
+	rpub, rpriv, _ := ed25519.GenerateKey(rand.Reader)
 	return &actor{
 		t: t, addr: addr, memberID: newUUID(t), deviceID: newUUID(t), vID: newUUID(t),
-		pub: pub, priv: priv, clock: clock,
+		pub: pub, priv: priv, clock: clock, authPub: apub, authPriv: apriv, recPub: rpub, recPriv: rpriv,
 		client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}},
 	}
 }
@@ -94,9 +101,9 @@ func (a *actor) redeem(token string, admin bool) (int, []byte) {
 	a.t.Helper()
 	req := map[string]any{
 		"member_id": a.memberID, "display_name": "テスト",
-		"personal_pk": randB64(a.t, 32), "account_auth_pk": randB64(a.t, 32), "kdf_salt": randB64(a.t, 16),
+		"personal_pk": randB64(a.t, 32), "account_auth_pk": b64(a.authPub), "kdf_salt": randB64(a.t, 16),
 		"kdf_params":         map[string]any{"alg": "argon2id13", "opslimit": 2, "memlimit": 67108864},
-		"e_wrap_personal_sk": randB64(a.t, 72), "recovery_wrap": randB64(a.t, 72), "recovery_auth_pk": randB64(a.t, 32),
+		"e_wrap_personal_sk": randB64(a.t, 72), "recovery_wrap": randB64(a.t, 72), "recovery_auth_pk": b64(a.recPub),
 		"device":         map[string]any{"id": a.deviceID, "sign_pk": base64.StdEncoding.EncodeToString(a.pub), "name": "端末"},
 		"personal_vault": map[string]any{"id": a.vID, "meta_blob": randB64(a.t, 40), "wrapped_vk": randB64(a.t, 80)},
 	}
@@ -106,6 +113,65 @@ func (a *actor) redeem(token string, admin bool) (int, []byte) {
 	}
 	body, _ := json.Marshal(req)
 	return a.do("POST", "/v1/invites/"+token+"/redeem", body)
+}
+
+func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+// post は署名ヘッダなしの要求(/v1/auth/*)を送る。
+func (a *actor) post(path string, body any) (int, []byte) {
+	a.t.Helper()
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequest("POST", "https://"+a.addr+path, bytes.NewReader(b))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	req.Header.Set(auth.HeaderProto, "1")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.client.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
+func jsonMap(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("JSON でない: %s", b)
+	}
+	return m
+}
+
+// enrollDevice は dev(新しい端末の鍵を持つ actor)を a のメンバーとして challenge → enroll-device で登録する。
+func (a *actor) enrollDevice(dev *actor, signer ed25519.PrivateKey) (int, []byte) {
+	a.t.Helper()
+	code, body := a.post("/v1/auth/challenge", map[string]string{"member_id": a.memberID})
+	wantStatus(a.t, "challenge", code, 200, body)
+	chal := jsonMap(a.t, body)["challenge"].(string)
+	sig := ed25519.Sign(signer, auth.EnrollMessage(a.memberID, chal, dev.deviceID, b64(dev.pub)))
+	return a.post("/v1/auth/enroll-device", map[string]any{
+		"member_id": a.memberID, "challenge": chal, "signature": b64(sig),
+		"device": map[string]any{"id": dev.deviceID, "sign_pk": b64(dev.pub), "name": "別の端末"},
+	})
+}
+
+// recoverWith は復旧コードの鍵で署名して recover し、新しい account_auth 鍵を newAuth に設定する。
+func (a *actor) recoverWith(dev *actor, newAuthPub ed25519.PublicKey) (int, []byte) {
+	a.t.Helper()
+	code, body := a.post("/v1/auth/recovery-challenge", map[string]string{"member_id": a.memberID})
+	wantStatus(a.t, "recovery-challenge", code, 200, body)
+	chal := jsonMap(a.t, body)["challenge"].(string)
+	salt, ewrap := randB64(a.t, 16), randB64(a.t, 72)
+	canon := auth.CredentialsCanonical(salt, "argon2id13", 2, 67108864, b64(newAuthPub), ewrap, "")
+	sig := ed25519.Sign(a.recPriv, auth.RecoverMessage(a.memberID, chal, dev.deviceID, b64(dev.pub), canon))
+	return a.post("/v1/auth/recover", map[string]any{
+		"member_id": a.memberID, "challenge": chal, "signature": b64(sig),
+		"device":      map[string]any{"id": dev.deviceID, "sign_pk": b64(dev.pub), "name": "復旧した端末"},
+		"credentials": map[string]any{"kdf_salt": salt, "kdf_params": map[string]any{"alg": "argon2id13", "opslimit": 2, "memlimit": 67108864}, "account_auth_pk": b64(newAuthPub), "e_wrap_personal_sk": ewrap},
+	})
 }
 
 func wantStatus(t *testing.T, step string, got, want int, body []byte) {
@@ -238,11 +304,130 @@ func TestIntegrationOnboardingSyncAndConflict(t *testing.T) {
 		t.Fatalf("履歴が 2 件でない: %s", body)
 	}
 
-	// 未実装(T16 / T18)のルートは存在しない
-	code, _ = admin.do("GET", "/v1/admin/status", nil)
-	if code != 404 && code != 405 {
-		t.Fatalf("T18 は未実装のはず: %d", code)
+	// 管理状態(T18)は管理者だけが読める
+	code, body = admin.do("GET", "/v1/admin/status", nil)
+	wantStatus(t, "admin status", code, 200, body)
+	code, body = member.do("GET", "/v1/admin/status", nil)
+	wantStatus(t, "member は admin status を読めない", code, 403, body)
+}
+
+// 新端末登録 → /me → 復旧コードでの復旧 → 資格情報の変更 → 管理者への通知 → 端末の無効化(T16 + T18 の配線)。
+func TestIntegrationEnrollRecoverCredentialsAndRevoke(t *testing.T) {
+	var info ops.ConnectInfo
+	connectInfoHook = func(i ops.ConnectInfo) { info = i }
+	defer func() { connectInfoHook = nil }()
+	dataDir := t.TempDir()
+	clock := store.ClockFunc(time.Now)
+	in := startWithClock(t, dataDir, clock)
+	defer in.stop()
+
+	// サーバーの秘密は初回起動で作られ、0600 で DATA_DIR に置かれる
+	if fi, err := os.Stat(filepath.Join(dataDir, ops.ServerSecretFile)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("server_secret: %v %v", err, fi)
 	}
+
+	// 1. admin が redeem(account_auth と recovery_auth は本物の鍵)
+	admin := newActor(t, in.addr, clock)
+	code, body := admin.redeem(info.InviteToken, true)
+	wantStatus(t, "admin redeem", code, 201, body)
+
+	// 2. 別の端末で challenge → enroll-device(admin のパスワードの署名)。E_wrap と admin_sign_wrap が返る
+	adminDev2 := newActor(t, in.addr, clock)
+	adminDev2.memberID = admin.memberID
+	code, body = admin.enrollDevice(adminDev2, admin.authPriv)
+	wantStatus(t, "enroll-device", code, 200, body)
+	if r := jsonMap(t, body); r["e_wrap_personal_sk"] == nil || r["admin_sign_wrap"] == nil {
+		t.Fatalf("enroll-device の応答: %s", body)
+	}
+	// 署名の鍵が違えば 401(レート制限の対象)
+	adminDev3 := newActor(t, in.addr, clock)
+	adminDev3.memberID = admin.memberID
+	code, body = admin.enrollDevice(adminDev3, member0(t).authPriv)
+	wantStatus(t, "誤ったパスワードでの enroll-device", code, 401, body)
+
+	// 3. /me
+	code, body = adminDev2.do("GET", "/v1/me", nil)
+	wantStatus(t, "/me", code, 200, body)
+	if me := jsonMap(t, body); me["member"].(map[string]any)["id"] != admin.memberID || me["device"].(map[string]any)["id"] != adminDev2.deviceID {
+		t.Fatalf("/me: %s", body)
+	}
+
+	// member を招待・登録・承認する
+	code, body = admin.do("POST", "/v1/admin/invites", nil)
+	wantStatus(t, "member 招待", code, 201, body)
+	member := newActor(t, in.addr, clock)
+	code, body = member.redeem(jsonMap(t, body)["token"].(string), false)
+	wantStatus(t, "member redeem", code, 201, body)
+	ab, _ := json.Marshal(map[string]string{"approval_sig": randB64(t, 64)})
+	code, body = admin.do("POST", "/v1/admin/members/"+member.memberID+"/approve", ab)
+	wantStatus(t, "承認", code, 200, body)
+
+	// 4. RC で recover → 新しいパスワードで enroll-device が通り、旧パスワードでは通らない
+	recDev := newActor(t, in.addr, clock)
+	recDev.memberID = member.memberID
+	newAuthPub, newAuthPriv, _ := ed25519.GenerateKey(rand.Reader)
+	code, body = member.recoverWith(recDev, newAuthPub)
+	wantStatus(t, "recover", code, 200, body)
+	enrolled := newActor(t, in.addr, clock)
+	enrolled.memberID = member.memberID
+	code, body = member.enrollDevice(enrolled, newAuthPriv)
+	wantStatus(t, "新しいパスワードでの enroll-device", code, 200, body)
+	stale := newActor(t, in.addr, clock)
+	stale.memberID = member.memberID
+	code, body = member.enrollDevice(stale, member.authPriv)
+	wantStatus(t, "旧パスワードでの enroll-device", code, 401, body)
+	// 復旧した端末は /me が読める
+	code, body = recDev.do("GET", "/v1/me", nil)
+	wantStatus(t, "復旧した端末の /me", code, 200, body)
+
+	// 5. PUT /v1/me/credentials: 端末署名 + 旧パスワードの証明が通り、証明が無ければ拒否される
+	nPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	salt, ewrap := randB64(t, 16), randB64(t, 72)
+	creds := map[string]any{"kdf_salt": salt, "kdf_params": map[string]any{"alg": "argon2id13", "opslimit": 2, "memlimit": 67108864}, "account_auth_pk": b64(nPub), "e_wrap_personal_sk": ewrap}
+	canon := auth.CredentialsCanonical(salt, "argon2id13", 2, 67108864, b64(nPub), ewrap, "")
+	put := func(sig string) (int, []byte) {
+		b := map[string]any{"credentials": creds}
+		if sig != "" {
+			b["current_auth_sig"] = sig
+		}
+		raw, _ := json.Marshal(b)
+		return recDev.do("PUT", "/v1/me/credentials", raw)
+	}
+	code, body = put("")
+	wantStatus(t, "証明なしの PUT", code, 400, body)
+	code, body = put(b64(ed25519.Sign(member.authPriv, auth.CredChangeMessage(member.memberID, recDev.deviceID, canon, "")))) // 旧(復旧前)のパスワード
+	wantStatus(t, "古いパスワードの証明", code, 403, body)
+	code, body = put(b64(ed25519.Sign(newAuthPriv, auth.CredChangeMessage(member.memberID, recDev.deviceID, canon, ""))))
+	wantStatus(t, "PUT credentials", code, 200, body)
+
+	// 6. admin status に直近の復旧が出る
+	code, body = admin.do("GET", "/v1/admin/status", nil)
+	wantStatus(t, "admin status", code, 200, body)
+	lr, _ := jsonMap(t, body)["last_recovery"].(map[string]any)
+	if lr == nil || lr["member_id"] != member.memberID || lr["device_id"] != recDev.deviceID {
+		t.Fatalf("last_recovery: %s", body)
+	}
+
+	// 7. revoke の後、その端末の sync は 401
+	code, body = recDev.do("GET", "/v1/sync?since=0", nil)
+	wantStatus(t, "revoke 前の sync", code, 200, body)
+	code, body = admin.do("POST", "/v1/admin/devices/"+recDev.deviceID+"/revoke", nil)
+	wantStatus(t, "revoke", code, 200, body)
+	code, body = recDev.do("GET", "/v1/sync?since=0", nil)
+	wantStatus(t, "revoke 後の sync", code, 401, body)
+	if !strings.Contains(string(body), "device_revoked") {
+		t.Fatalf("revoke 後の理由: %s", body)
+	}
+	// 他の端末(enroll-device で登録した端末)は影響を受けない
+	code, body = enrolled.do("GET", "/v1/sync?since=0", nil)
+	wantStatus(t, "別の端末の sync", code, 200, body)
+}
+
+// member0 は誤った鍵の署名を作るための使い捨ての鍵だけを持つ actor。
+func member0(t *testing.T) *actor {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	return &actor{authPriv: priv}
 }
 
 // startWithClock は時計を注入して run を起動する(待受アドレスはログから取る)。
