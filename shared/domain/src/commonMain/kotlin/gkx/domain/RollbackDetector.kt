@@ -32,6 +32,9 @@ class ItemHistory {
 
     val knownVersion: Long get() = versions.lastOrNull()?.version ?: 0L
 
+    /** [seq] より前にサーバーが採番した版のうち最大の版番号(無ければ 0)。 */
+    private fun knownVersionBefore(seq: Long): Long = versions.filter { it.seq < seq }.maxOfOrNull { it.version } ?: 0L
+
     /** 版の昇順の一覧(コピー)。 */
     val all: List<ItemVersion> get() = versions.toList()
 
@@ -44,7 +47,8 @@ class ItemHistory {
             return if (same == received) ApplyOutcome.Duplicate
             else ApplyOutcome.RollbackWarning("版 ${received.version} が既知と異なる内容で再配信された")
         }
-        return when (RollbackDetector.check(knownVersion, cursor, received.version, received.seq)) {
+        // 逆行の基準はサーバーの seq。自分より新しい seq で先に取り込んだ版(409 の最新など)は逆行の証拠にしない。
+        return when (RollbackDetector.check(knownVersionBefore(received.seq), cursor, received.version, received.seq)) {
             SyncAction.APPLY -> {
                 versions += received
                 versions.sortBy { it.version }
@@ -58,6 +62,7 @@ class ItemHistory {
     /**
      * 競合(409)で返った最新版を履歴として取り込む(M1: LWW。FR-008)。
      * 通常の [offer] と同じ検査を通すので、既知より古い「最新」は適用されない。
+     * 取り込んだ最新版は、その後 pull で届く中間版(より小さい版・より小さい seq)を妨げない。
      */
     fun absorbLatest(latest: ItemVersion, cursor: Long): ApplyOutcome = offer(latest, cursor)
 }

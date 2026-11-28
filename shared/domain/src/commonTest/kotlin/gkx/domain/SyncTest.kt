@@ -214,4 +214,16 @@ class VersionLedgerTest {
         assertEquals(a.all, b.all)
         assertEquals(listOf(1L, 2L, 3L), a.all.map { it.version }, "上書きされた版 2 も履歴に残る")
     }
+
+    @Test
+    fun intermediateVersionsAfterAbsorbingFarAheadLatestAreStillApplied() {
+        val h = ItemHistory()
+        assertEquals(ApplyOutcome.Applied, h.offer(ItemVersion(1, 1, byteArrayOf(1)), 0))
+        // 409 で最新(v5/seq5)だけ先に取り込む。カーソルは 1 のまま
+        assertEquals(ApplyOutcome.Applied, h.absorbLatest(ItemVersion(5, 5, byteArrayOf(5)), 1))
+        // 次の pull で中間版が届く(seq が小さい)。逆行ではない
+        for (v in 2L..4L) assertEquals(ApplyOutcome.Applied, h.offer(ItemVersion(v, v, byteArrayOf(v.toByte())), 1), "v$v")
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), h.all.map { it.version })
+        assertEquals(ApplyOutcome.Duplicate, h.offer(ItemVersion(5, 5, byteArrayOf(5)), 1))
+    }
 }
