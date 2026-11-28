@@ -6,7 +6,13 @@
 # Go ツールチェーンの固定タグ(S-5 で確定。Dockerfile は同じイメージを digest 固定)
 GO_IMAGE   ?= golang:1.26.11-bookworm
 SERVER_DIR := server
-DOCKER_GO  := docker run --rm -v "$(CURDIR)/$(SERVER_DIR)":/src -w /src $(GO_IMAGE)
+# リポジトリ全体を読み取り専用で /repo に、server/ だけを書き込み可で /repo/server に重ねる。
+# テストが ../../../protocol/vectors/ の原本を読むため。go のビルド / モジュールキャッシュはコンテナ内(書込可)に置かれる。
+DOCKER_GO  := docker run --rm -v "$(CURDIR)":/repo:ro -v "$(CURDIR)/$(SERVER_DIR)":/repo/$(SERVER_DIR) -w /repo/$(SERVER_DIR) $(GO_IMAGE)
+# go test -fuzz は 1 パッケージ・1 ターゲットしか指定できない(上書き: make server-fuzz FUZZ_PKG=... FUZZ_TARGET=...)
+FUZZ_PKG    ?= ./internal/auth
+FUZZ_TARGET ?= FuzzParseHeaders
+FUZZ_TIME   ?= 30s
 
 .PHONY: help check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz
 
@@ -38,7 +44,7 @@ server-vet:
 server-build:
 	$(call require_server,server-build)
 	@for arch in amd64 arm64; do \
-	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /src/dist/gilkaxa-linux-$$arch ./cmd/gilkaxad" || exit 1; \
+	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /repo/$(SERVER_DIR)/dist/gilkaxa-linux-$$arch ./cmd/gilkaxad" || exit 1; \
 	done
 
 server-image:
@@ -51,7 +57,7 @@ server-up:
 
 server-fuzz:
 	$(call require_server,server-fuzz)
-	$(DOCKER_GO) go test -run '^$$' -fuzz . -fuzztime 30s ./...
+	$(DOCKER_GO) go test -run '^$$' -fuzz '^$(FUZZ_TARGET)$$' -fuzztime $(FUZZ_TIME) $(FUZZ_PKG)
 
 # --- protocol/(HTTP 契約とテストベクタ。Docker のみで動く。イメージのタグは固定) ---
 OPENAPI_IMAGE ?= openapitools/openapi-generator-cli:v7.12.0

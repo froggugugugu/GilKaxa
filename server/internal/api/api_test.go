@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -64,18 +63,10 @@ func TestHello(t *testing.T) {
 }
 
 func TestProtoVectors(t *testing.T) {
-	// make server-test は server/ だけを Docker にマウントするため、ベクタの写しを testdata に置く。
-	// 原本(protocol/vectors/)が見えるとき(ホスト実行)は一致を検査し、ずれを検出する。
-	raw, err := os.ReadFile("testdata/proto_negotiation.json")
+	// make server-test はリポジトリ全体を読み取り専用でマウントするので、原本を直接読む。
+	raw, err := os.ReadFile("../../../protocol/vectors/proto_negotiation.json")
 	if err != nil {
 		t.Fatal(err)
-	}
-	if orig, err := os.ReadFile("../../../protocol/vectors/proto_negotiation.json"); err == nil {
-		if !bytes.Equal(orig, raw) {
-			t.Fatal("testdata/proto_negotiation.json が protocol/vectors/ の原本とずれている。コピーし直すこと")
-		}
-	} else {
-		t.Log("原本が見えない(Docker 実行)ため写しだけで検証")
 	}
 	var f struct {
 		Vectors []struct {
