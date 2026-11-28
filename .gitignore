@@ -23,3 +23,9 @@ xcuserdata/
 .DS_Store
 .idea/
 local.properties
+
+# --- KMP / libsodium ネイティブビルド(shared/crypto/native/build-libsodium.sh が生成) ---
+.kotlin/
+shared/crypto/native/downloads/
+shared/crypto/native/work/
+shared/crypto/native/out/

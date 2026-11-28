@@ -1,0 +1,10 @@
+# 版の集約(NFR-011: 依存は gradle.lockfile でも固定する)
+[versions]
+kotlin = "2.4.21"
+jna = "5.19.1"
+
+[libraries]
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+
+[plugins]
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
