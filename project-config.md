@@ -81,42 +81,53 @@ flowchart LR
 
 | カテゴリ         | 技術                                          |
 | ---------------- | --------------------------------------------- |
-| フレームワーク   | <!-- 例: React 19, TypeScript 5.x, Vite 7 --> |
-| スタイリング     | <!-- 例: Tailwind CSS 4, shadcn/ui -->         |
-| 状態管理         | <!-- 例: Zustand 5 -->                         |
-| バリデーション   | <!-- 例: Zod 3.x -->                           |
-| ルーティング     | <!-- 例: React Router DOM 7 -->                |
-| アイコン         | <!-- 例: lucide-react -->                      |
-| コード品質       | <!-- 例: Biome 2.x / ESLint 9 -->              |
-| 依存方向チェック | <!-- 例: dependency-cruiser 17 / なし -->       |
-| Git Hooks        | <!-- 例: husky 9, lint-staged 16 / なし -->     |
-| テスト           | <!-- 例: Vitest 4, Playwright 1.x -->          |
+| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.11-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS) |
+| HTTP サーバー   | Go 標準の `net/http`(ServeMux のメソッド付きパターン)。TLS 1.3 以上(`ops.ServerTLSConfig`) |
+| 暗号            | libsodium 1.0.22(公式 tarball を minisign 検証して自前ビルド。`shared/crypto/native/build-libsodium.sh`)。JVM は JNA 5.19.1、iOS は cinterop で静的リンク |
+| 状態管理        | Kotlin Coroutines 1.11.0(`StateFlow`) |
+| ローカル DB     | SQLDelight 2.4.1(SQLite。方言は STRICT なし) |
+| サーバー DB     | SQLite: `modernc.org/sqlite` v1.63.0(CGO なし) |
+| ネットワーク(共通部) | Ktor 3.6.2(`ktor-client-okhttp` / `ktor-client-darwin`) |
+| 暗号化バックアップ | `filippo.io/age` v1.3.2 |
+| 招待・復旧の QR | `rsc.io/qr` v0.2.0 |
+| 契約            | OpenAPI 3(`protocol/openapi.yaml`。検証に `openapi-generator-cli` 7.12.0) |
+| テストベクタ生成 | Python 3.13 + PyNaCl 1.5.0(`protocol/vectors/generate.py`) |
+| 依存の固定      | 版の集約は `gradle/libs.versions.toml`。ロックは各モジュールの `gradle.lockfile`(`shared/*/`)。Go は `server/go.sum` |
+| 配備            | Tailscale `tailscale/tailscale:v1.92.5`(compose のサイドカー)と gilkaxad の 2 コンテナ(`server/compose.yaml`) |
+| コード品質      | `go vet` と `govulncheck`(`make server-vet`) |
+| 依存方向チェック | `tools/check-layers.sh`(UI から暗号への import)と Gradle の `checkLayers`(`build.gradle.kts`) |
+| Git Hooks       | §9 を参照(M1 のリポジトリ側には未設定) |
+| テスト          | Go: `go test` と `go test -fuzz`。KMP: `./gradlew allTests`(JVM と iOS シミュレータ)。ベクタ: `make vectors-check` |
 
 ---
 
 ## 3. コマンド <!-- 必須 -->
 
-<!-- プロジェクトの開発・テスト・ビルドコマンドを記入 -->
-<!-- `<pm>` をプロジェクトのパッケージマネージャーに置き換えること -->
-
-**パッケージマネージャー参考:**
-
-| ツール | 実行コマンド | インストール | 備考 |
-| --- | --- | --- | --- |
-| npm | `npm run` | `npm install` | Node.js 標準 |
-| yarn | `yarn` | `yarn` | yarn は `run` 省略可 |
-| pnpm | `pnpm run` | `pnpm install` | ディスク効率が高い |
-| bun | `bun run` | `bun install` | 高速な代替ランタイム |
+実行はリポジトリルートで行う。Go は Docker の `golang` イメージで動く(ホストに Go は不要)。`server-*` の対象は `server/go.mod` があるときに動く。
 
 ```bash
-<pm> run dev              # 開発サーバー
-<pm> run build            # 本番ビルド
-<pm> run lint             # リント
-<pm> run test             # テスト
-<pm> run test:run         # テスト一回実行
-<pm> run test:coverage    # カバレッジ付きテスト
-# <pm> run e2e            # E2Eテスト（使用する場合）
-# <pm> run depcruise      # 依存方向チェック（使用する場合）
+# 検査・テスト(Docker のみ)
+make check-layers                 # UI から暗号への直接 import の検査
+make test-tools                   # tools/ のテスト(5 件)
+make server-test                  # go test ./...(リポジトリを読み取り専用で /repo にマウント)
+make server-vet                   # go vet + govulncheck
+make server-fuzz FUZZ_PKG=./internal/auth FUZZ_TARGET=FuzzParseHeaders FUZZ_TIME=30s
+
+# ビルド・起動
+make server-build                 # dist/gilkaxad-linux-{amd64,arm64}(CGO なし)
+make server-image                 # buildx で amd64 / arm64 の gilkaxa-server:dev
+make server-up                    # server/compose.yaml を起動(事前に server/.env が必要)
+
+# 契約とテストベクタ(Docker のみ)
+make protocol-validate            # openapi-generator で protocol/openapi.yaml を検証
+make vectors-gen                  # 固定シードでベクタを再生成
+make vectors-check                # 再生成の一致 + JSON Schema + 別経路の libsodium で再検証
+
+# 共通部(KMP。JDK 21 と Xcode が前提)
+shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 を取得・検証・ビルド
+./gradlew allTests                # JVM と iOS シミュレータのテスト
+./gradlew checkLayers             # shared/* のモジュール依存方向の検査
+./gradlew :shared:<m>:dependencies --write-locks   # 依存ロックの更新(<m> = crypto / domain / storage / sync / app / platform / testvectors)
 ```
 
 ---
@@ -369,9 +380,11 @@ output/reports/                ← 人間向けサマリー（Git管理）
 
 <!-- 開発中に発見された問題・注意点をAIが追記する。初期値として既知の問題があれば記入。 -->
 
+落とし穴の一覧は `docs/development-patterns.md` §8(過去の問題事例)に集約する。ここには重複させない。
+
 | 問題 | 原因 | 対策 |
 | ---- | ---- | ---- |
-| <!-- 問題の概要 --> | <!-- 根本原因 --> | <!-- 対策 --> |
+| 落とし穴の詳細 | — | `docs/development-patterns.md` §8 を参照 |
 
 ### フレームワーク固有パターン
 

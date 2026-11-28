@@ -1,63 +1,91 @@
 # アーキテクチャ
 
-> **これはテンプレートです。** セットアップ直後は空の状態です。
-> 以下のいずれかの方法で内容が生成されます:
-> - `/architecture` スキル実行時に自動生成
-> - `/implementing-features` スキル実行時に自動更新
-> - PJMチームのPhase 2で自動生成
->
-> **生成方法**: `project-config.md` セクション4 を基にAIが初期生成する。
-> 以降は実装の変更に応じてAI・人間が協調メンテナンスする。
-
 ## エントリーポイント
 
-<!-- プロジェクトのエントリーポイントとプロバイダー構成を記述 -->
+- **サーバー**: `server/cmd/gilkaxad/main.go`。起動順序は `output/design/ARCH_GilKaxa.md` §11.1 に従う。
+  1. 設定を読む(`server/internal/config`)
+  2. SQLite を開き、マイグレーションを適用する(`server/internal/store`)。`server_id` を用意する
+  3. TLS 証明書を読み込むか初回生成する(`server/internal/ops`)
+  4. 管理者が居ず未使用の admin 招待も無いとき、初回の接続 QR を標準出力に 1 回だけ出す
+  5. 各モジュールを `server/internal/api` のルーターに配線する。ルーターは HTTP の入口
+  6. 削除ジョブ(1 時間ごと)と日次バックアップを起動する
+  7. TLS 1.3 以上で待受する。SIGINT / SIGTERM で停止する
+- `gilkaxad restore` でバックアップからのリストアを行う(`server/cmd/gilkaxad/restore.go`)。
+- **共通部**: エントリーポイントは未実装。iOS の起動は T50 以降。
 
 ## ディレクトリ構成
 
-<!-- project-config.md セクション4.3 を基に詳細化 -->
+```
+server/
+├── cmd/gilkaxad/          # 起動・設定・配線、restore サブコマンド
+├── internal/
+│   ├── api/               # HTTP ハンドラ、ルーター、バージョン交換
+│   ├── service/           # 同期・メンバー・保管庫・復旧のルール
+│   ├── auth/              # 端末署名の検証、リプレイ防止、レート制限
+│   ├── store/             # SQLite 接続、マイグレーション、クエリ
+│   ├── ops/               # バックアップ、削除ジョブ、証明書、QR、初回招待
+│   └── config/            # 環境変数の読み込み
+├── migrations/            # 0001_init.sql(前進のみ)
+├── compose.yaml           # gilkaxad と Tailscale サイドカー
+└── Dockerfile
+shared/
+├── crypto/                # L1 暗号コア(libsodium のラッパー、純粋関数)
+├── domain/                # L2 鍵階層・保管庫・アイテム・版・権限
+├── storage/               # L3 ローカル DB(SQLDelight)
+├── sync/                  # L3 同期エンジン、API クライアント
+├── app/                   # L4 ユースケース(導入・アイテム・管理・復旧)
+├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
+└── testvectors/           # テストベクタの読み込み
+protocol/                  # openapi.yaml、vectors/(契約の一次情報)
+tools/                     # check-layers.sh など
+```
 
-```
-src/
-├── features/          # 機能モジュール
-├── shared/            # 共有レイヤー
-├── infrastructure/    # インフラ層
-├── stores/            # 状態管理
-├── test/              # テストセットアップ
-└── lib/               # ユーティリティ
-```
+共通部の各モジュールは `src/commonMain`、`src/jvmMain`、`src/iosMain` に分かれる。`expect` / `actual` は `platform` と `crypto` にある。
+
+## レイヤーと依存方向
+
+### サーバー(`server/`)
+
+依存方向は上位から下位への一方向。`cmd/gilkaxad` 以外は次の表のとおり。
+
+| パッケージ | 依存してよい対象 |
+| ---------- | ---------------- |
+| `cmd/gilkaxad` | 下記すべて |
+| `internal/api` | `service`、`auth`、`store`(型の参照に限る) |
+| `internal/service` | `store` |
+| `internal/auth` | `store` |
+| `internal/ops` | `store` |
+| `internal/store` | 標準ライブラリと SQLite ドライバのみ |
+
+- `internal/*` に libsodium、AEAD の復号、パスワード関連の依存を入れない。サーバーは平文と鍵を扱わない(ARCH §3.2)。
+- 循環依存は禁止(Go のコンパイラが拒否する)。
+- 依存方向の検査は `go list -deps` で行う。M1 の自動検査は未実装。
+
+### 共通部(`shared/`)
+
+`build.gradle.kts` の `allowedProjectDeps` が正。`./gradlew checkLayers` で検査する。
+
+| モジュール | 依存してよい project |
+| ---------- | -------------------- |
+| `crypto`、`platform`、`testvectors` | なし |
+| `domain` | `crypto`、`platform` |
+| `storage`、`sync` | `domain`、`platform` |
+| `app` | `domain`、`storage`、`sync`、`crypto`、`platform` |
+
+- UI(`apps/`)から `sodium` や `shared.crypto` を直接 import しない。`tools/check-layers.sh` が検査する。
+- 暗号処理は `shared/crypto` の外に書かない。
 
 ## テスト構成
 
-テストはコロケーション方式で各モジュールの `__tests__/` ディレクトリに配置。
-
-<!-- AIが実装状況からテスト一覧を生成・更新する -->
-
-### ストアテスト
-
-| テストファイル | 対象 |
-| -------------- | ---- |
-
-### フィーチャーテスト
-
-| テストファイル | 配置先 | 対象 |
-| -------------- | ------ | ---- |
-
-### 共有レイヤーテスト
-
-| テストファイル | 配置先 | 対象 |
-| -------------- | ------ | ---- |
-
-### E2Eテスト
-
-| テストファイル | 対象 |
-| -------------- | ---- |
+- **サーバー**: テストは対象パッケージと同じディレクトリに `*_test.go` として置く。ファジングは `*_fuzz_test.go`(`internal/auth`、`internal/api` など)。結合テストは `server/cmd/gilkaxad/integration_test.go` と `server/internal/api/*_test.go`(`httptest` と一時 SQLite)。
+- **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/iosTest` に置く。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
+- **ベクタ**: `protocol/vectors/` を Go と Kotlin の両方が読む。ベクタを変えたら両方のテストを実行する。
 
 ## ドキュメント責務
 
-| ファイル                      | 責務                                                   |
-| ----------------------------- | ------------------------------------------------------ |
-| `docs/project.md`             | ルート定義、ストア一覧、コマンド、技術スタック         |
-| `docs/architecture.md`        | ディレクトリ構成、テスト一覧、ドキュメント責務         |
-| `docs/data-model.md`          | スキーマ定義、フィールド仕様、バリデーションルール     |
-| `docs/development-patterns.md`| コード規約、落とし穴、E2Eテストパターン、デザインシステム |
+| ファイル | 責務 |
+| -------- | ---- |
+| `docs/project.md` | 概要、コマンド、技術スタック、API ルーティング、ストア一覧 |
+| `docs/architecture.md` | エントリーポイント、ディレクトリ構成、レイヤー、テスト配置 |
+| `docs/data-model.md` | サーバーとローカルのスキーマ要点、暗号の封筒と AD |
+| `docs/development-patterns.md` | コード規約、落とし穴 |
