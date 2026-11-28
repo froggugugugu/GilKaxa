@@ -28,6 +28,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"gilkaxa/server/internal/service"
 )
 
 // MaxBodyBytes はリクエスト本文の上限(OpenAPI: 1 MiB)。
@@ -42,6 +44,8 @@ type Deps struct {
 	ServerID      string
 	ServerVersion string
 	Logger        *slog.Logger
+	// Restore は系統の識別子(restore_*)の読み出し元。hello が使う。nil なら restore_epoch = 0・全 0 の ID を返す(テスト用)。
+	Restore *service.RestoreService
 }
 
 // Module は mux にルートを足す関数。

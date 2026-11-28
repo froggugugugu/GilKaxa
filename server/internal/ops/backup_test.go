@@ -32,6 +32,9 @@ func newBackupStore(t *testing.T, clk store.Clock) *store.Store {
 	}
 	t.Cleanup(func() { st.Close() })
 	if err := st.Update(ctx, func(q *store.Queries) error {
+		if err := q.EnsureMeta(ctx, "ssssssssssssssssssssssssssssssss", "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", 1); err != nil {
+			return err
+		}
 		if err := q.InsertMember(ctx, store.Member{ID: "m1", DisplayName: canary, Role: "member", PersonalPK: []byte{1}, AccountAuthPK: []byte{2},
 			KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}); err != nil {
 			return err
@@ -141,7 +144,7 @@ func TestRunBackupEncryptsAndRestores(t *testing.T) {
 
 	// 空の DB へリストア → member / vault_key_wrap / item_version が復元される
 	dst := t.TempDir()
-	if err := Restore(identity, res.Path, dst); err != nil {
+	if _, err := Restore(ctx, identity, res.Path, dst, RestoreOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	st2, err := store.Open(ctx, filepath.Join(dst, DBFileName), store.Options{Clock: clk})
@@ -181,7 +184,7 @@ func TestRestoreRefusesExistingDBAndWrongKey(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("EXISTING"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Restore(identity, res.Path, dst); err == nil {
+	if _, err := Restore(ctx, identity, res.Path, dst, RestoreOptions{}); err == nil {
 		t.Fatal("既存 DB があるのに復元できてしまった")
 	}
 	if b, _ := os.ReadFile(existing); string(b) != "EXISTING" {
@@ -190,12 +193,12 @@ func TestRestoreRefusesExistingDBAndWrongKey(t *testing.T) {
 	// -wal だけ残っている場合も拒否
 	dst2 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dst2, DBFileName+"-wal"), []byte("w"), 0o600)
-	if err := Restore(identity, res.Path, dst2); err == nil {
+	if _, err := Restore(ctx, identity, res.Path, dst2, RestoreOptions{}); err == nil {
 		t.Fatal("wal があるのに復元できてしまった")
 	}
 	// 別の鍵では復号できず、DB ファイルも残らない
 	dst3 := t.TempDir()
-	if err := Restore(otherIdentity, res.Path, dst3); err == nil {
+	if _, err := Restore(ctx, otherIdentity, res.Path, dst3, RestoreOptions{}); err == nil {
 		t.Fatal("別の鍵で復号できてしまった")
 	}
 	if _, err := os.Stat(filepath.Join(dst3, DBFileName)); err == nil {
@@ -209,7 +212,7 @@ func TestRestoreRefusesExistingDBAndWrongKey(t *testing.T) {
 	trunc := filepath.Join(t.TempDir(), "t.db.age")
 	_ = os.WriteFile(trunc, b[:len(b)-20], 0o600)
 	dst4 := t.TempDir()
-	if err := Restore(identity, trunc, dst4); err == nil {
+	if _, err := Restore(ctx, identity, trunc, dst4, RestoreOptions{}); err == nil {
 		t.Fatal("切り詰めたファイルを復元できてしまった")
 	}
 	if _, err := os.Stat(filepath.Join(dst4, DBFileName)); err == nil {

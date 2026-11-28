@@ -101,6 +101,7 @@ type AdminStatus struct {
 	LastRecovery  *StatusRecovery
 	Members       []store.Member
 	Devices       []store.Device
+	Restore       RestoreState
 }
 
 // MaxStatusChecks は checks に載せる運用イベントの最大件数。
@@ -116,6 +117,9 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 	var out AdminStatus
 	var err error
 	if out.SchemaVersion, err = q.SchemaVersion(ctx); err != nil {
+		return out, err
+	}
+	if out.Restore, err = readRestore(ctx, q); err != nil {
 		return out, err
 	}
 	evs, err := q.ListOpsEvents(ctx, 0, 1000)

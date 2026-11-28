@@ -122,6 +122,12 @@ func (s *Store) Backup(ctx context.Context, dest string) error {
 	return vacuumInto(ctx, db, dest)
 }
 
+// Checkpoint は WAL を DB 本体へ書き戻して切り詰める(DB ファイルだけを別の場所へ置く前に使う)。
+func (s *Store) Checkpoint(ctx context.Context) error {
+	_, err := s.w.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
+}
+
 // dsn は _pragma 付きの接続文字列を返す(接続ごとに適用される)。
 func dsn(path string, readOnly bool) string {
 	q := url.Values{}

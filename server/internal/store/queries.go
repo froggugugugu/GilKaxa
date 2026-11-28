@@ -41,21 +41,44 @@ type Meta struct {
 	SchemaVersion int64
 	ProtoVersion  int64
 	AgeRecipient  *string
+	// 系統の識別子と直近の復元(付録 B.3a)。復元していなければ RestoreEpoch = 0、Base / HeadSeq / RestoredAt は nil。
+	RestoreID      string
+	RestoreEpoch   int64
+	RestoreBaseID  *string
+	RestoreHeadSeq *int64
+	RestoredAt     *int64
 }
 
-// EnsureMeta は meta 行が無ければ作る(初回起動)。あれば何もしない。
-func (q *Queries) EnsureMeta(ctx context.Context, serverID string, protoVersion int64) error {
-	_, err := q.x.ExecContext(ctx, `INSERT OR IGNORE INTO meta (id, schema_version, server_id, proto_version)
-		VALUES (1, (SELECT user_version FROM pragma_user_version), ?, ?)`, serverID, protoVersion)
+// EnsureMeta は meta 行が無ければ作る(初回起動)。あれば何もしない。restoreID は新しい DB の系統の識別子。
+func (q *Queries) EnsureMeta(ctx context.Context, serverID, restoreID string, protoVersion int64) error {
+	_, err := q.x.ExecContext(ctx, `INSERT OR IGNORE INTO meta (id, schema_version, server_id, proto_version, restore_id)
+		VALUES (1, (SELECT user_version FROM pragma_user_version), ?, ?, ?)`, serverID, protoVersion, restoreID)
 	return mapErr(err)
 }
 
 // GetMeta は meta 行を返す。無ければ ErrNotFound。
 func (q *Queries) GetMeta(ctx context.Context) (Meta, error) {
 	var m Meta
-	err := q.x.QueryRowContext(ctx, `SELECT server_id, schema_version, proto_version, age_recipient FROM meta WHERE id = 1`).
-		Scan(&m.ServerID, &m.SchemaVersion, &m.ProtoVersion, &m.AgeRecipient)
+	err := q.x.QueryRowContext(ctx, `SELECT server_id, schema_version, proto_version, age_recipient,
+		restore_id, restore_epoch, restore_base_id, restore_head_seq, restored_at FROM meta WHERE id = 1`).
+		Scan(&m.ServerID, &m.SchemaVersion, &m.ProtoVersion, &m.AgeRecipient,
+			&m.RestoreID, &m.RestoreEpoch, &m.RestoreBaseID, &m.RestoreHeadSeq, &m.RestoredAt)
 	return m, notFound(err)
+}
+
+// MarkRestored は復元の記録を 1 回分進める(トランザクション内で呼ぶこと)。
+// restore_base_id = 旧 restore_id、restore_id = newID、restore_epoch + 1、restore_head_seq = headSeq、restored_at = at。
+// meta 行が無ければ ErrNotFound。
+func (q *Queries) MarkRestored(ctx context.Context, newID string, headSeq, at int64) error {
+	res, err := q.x.ExecContext(ctx, `UPDATE meta SET restore_base_id = restore_id, restore_id = ?,
+		restore_epoch = restore_epoch + 1, restore_head_seq = ?, restored_at = ? WHERE id = 1`, newID, headSeq, at)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // SetAgeRecipient はバックアップ暗号化用の age 公開鍵を設定する。

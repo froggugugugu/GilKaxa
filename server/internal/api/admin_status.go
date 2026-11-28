@@ -42,9 +42,15 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			for _, dv := range st.Devices {
 				devices = append(devices, devicePublicJSON(dv))
 			}
+			// restore: 一度も復元していなければ epoch = 0 で base / head_seq / restored_at は null。
+			// declared は T71 の実装までは常に false(service.RestoreState の注記)。
+			restore := map[string]any{
+				"restore_epoch": st.Restore.Epoch, "restore_id": st.Restore.ID, "base_restore_id": st.Restore.BaseID,
+				"head_seq": st.Restore.HeadSeq, "restored_at": st.Restore.RestoredAt, "declared": st.Restore.Declared,
+			}
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"server_id": d.ServerID, "server_version": d.ServerVersion, "schema_version": st.SchemaVersion, "proto": d.Proto,
-				"checks": checks, "last_backup": last, "last_recovery": recovery, "members": members, "devices": devices,
+				"checks": checks, "last_backup": last, "last_recovery": recovery, "restore": restore, "members": members, "devices": devices,
 			})
 		})))
 	}

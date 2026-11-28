@@ -48,8 +48,9 @@ func TestHello(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]any{"proto": 2.0, "min_proto": 1.0, "server_id": "srv-1", "server_version": "0.1.0"}
-	if len(got) != 4 {
+	want := map[string]any{"proto": 2.0, "min_proto": 1.0, "server_id": "srv-1", "server_version": "0.1.0",
+		"restore_epoch": 0.0, "restore_id": noRestoreID, "restore_declared": false}
+	if len(got) != 7 { // 4 + restore_epoch / restore_id / restore_declared(Restore 未設定は 0・全 0 の ID・false)
 		t.Fatalf("項目数 %v", got)
 	}
 	for k, v := range want {

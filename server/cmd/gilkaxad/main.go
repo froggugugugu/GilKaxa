@@ -46,8 +46,12 @@ const (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "restore" {
-		if err := runRestore(os.Args[2:], os.Stdout); err != nil {
+	if len(os.Args) > 1 && (os.Args[1] == "restore" || os.Args[1] == "mark-restored") {
+		run := runRestore
+		if os.Args[1] == "mark-restored" {
+			run = runMarkRestored
+		}
+		if err := run(os.Args[2:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "gilkaxad:", err)
 			os.Exit(1)
 		}
@@ -86,7 +90,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	if err != nil {
 		return fmt.Errorf("設定エラー:\n%w", err)
 	}
-	log := slog.New(slog.NewJSONHandler(logw, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	log := ops.NewLogger(logw, cfg.LogLevel)
 	log.Info("設定を読み込みました", "config", cfg)
 
 	// 2. SQLite を開きマイグレーション適用(T11)、meta(server_id)の用意
@@ -147,6 +151,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	handler := api.NewRouter(api.Deps{
 		Proto: protoCurrent, MinProto: protoMin,
 		ServerID: serverID, ServerVersion: serverVersion, Logger: log,
+		Restore: service.NewRestoreService(st),
 	},
 		api.InvitesModule(od),
 		api.AdminMembersModule(od),

@@ -34,6 +34,11 @@ func newT16Env(t *testing.T, lim AuthLimits) *t16Env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	if err := st.Update(context.Background(), func(q *store.Queries) error {
+		return q.EnsureMeta(context.Background(), "ssssssssssssssssssssssssssssssss", "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", 1)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	a := auth.New(auth.Config{Store: st, Clock: clock})
 	od := OnboardingDeps{
 		Members: service.NewMemberService(st, clock), Invites: service.NewInviteService(st, clock, rand.Reader),

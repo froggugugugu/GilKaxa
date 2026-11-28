@@ -59,6 +59,10 @@ type syncPageResponse struct {
 	HasMore bool             `json:"has_more"`
 	HeadSeq int64            `json:"head_seq"`
 	Members []syncMemberJSON `json:"members"`
+	// 系統の識別子(付録 B.3a)。端末は restore_id が保存値と違うとこの応答を適用しない。
+	RestoreEpoch    int64  `json:"restore_epoch"`
+	RestoreID       string `json:"restore_id"`
+	RestoreDeclared bool   `json:"restore_declared"`
 }
 
 // SyncModule は GET /v1/sync を登録する Module。
@@ -121,7 +125,8 @@ func parseSyncQuery(w http.ResponseWriter, r *http.Request) (since int64, limit 
 func toSyncResponse(p service.SyncPage) syncPageResponse {
 	b64 := base64.StdEncoding.EncodeToString
 	out := syncPageResponse{Changes: make([]syncChangeJSON, 0, len(p.Changes)), Cursor: p.Cursor, HasMore: p.HasMore, HeadSeq: p.HeadSeq,
-		Members: make([]syncMemberJSON, 0, len(p.Members))}
+		Members:      make([]syncMemberJSON, 0, len(p.Members)),
+		RestoreEpoch: p.Restore.Epoch, RestoreID: p.Restore.ID, RestoreDeclared: p.Restore.Declared}
 	for _, c := range p.Changes {
 		cj := syncChangeJSON{Seq: c.Seq, Kind: c.Kind, VaultID: c.VaultID}
 		switch {

@@ -56,6 +56,11 @@ func t17New(t *testing.T) *t17Env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	if err := st.Update(ctx, func(q *store.Queries) error {
+		return q.EnsureMeta(ctx, "ssssssssssssssssssssssssssssssss", "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", 1)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	e := &t17Env{t: t, st: st, actors: map[string]*t17Actor{}}
 	for i, a := range []struct{ name, member, status string }{
 		{"editor", t17Editor, "active"}, {"viewer", t17Viewer, "active"}, {"other", t17Other, "active"}, {"pending", t17Pending, "pending"},

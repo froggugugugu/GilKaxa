@@ -33,6 +33,7 @@ type SyncPage struct {
 	HasMore bool
 	HeadSeq int64
 	Members []store.Member
+	Restore RestoreState
 }
 
 // SyncService は呼び出し元がメンバーの保管庫の変更を seq 順に返す(FR-004)。
@@ -87,6 +88,9 @@ func (s *SyncService) Pull(ctx context.Context, memberID string, since int64, li
 		return SyncPage{}, err
 	}
 	if page.Members, err = q.ListMembers(ctx); err != nil {
+		return SyncPage{}, err
+	}
+	if page.Restore, err = readRestore(ctx, q); err != nil {
 		return SyncPage{}, err
 	}
 	return page, nil

@@ -41,7 +41,7 @@ func mkMember(id, role string) Member {
 
 // 付録 C どおりの列(主キー位置つき)。
 var wantTables = map[string][]string{
-	"meta":           {"id*1", "schema_version", "server_id", "proto_version", "age_recipient"},
+	"meta":           {"id*1", "schema_version", "server_id", "proto_version", "age_recipient", "restore_id", "restore_epoch", "restore_base_id", "restore_head_seq", "restored_at"},
 	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status"},
 	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen"},
 	"invite":         {"token_hash*1", "role", "created_by", "expires_at", "used_at"},
@@ -80,7 +80,7 @@ func TestSchemaMatchesAppendixC(t *testing.T) {
 	}
 	var ver int
 	s.R.x.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver)
-	if ver != 1 {
+	if ver != 2 {
 		t.Errorf("user_version=%d", ver)
 	}
 	var mode string
@@ -122,15 +122,29 @@ func TestOpenIdempotentAndBackup(t *testing.T) {
 	}
 }
 
+func only0001(t *testing.T) fs.FS {
+	t.Helper()
+	body, err := migrations.FS.ReadFile("0001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fstest.MapFS{"0001_init.sql": {Data: body}}
+}
+
 func extraMigrations(t *testing.T) fs.FS {
 	t.Helper()
 	body, err := migrations.FS.ReadFile("0001_init.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
+	body2, err := migrations.FS.ReadFile("0002_restore.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return fstest.MapFS{
-		"0001_init.sql":  {Data: body},
-		"0002_extra.sql": {Data: []byte("CREATE TABLE extra (x INTEGER) STRICT;")},
+		"0001_init.sql":    {Data: body},
+		"0002_restore.sql": {Data: body2},
+		"0003_extra.sql":   {Data: []byte("CREATE TABLE extra (x INTEGER) STRICT;")},
 	}
 }
 
@@ -145,10 +159,10 @@ func TestMigrateBackupBeforeApply(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db, path, testClock()); err != nil {
+	if err := migrateWith(ctx, db, path, testClock(), only0001(t)); err != nil {
 		t.Fatal(err)
 	}
-	// 2 本目を足した FS を使って適用する。
+	// 0002 と 3 本目を足した FS を使って適用する(版 1 → 3)。
 	if err := migrateWith(ctx, db, path, testClock(), extraMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +172,7 @@ func TestMigrateBackupBeforeApply(t *testing.T) {
 	}
 	var ver int
 	db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver)
-	if ver != 2 {
+	if ver != 3 {
 		t.Fatalf("ver=%d", ver)
 	}
 	// バックアップは版 1 のまま開ける。
@@ -417,10 +431,10 @@ func TestMetaAndDevice(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
 	err := s.Update(ctx, func(q *Queries) error {
-		if err := q.EnsureMeta(ctx, "srv-1", 1); err != nil {
+		if err := q.EnsureMeta(ctx, "srv-1", "r1", 1); err != nil {
 			return err
 		}
-		if err := q.EnsureMeta(ctx, "srv-2", 1); err != nil { // 2 回目は無視
+		if err := q.EnsureMeta(ctx, "srv-2", "r2", 1); err != nil { // 2 回目は無視
 			return err
 		}
 		q.InsertMember(ctx, mkMember("a", "admin"))
@@ -433,7 +447,7 @@ func TestMetaAndDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := s.R.GetMeta(ctx)
-	if m.ServerID != "srv-1" || m.SchemaVersion != 1 {
+	if m.ServerID != "srv-1" || m.SchemaVersion != 2 {
 		t.Fatalf("%+v", m)
 	}
 	d, _ := s.R.GetDevice(ctx, "d1")
@@ -533,5 +547,87 @@ func TestUpdateRollsBackOnPanic(t *testing.T) {
 	}
 	if _, err := s.R.GetMember(ctx, "p"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("panic したトランザクションの書き込みが残った: %v", err)
+	}
+}
+
+// 0002(系統の識別子): 0001 だけの既存 DB に適用すると適用前にバックアップを取り、既存の meta 行に乱数の restore_id が入る。
+// 再実行は冪等(restore_id は変わらず、バックアップも増えない)。
+func TestMigration0002BackfillsRestoreID(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "gilkaxa.db")
+	db, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := migrateWith(ctx, db, path, testClock(), only0001(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO meta (id, schema_version, server_id, proto_version) VALUES (1, 1, 'srv', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(ctx, path, Options{Clock: testClock()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.R.GetMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isHex32(m.RestoreID) || m.RestoreEpoch != 0 || m.RestoreBaseID != nil || m.RestoreHeadSeq != nil || m.RestoredAt != nil || m.SchemaVersion != 2 {
+		t.Fatalf("meta = %+v", m)
+	}
+	if b, _ := filepath.Glob(path + ".pre-v1-*"); len(b) != 1 {
+		t.Fatalf("適用前バックアップ = %v", b)
+	}
+	s.Close()
+
+	s, err = Open(ctx, path, Options{Clock: testClock()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m2, _ := s.R.GetMeta(ctx)
+	if m2.RestoreID != m.RestoreID {
+		t.Fatal("再オープンで restore_id が変わった")
+	}
+	if b, _ := filepath.Glob(path + ".pre-*"); len(b) != 1 {
+		t.Fatalf("再実行でバックアップが増えた: %v", b)
+	}
+}
+
+func isHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func TestMarkRestoredUpdatesMeta(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	if err := s.Update(ctx, func(q *Queries) error { return q.MarkRestored(ctx, "n", 1, 2) }); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("meta なしは ErrNotFound: %v", err)
+	}
+	s.Update(ctx, func(q *Queries) error { return q.EnsureMeta(ctx, "srv", "r0", 1) })
+	m0, _ := s.R.GetMeta(ctx)
+	if m0.RestoreID != "r0" || m0.RestoreEpoch != 0 || m0.RestoreBaseID != nil {
+		t.Fatalf("%+v", m0)
+	}
+	for i, id := range []string{"r1", "r2"} {
+		if err := s.Update(ctx, func(q *Queries) error { return q.MarkRestored(ctx, id, int64(10+i), 99) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _ := s.R.GetMeta(ctx)
+	if m.RestoreID != "r2" || m.RestoreEpoch != 2 || *m.RestoreBaseID != "r1" || *m.RestoreHeadSeq != 11 || *m.RestoredAt != 99 {
+		t.Fatalf("%+v", m)
 	}
 }
