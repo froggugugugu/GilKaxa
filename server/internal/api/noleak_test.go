@@ -9,6 +9,7 @@ package api
 // 暗号はテスト側(標準 crypto と x/crypto の chacha20poly1305)で作る。サーバー本体に暗号処理は無い(ARCH §3.3)。
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/ecdh"
@@ -196,7 +197,15 @@ func newNoleakEnv(t *testing.T) *noleakEnv {
 	t.Helper()
 	clock := &onbClock{}
 	clock.now.Store(1_800_000_000)
-	dbPath := filepath.Join(t.TempDir(), "gilkaxa.db")
+	dataDir := t.TempDir()
+	// バックアップに入る証明書・鍵・server_secret(起動時に作られるものの代わり)
+	if _, _, err := ops.LoadOrCreateCert(dataDir, "192.0.2.10", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.LoadOrCreateServerSecret(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataDir, "gilkaxa.db")
 	st, err := store.Open(context.Background(), dbPath, store.Options{Clock: clock})
 	if err != nil {
 		t.Fatal(err)
@@ -469,17 +478,30 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 
 	// --- 検査 B: バックアップ(age 暗号化)と平文スナップショットの一時ディレクトリ ---
 	bfiles, ball := dumpFiles(t, backupDir)
-	if len(bfiles) != 1 || !strings.HasSuffix(res.Path, ".db.age") {
+	if len(bfiles) != 1 || !strings.HasSuffix(res.Path, ".tar.age") {
 		t.Errorf("バックアップ先のファイル: %d 個 %v(暗号化ファイル 1 個だけのはず)", len(bfiles), keys(bfiles))
 	}
 	ents, _ := os.ReadDir(backupDir)
 	for _, ent := range ents {
-		if strings.HasPrefix(ent.Name(), ".tmp-") || !strings.HasSuffix(ent.Name(), ".db.age") {
+		if strings.HasPrefix(ent.Name(), ".tmp-") || !strings.HasSuffix(ent.Name(), ".tar.age") {
 			t.Errorf("平文スナップショットの一時物が残っている: %s", ent.Name())
 		}
 	}
 	if hits := findLeaks(ball, secrets); len(hits) != 0 {
 		t.Errorf("バックアップファイルに平文: %v", hits)
+	}
+	// バックアップには証明書の鍵と server_secret も入る(FR-012)。暗号化ファイルにそのバイト列が現れない。
+	keyPEM, err := os.ReadFile(filepath.Join(filepath.Dir(e.dbPath), "key.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvSecret, err := os.ReadFile(filepath.Join(filepath.Dir(e.dbPath), ops.ServerSecretFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyLeaks := []leakSecret{{"TLS 秘密鍵(PEM)", keyPEM}, {"server_secret", srvSecret}}
+	if hits := findLeaks(ball, keyLeaks); len(hits) != 0 {
+		t.Errorf("バックアップファイルに TLS 秘密鍵 / server_secret が平文: %v", hits)
 	}
 	if bytes.Contains(ball, []byte("SQLite format 3")) {
 		t.Error("バックアップが平文の SQLite のまま(age の暗号化が効いていない)")
@@ -493,8 +515,27 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("バックアップを復号できない: %v", err)
 	}
-	plainDB, _ := io.ReadAll(dr)
+	// 復号結果は tar(DB・cert.pem・key.pem・server_secret)。陽性対照: 鍵と server_secret は復号した中身にある。
+	tr := tar.NewReader(dr)
+	entries := map[string][]byte{}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("復号結果が tar として読めない: %v", err)
+		}
+		entries[h.Name], _ = io.ReadAll(tr)
+	}
 	f.Close()
+	if len(entries) != 4 {
+		t.Errorf("バックアップの中身 = %d 個(DB・cert.pem・key.pem・server_secret の 4 個のはず)", len(entries))
+	}
+	if !bytes.Equal(entries["key.pem"], keyPEM) || !bytes.Equal(entries[ops.ServerSecretFile], srvSecret) {
+		t.Error("陽性対照: 復号した中身に TLS 秘密鍵 / server_secret が無い")
+	}
+	plainDB := entries["gilkaxa.db"]
 	if !bytes.HasPrefix(plainDB, []byte("SQLite format 3")) {
 		t.Fatal("復号結果が SQLite でない")
 	}

@@ -10,9 +10,8 @@
 
 | 必要なもの | 置き場所の目安 | 無いとどうなるか |
 | --- | --- | --- |
-| 暗号化バックアップ(`gilkaxa-<日時>.db.age`) | ホストのコピー先ディレクトリ、外部への同期先(`ops/backup.md` §4) | 復元できない。保管データはサーバー側には他に無い。端末のローカルの内容は残る |
-| age の秘密鍵(別の場所に保管したもの) | 1Password、家の外の紙 | バックアップを復号できない |
-| `cert.pem` / `key.pem` の控え(`ops/backup.md` §6) | 暗号化して別の場所 | **新しい証明書ができ、SPKI 指紋が変わり、全端末が接続できなくなる**(M1 には指紋の更新手段が無い。M3、FR-039)。手順 6 の判定で「指紋が違う」と出たら失敗扱い |
+| 暗号化バックアップ(`gilkaxa-<日時>.tar.age`。DB・`cert.pem`・`key.pem`・`server_secret` を含む) | ホストのコピー先ディレクトリ、外部への同期先(`ops/backup.md` §4) | 復元できない。保管データはサーバー側には他に無い。証明書と鍵も戻らず、指紋が変わって全端末が接続できなくなる。端末のローカルの内容は残る |
+| age の秘密鍵(別の場所に保管したもの) | 1Password、家の外の紙 | バックアップを復号できない。**証明書と鍵も戻せず、新しい証明書で指紋が変わり、全端末が接続できなくなる**(M1 には指紋の更新手段が無い。M3、FR-039) |
 | 新しいホスト(Docker Compose v2、`/dev/net/tun`) | | |
 | Tailscale 管理画面にログインできる ID | | 認証キーを発行できない |
 | 新しい認証キー(`tag:gilkaxa-server` 付き。Tailnet Lock が有効なら署名済み。`ops/tailscale.md` §4) | | tailnet に参加できない |
@@ -53,35 +52,27 @@ docker compose up -d tailscale
 
 ### 手順 4. バックアップを復元
 
-バックアップ(`*.db.age`)を `server/restore-in/` に置き、age の秘密鍵を `server/gilkaxa-backup.agekey` に一時的に置く。
+バックアップ(`*.tar.age`)を `server/restore-in/` に置き、age の秘密鍵を `server/gilkaxa-backup.agekey` に一時的に置く。
 
 ```bash
 docker compose run --rm --no-deps \
   -v "$PWD/gilkaxa-backup.agekey:/id/age.key:ro" \
   -v "$PWD/restore-in:/in:ro" \
-  gilkaxad restore --identity /id/age.key --in /in/gilkaxa-<日時>.db.age --data-dir /data
+  gilkaxad restore --identity /id/age.key --in /in/gilkaxa-<日時>.tar.age --data-dir /data
 ```
 
-- 成功すると `復元しました: /data` と出る。失敗の主な理由: 鍵が違う / ファイルが壊れている / 復元先に既に DB がある(`gilkaxa.db` があるので拒否。ボリュームを作り直す)。
+- 成功すると `復元しました: /data` と出る。DB に加えて `cert.pem` / `key.pem` / `server_secret` も `/data` に戻る。失敗の主な理由: 鍵が違う / ファイルが壊れている / 復元先に既に DB がある(`gilkaxa.db` があるので拒否。ボリュームを作り直す)/ 復元先に既に証明書・鍵・`server_secret` がある(置き換えを意図するときだけ `--force-keys` を付ける)。
 - 詳細と注意(未検証の点の【要確認】を含む)は `ops/backup.md` §5。
 - 終わったら秘密鍵のファイルと `restore-in/` をホストから消す。
 - 【T76 で確定】設計では、このコマンドが `restore_epoch` / `restore_id` / `head_seq` / **確認コード** を標準出力に出す。出たら §5 のために控える。
 
-### 手順 5. 証明書を戻す(控えがある場合)
+### 手順 5. 証明書と鍵の確認(手で戻す作業は無い)
 
-`gilkaxad` を起動する **前** に、控えておいた `cert.pem` / `key.pem` を `gilkaxad-data` ボリュームの `/data` に戻す。所有者は UID 65532、鍵の権限は 0600。
+手順 4 の `gilkaxad restore` が、DB と一緒に `cert.pem` / `key.pem` / `server_secret` を `/data` に戻している(バックアップに含まれる。`ops/backup.md` §6)。手で戻す作業は無い。
 
-```bash
-# 控えは age で暗号化したもの。復号してから使う(復号した tar は戻したら消す)
-age -d -i gilkaxa-backup.agekey -o gilkaxa-cert.tar gilkaxa-cert.tar.age
-docker run --rm -v <ボリューム名>:/data -v "$PWD":/in:ro busybox \
-  sh -c 'tar -C /data -xf /in/gilkaxa-cert.tar && chown 65532:65532 /data/cert.pem /data/key.pem && chmod 600 /data/key.pem'
-rm gilkaxa-cert.tar
-```
-
-- ボリューム名は `docker volume ls` で確認する(例: `server_gilkaxad-data`)。
-- 【要確認:このコマンドは未検証(`ops/backup.md` §6 と同じ)。T62 で確認する】
-- 控えが無い場合は何も戻さず、手順 6 へ進む。ただし **指紋が変わる**(前提の表)。
+- 別の方法で `cert.pem` / `key.pem` を控えていても、**ここでは使わない**(バックアップのものが正)。
+- 手順 4 で「既存の証明書・鍵・`server_secret` があるため復元しません」と出た場合は、`gilkaxad-data` ボリュームに古い(または自動生成された)ファイルが残っている。通常はボリュームを作り直して手順 4 をやり直す。残っているものを意図して置き換えるときだけ、手順 4 のコマンドに `--force-keys` を付ける。
+- age の秘密鍵を失っていてバックアップを復号できない場合の補足は `ops/backup.md` §6 の末尾。
 
 ### 手順 6. サーバーを起動して確認
 
@@ -91,7 +82,7 @@ docker compose logs gilkaxad
 ```
 
 - `待受を開始しました` が出る。
-- `TLS 証明書を用意しました` の `created` が `false`(控えを戻した場合)で、`spki_sha256_base64` が **控えた指紋と一致** する。`created` が `true` で指紋が違うときは、新しい証明書が作られている(全端末が接続できない)。この場合は §4 の判定で失敗。
+- `TLS 証明書を用意しました` の `created` が `false`(バックアップの証明書を読んだ)で、`spki_sha256_base64` が **控えた指紋と一致** する。`created` が `true` で指紋が違うときは、新しい証明書が作られている(手順 4 が済んでいない、または失敗している。全端末が接続できない)。この場合は §4 の判定で失敗。
 - 管理者が居る DB を復元したので、初回 QR は出ない(出たら、バックアップが管理者の参加前のもの)。
 
 ### 手順 7. 端末の確認
@@ -158,6 +149,6 @@ M1 では次の制限を受け入れる。
 
 ### 5.4 順序のまとめ
 
-`gilkaxad restore`(手順 4) → 証明書を戻す(手順 5) → 起動(手順 6) → 管理者の端末で確認コードを照合して宣言 → 他の端末が巻き戻して同期 → §5.3 の確認項目。
+`gilkaxad restore`(手順 4。証明書・鍵も戻る) → 確認(手順 5) → 起動(手順 6) → 管理者の端末で確認コードを照合して宣言 → 他の端末が巻き戻して同期 → §5.3 の確認項目。
 
 管理者の端末が失われている場合は、先に `ops/admin-handover.md` の手順で管理者がキットで復旧し、そのあとで宣言する。復旧と新端末の登録は同期を使わないので、`RestorePending` の影響を受けない(付録 B.3a)。

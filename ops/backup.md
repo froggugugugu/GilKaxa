@@ -4,7 +4,14 @@
 
 ## 1. 仕組み(確認済みの事実)
 
-- 日次で SQLite のスナップショットを取り、**age で暗号化**して保存する(`gilkaxa-<UTC 日時>.db.age`。例 `gilkaxa-20261128T150405Z.db.age`)。平文は暗号化の直後に消す。
+- 日次で次の 4 つを 1 つの tar にまとめ、**age で暗号化**して保存する(`gilkaxa-<UTC 日時>.tar.age`。例 `gilkaxa-20261128T150405Z.tar.age`)。
+  - SQLite のスナップショット(`gilkaxa.db`)
+  - `cert.pem`(自己署名 TLS 証明書)
+  - `key.pem`(その秘密鍵)
+  - `server_secret`(偽ソルトなどの鍵になるサーバーの秘密)
+- tar は平文のままディスクに書かず、age のストリームへ直接書く。平文として残るのは DB のスナップショットだけで、0700 の一時ディレクトリに置き、暗号化の直後(失敗時も)に消す。
+- 証明書と鍵が入るので、データ領域を失っても、復元後の SPKI 指紋は変わらない(端末が固定した指紋のまま接続できる)。**age の秘密鍵さえあればよい。**
+- 4 つのどれかが `DATA_DIR` に無いと、バックアップは失敗する(DB だけのバックアップを黙って作らない)。
 - 暗号化に使うのは **公開鍵だけ**。復号用の秘密鍵はサーバーに置かない。
 - `GILKAXA_AGE_RECIPIENT` が無い(`meta.age_recipient` も空)と **バックアップは行われない**(起動ログに警告が 1 回出る)。公開鍵は起動時に確認されるので、後から設定した場合は `docker compose up -d gilkaxad` で再起動する。
 - 起動後、最新のバックアップから 24 時間経つまで待ってから次を取る(再起動のたびには増えない)。失敗したら 1 時間後に再試行する。
@@ -91,12 +98,14 @@ rclone copy /mnt/backup offsite:gilkaxa-backup
 構文(`server/cmd/gilkaxad/restore.go`):
 
 ```text
-gilkaxad restore --identity <age の秘密鍵ファイル> --in <暗号化バックアップ(*.db.age)> --data-dir <復元先のデータディレクトリ>
+gilkaxad restore --identity <age の秘密鍵ファイル> --in <暗号化バックアップ(*.tar.age)> --data-dir <復元先のデータディレクトリ> [--force-keys]
 ```
 
-3 つとも必須。動作(`server/internal/ops/restore.go`):
+最初の 3 つは必須。`--force-keys` は任意(下記)。動作(`server/internal/ops/restore.go`):
 
 - 復元先に `gilkaxa.db`(と `-wal` / `-shm`)が **既にあれば何もせず拒否** する(既存の DB を上書きしない)。復元先は空の DB の場所にする。
+- 復元先に `cert.pem` / `key.pem` / `server_secret` の **どれかが既にあれば、何も置かずに拒否** する(動いているサーバーの指紋と秘密を黙って差し替えない)。意図して置き換えるときだけ `--force-keys` を付ける(DB は `--force-keys` でも上書きしない)。
+- DB・証明書・鍵・`server_secret` をまとめて `DATA_DIR` に戻す。`key.pem` と `server_secret` は 0600(`cert.pem` は 0644)。証明書と鍵が対応しない、`server_secret` の長さが違う、4 つが揃っていない(旧形式を含む)ときは、何も置かずに中止する。
 - 秘密鍵は、この呼び出しの間だけ読まれる(サーバーの設定・DB には置かない)。
 - 復号結果が SQLite の DB でなければ中止する。改ざん・切り詰めがあれば失敗する。
 - 復元後は通常起動で、マイグレーション(前進のみ)が適用される。
@@ -117,7 +126,7 @@ docker compose up -d tailscale
 docker compose run --rm --no-deps \
   -v "$PWD/gilkaxa-backup.agekey:/id/age.key:ro" \
   -v "$PWD/restore-in:/in:ro" \
-  gilkaxad restore --identity /id/age.key --in /in/gilkaxa-<日時>.db.age --data-dir /data
+  gilkaxad restore --identity /id/age.key --in /in/gilkaxa-<日時>.tar.age --data-dir /data
 
 # 3. 起動する
 docker compose up -d gilkaxad
@@ -143,28 +152,26 @@ rm -r restore-check              # 検証が済んだら消す
 
 - 【要確認:イメージ名は `docker compose images` で確認する。未検証】
 
-## 6. バックアップに含まれないもの(重要)
+## 6. バックアップに含まれるもの(重要)
 
-バックアップは **SQLite の DB だけ** を暗号化して保存する。`DATA_DIR`(`/data`)の次のファイルは含まれない(`server/internal/ops/cert.go`、`secret.go`)。
+バックアップには、DB に加えて `DATA_DIR`(`/data`)の次のファイルが含まれる(`server/internal/ops/cert.go`、`secret.go`)。
 
-| ファイル | 内容 | 失うとどうなるか |
+| ファイル | 内容 | バックアップに入る理由 |
 | --- | --- | --- |
-| `server_secret`(32 バイト) | 偽ソルト・偽 `recovery_wrap` を作るサーバーの秘密 | **バックアップの対象外。失っても保管データは無事。** 失うと、再起動時に新しい値が作られ、**未知のメンバー(存在しない ID)に返す偽ソルトが変わる**。これはメンバーの存在を隠す(列挙対策)ための値で、変わると同じ ID を以前に問い合わせた者には応答の違いから「実在しない ID」と見分けられうる。実在するメンバーの動作・保管データには影響しない |
-| `cert.pem` / `key.pem` | サーバーの自己署名 TLS 証明書と秘密鍵(10 年有効) | **失うと新しい証明書が作られ、SPKI 指紋が変わる。端末は QR で受け取った古い指紋に固定しているので、全端末がつながらなくなる。** M1 には指紋を更新する仕組みが無い(証明書の更新は M3、FR-039) |
+| `cert.pem` / `key.pem` | サーバーの自己署名 TLS 証明書と秘密鍵(10 年有効) | 失うと新しい証明書が作られて SPKI 指紋が変わり、端末(QR で受け取った古い指紋に固定)が全員つながらなくなる。M1 には指紋を更新する仕組みが無い(M3、FR-039)。入っていれば、復元後も指紋は同じ |
+| `server_secret`(32 バイト) | 偽ソルト・偽 `recovery_wrap` を作るサーバーの秘密 | 失っても保管データは無事だが、未知のメンバー(存在しない ID)に返す偽ソルトが変わり、メンバーの存在を隠す(列挙対策)効果が弱まる。入っていれば、復元後も同じ |
 
-つまり、**`cert.pem` と `key.pem` は DB のバックアップとは別に控える必要がある。**(`server_secret` も控えてよいが必須ではない。)
+つまり、**age の秘密鍵さえあれば、指紋は変わらない。** 証明書と鍵を別に控える必要は無い。
 
-- 控え方(例): データ領域のボリュームから読み出して、暗号化して別の場所に置く。`key.pem` は秘密鍵なので、保管は age 鍵と同じ扱い(別の場所、チャットに貼らない)。
+- `key.pem` は秘密鍵だが、バックアップは age で暗号化されているので、コピー先(ホストのディレクトリ、外部)に置いても読めない。逆に **age の秘密鍵を持つ者は `key.pem` も読める**。age の秘密鍵の保管(§2)は、サーバーの証明書の秘密鍵の保管でもある。
+- 復元のときは、復元先が空であれば `gilkaxad restore` が証明書・鍵・`server_secret` も戻す(§5)。`gilkaxad` を **起動する前** に実行する。
 
-  ```bash
-  # ボリューム名は docker volume ls で確認する(compose のプロジェクト名が前に付く。例: server_gilkaxad-data)
-  docker run --rm -v <ボリューム名>:/data:ro -v "$PWD":/out busybox \
-    tar -C /data -cf /out/gilkaxa-cert.tar cert.pem key.pem
-  age -r <公開鍵 age1...> -o gilkaxa-cert.tar.age gilkaxa-cert.tar && rm gilkaxa-cert.tar
-  ```
+### age の秘密鍵を失った場合の補足
 
-- 【要確認:上のコマンド(busybox イメージ、tar の出力先の権限)は未検証。T62 で確認する。証明書と鍵をバックアップに含める実装変更は人間に提案する価値がある。現状では手動の控えが唯一の対策】
-- 復元のときは、`gilkaxad` を **起動する前** に控えた `cert.pem` / `key.pem` を `/data` に戻す(`ops/recovery-server.md` の手順 5)。
+age の秘密鍵が無いとバックアップは復号できないので、DB も証明書も戻せない。保管データは取り戻せない(§2 のとおり、秘密鍵は別の場所に複数保管する)。次の補足は、**データ領域がまだ生きている間に** できる任意の備え。
+
+- 稼働中のサーバーの `cert.pem` / `key.pem` を、別の方法(例: ボリュームから読み出して暗号化)で控えておくと、バックアップが復号できなくなっても指紋を保てる可能性がある。ただし本来の対策は age の秘密鍵の保管で、この控えは必須ではない。
+- 【要確認:この補足の手順は未検証。age の秘密鍵を失った時点で保管データは戻らないため、新しい証明書を使うことになる(全端末が再接続できない)】
 
 ## 7. 定期点検
 

@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// バックアップのファイル名: gilkaxa-<UTC の 20060102T150405Z>.db.age
+// バックアップのファイル名: gilkaxa-<UTC の 20060102T150405Z>.tar.age
 const (
 	backupPrefix     = "gilkaxa-"
-	backupSuffix     = ".db.age"
+	backupSuffix     = ".tar.age"
 	backupTimeLayout = "20060102T150405Z"
 )
 

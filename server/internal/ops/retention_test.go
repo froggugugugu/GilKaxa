@@ -17,14 +17,14 @@ func nameAt(s string) string {
 
 func TestParseBackupName(t *testing.T) {
 	n := nameAt("2026-03-04T05:06:07Z")
-	if n != "gilkaxa-20260304T050607Z.db.age" {
+	if n != "gilkaxa-20260304T050607Z.tar.age" {
 		t.Fatal(n)
 	}
 	got, ok := ParseBackupName(n)
 	if !ok || !got.Equal(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)) {
 		t.Fatalf("%v %v", got, ok)
 	}
-	for _, bad := range []string{"", "a.txt", "gilkaxa-xx.db.age", "gilkaxa-20260304T050607Z.db", ".tmp-1"} {
+	for _, bad := range []string{"", "a.txt", "gilkaxa-xx.tar.age", "gilkaxa-20260304T050607Z.db", ".tmp-1"} {
 		if _, ok := ParseBackupName(bad); ok {
 			t.Errorf("%q は形式外", bad)
 		}

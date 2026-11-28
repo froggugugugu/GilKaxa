@@ -22,10 +22,22 @@ type stepClock struct{ now atomic.Int64 }
 
 func (c *stepClock) Now() time.Time { return time.Unix(c.now.Load(), 0).UTC() }
 
+// seedDataDir は DATA_DIR に証明書・鍵・server_secret を作る(起動時に作られるものの代わり)。
+func seedDataDir(t *testing.T, dir string) {
+	t.Helper()
+	if _, _, err := LoadOrCreateCert(dir, "192.0.2.10", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateServerSecret(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newBackupStore(t *testing.T, clk store.Clock) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
+	seedDataDir(t, dataDir)
 	st, err := store.Open(ctx, filepath.Join(dataDir, "gilkaxa.db"), store.Options{Clock: clk})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +92,7 @@ func TestRunBackupEncryptsAndRestores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Base(res.Path) != "gilkaxa-20260601T030000Z.db.age" {
+	if filepath.Base(res.Path) != "gilkaxa-20260601T030000Z.tar.age" {
 		t.Fatalf("ファイル名 = %s", res.Path)
 	}
 	enc, err := os.ReadFile(res.Path)
@@ -209,7 +221,7 @@ func TestRestoreRefusesExistingDBAndWrongKey(t *testing.T) {
 	}
 	// 改ざん(末尾切り詰め)も失敗
 	b, _ := os.ReadFile(res.Path)
-	trunc := filepath.Join(t.TempDir(), "t.db.age")
+	trunc := filepath.Join(t.TempDir(), "t.tar.age")
 	_ = os.WriteFile(trunc, b[:len(b)-20], 0o600)
 	dst4 := t.TempDir()
 	if _, err := Restore(ctx, identity, trunc, dst4, RestoreOptions{}); err == nil {
@@ -264,7 +276,7 @@ func TestRunBackupRetentionAcrossClock(t *testing.T) {
 	if _, err := RunBackup(ctx, st, clk, cfg, rcpt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "gilkaxa-20260128T030000Z.db.age")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, "gilkaxa-20260128T030000Z.tar.age")); err == nil {
 		// 1/31 を足すと日次は 1/31,30,29。1/28 は週次でも残らない(1/26 週の最新は 1/31 ではなく… 1/31 は日曜)
 		t.Error("世代が切り替わっても 1/28 が残っている")
 	}
@@ -372,7 +384,7 @@ func TestStaleTempCleanup(t *testing.T) {
 		return p
 	}
 	a := stale(".tmp-111")
-	keep := filepath.Join(dir, "gilkaxa-20200101T000000Z.db.age")
+	keep := filepath.Join(dir, "gilkaxa-20200101T000000Z.tar.age")
 	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}

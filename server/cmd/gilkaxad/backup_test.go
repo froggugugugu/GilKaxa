@@ -21,7 +21,14 @@ import (
 func openTestStore(t *testing.T, clk store.Clock) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "gilkaxa.db"), store.Options{Clock: clk})
+	dataDir := t.TempDir()
+	if _, _, err := ops.LoadOrCreateCert(dataDir, "192.0.2.10", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ops.LoadOrCreateServerSecret(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dataDir, "gilkaxa.db"), store.Options{Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}

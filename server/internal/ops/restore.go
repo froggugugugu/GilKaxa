@@ -1,10 +1,12 @@
 package ops
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +30,8 @@ type RestoreOptions struct {
 	Clock store.Clock
 	// Rand が nil なら crypto/rand(新しい restore_id)。
 	Rand io.Reader
+	// ForceKeys が true なら、dataDir にある証明書・鍵・server_secret をバックアップのもので置き換える(既定は拒否)。
+	ForceKeys bool
 }
 
 // RestoreResult は復元の記録(標準出力に出す値)。秘密は含まない(ID・数値・確認コードだけ)。
@@ -40,12 +44,16 @@ type RestoreResult struct {
 	ConfirmCode  string
 }
 
-// Restore は暗号化バックアップ inPath を identityPath の age 秘密鍵で復号し、dataDir/gilkaxa.db に置く。
+// Restore は暗号化バックアップ(tar を age で暗号化したもの)inPath を identityPath の age 秘密鍵で復号し、
+// DB(gilkaxa.db)・証明書(cert.pem)・鍵(key.pem)・server_secret を dataDir に戻す。
 //   - 秘密鍵は人間が別に保管したファイルを、この呼び出しの間だけ読む(サーバーの設定・DB には置かない)。
 //   - dataDir に gilkaxa.db / -wal / -shm のどれかが既にあれば何もせず拒否する(既存 DB を上書きしない)。
-//   - 復号結果は dataDir 内の 0700 の一時ディレクトリに書き、SQLite のヘッダーを確かめ、マイグレーションと
-//     系統の更新(MarkRestored: restore_id の作り直しなど。付録 B.3a)を済ませてから、既存を上書きしない形で置く。
-//     途中で失敗したら一時ディレクトリごと消し、DB を置かない(中途半端な restore_id を残さない)。
+//   - cert.pem / key.pem / server_secret のどれかが既にあれば、opt.ForceKeys でない限り何もせず拒否する(動いているサーバーの
+//     指紋と秘密を黙って差し替えない)。ForceKeys のときだけ原子的に置き換える。
+//   - 復号結果は dataDir 内の 0700 の一時ディレクトリに書き(tar そのものは書かない)、SQLite のヘッダー・証明書と鍵の対応・
+//     server_secret の長さを確かめ、マイグレーションと系統の更新(MarkRestored: restore_id の作り直しなど。付録 B.3a)を済ませてから置く。
+//     途中で失敗したら一時ディレクトリごと消し、何も置かない(中途半端な restore_id を残さない)。
+//   - 配置は 鍵 → 証明書 → server_secret → DB の順(DB が最後 = 復元の完了の印)。key.pem と server_secret は 0600、cert.pem は 0644。
 func Restore(ctx context.Context, identityPath, inPath, dataDir string, opt RestoreOptions) (RestoreResult, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return RestoreResult{}, fmt.Errorf("データディレクトリを用意できません: %w", err)
@@ -57,15 +65,24 @@ func Restore(ctx context.Context, identityPath, inPath, dataDir string, opt Rest
 			return RestoreResult{}, err
 		}
 	}
+	if !opt.ForceKeys {
+		for _, n := range []string{certFile, keyFile, ServerSecretFile} {
+			if _, err := os.Lstat(filepath.Join(dataDir, n)); err == nil {
+				return RestoreResult{}, fmt.Errorf("データディレクトリに既存の証明書・鍵・server_secret があるため復元しません(%s)。置き換えるなら --force-keys を付けてください", n)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return RestoreResult{}, err
+			}
+		}
+	}
 	tmpDir, err := os.MkdirTemp(dataDir, ".restore-") // 0700
 	if err != nil {
 		return RestoreResult{}, err
 	}
 	defer os.RemoveAll(tmpDir)
-	tmpDB := filepath.Join(tmpDir, DBFileName)
-	if err := decryptBackup(identityPath, inPath, tmpDB); err != nil {
+	if err := extractBackup(identityPath, inPath, tmpDir); err != nil {
 		return RestoreResult{}, err
 	}
+	tmpDB := filepath.Join(tmpDir, DBFileName)
 	// 一時ディレクトリの DB に対してマイグレーションと系統の更新を行う(1 トランザクション)。
 	clock := opt.Clock
 	if clock == nil {
@@ -85,8 +102,30 @@ func Restore(ctx context.Context, identityPath, inPath, dataDir string, opt Rest
 	if err != nil {
 		return RestoreResult{}, err
 	}
+	var placed []string // 今回新しく置いたもの(DB の配置に失敗したら取り除く。ForceKeys のときは置き換えなので戻せない)
+	rollback := func() {
+		for _, p := range placed {
+			os.Remove(p)
+		}
+	}
+	for _, n := range []string{keyFile, certFile, ServerSecretFile} {
+		dest := filepath.Join(dataDir, n)
+		if opt.ForceKeys {
+			err = os.Rename(filepath.Join(tmpDir, n), dest)
+		} else {
+			err = os.Link(filepath.Join(tmpDir, n), dest) // 既存があれば失敗する(上書きしない)
+			if err == nil {
+				placed = append(placed, dest)
+			}
+		}
+		if err != nil {
+			rollback()
+			return RestoreResult{}, fmt.Errorf("%s を配置できません: %w", n, err)
+		}
+	}
 	final := filepath.Join(dataDir, DBFileName)
 	if err := os.Link(tmpDB, final); err != nil { // 既存があれば失敗する(rename と違い上書きしない)
+		rollback()
 		if errors.Is(err, os.ErrExist) {
 			return RestoreResult{}, fmt.Errorf("データディレクトリに既存の DB があるため復元しません(%s)", DBFileName)
 		}
@@ -156,8 +195,10 @@ func RestoreConfirmCode(serverID, restoreID, baseID string, headSeq int64) strin
 	return string(out[:n])
 }
 
-// decryptBackup は暗号化バックアップを復号して SQLite のヘッダーを確かめ、0600 の dest に書く。
-func decryptBackup(identityPath, inPath, dest string) error {
+// extractBackup は暗号化バックアップを復号して tar を読み、DB・cert.pem・key.pem・server_secret を dest ディレクトリに書く。
+// 4 つ以外のファイル名・重複・不足・不正な内容(SQLite でない / 証明書と鍵が対応しない / server_secret の長さが違う)は拒否する。
+// 書き出すファイルの権限は cert.pem 以外 0600、cert.pem は 0644。平文の tar はディスクに書かない。
+func extractBackup(identityPath, inPath, dest string) error {
 	idf, err := os.Open(identityPath)
 	if err != nil {
 		return fmt.Errorf("秘密鍵ファイルを開けません: %w", err)
@@ -176,27 +217,82 @@ func decryptBackup(identityPath, inPath, dest string) error {
 	if err != nil {
 		return fmt.Errorf("復号できません(鍵が違うかファイルが壊れています): %w", err)
 	}
+	allowed := map[string]bool{}
+	for _, n := range archiveFiles {
+		allowed[n] = true
+	}
+	seen := map[string]bool{}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("復号に失敗(バックアップが壊れているか、形式が違います): %w", err)
+		}
+		if h.Typeflag != tar.TypeReg || !allowed[h.Name] || seen[h.Name] {
+			return fmt.Errorf("バックアップの中身が想定外です(%q)", h.Name)
+		}
+		seen[h.Name] = true
+		mode := os.FileMode(0o600)
+		if h.Name == archiveCert {
+			mode = 0o644
+		}
+		if err := writeExtracted(filepath.Join(dest, h.Name), tr, mode); err != nil {
+			return err
+		}
+	}
+	if _, err := io.Copy(io.Discard, r); err != nil { // tar の終端以降も読み、認証付き暗号の切り詰め・改ざんをここで検出する
+		return fmt.Errorf("復号に失敗: %w", err)
+	}
+	for _, n := range archiveFiles {
+		if !seen[n] {
+			return fmt.Errorf("バックアップに %s がありません(古い形式か壊れています)", n)
+		}
+	}
+	return verifyExtracted(dest)
+}
 
-	tmp, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func writeExtracted(path string, src io.Reader, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, src); err != nil { // 認証付き暗号なので改ざん・切り詰めはここで失敗する
+		f.Close()
+		return fmt.Errorf("復号に失敗: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Chmod(path, mode)
+}
+
+func verifyExtracted(dir string) error {
+	f, err := os.Open(filepath.Join(dir, DBFileName))
 	if err != nil {
 		return err
 	}
 	head := make([]byte, len(sqliteMagic))
-	if _, err := io.ReadFull(r, head); err != nil || !bytes.Equal(head, sqliteMagic) {
-		tmp.Close()
-		return errors.New("復号結果が SQLite の DB ではありません")
+	_, rerr := io.ReadFull(f, head)
+	f.Close()
+	if rerr != nil || !bytes.Equal(head, sqliteMagic) {
+		return errors.New("復号結果の DB が SQLite ではありません")
 	}
-	if _, err := tmp.Write(head); err != nil {
-		tmp.Close()
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, certFile), filepath.Join(dir, keyFile)); err != nil {
+		return fmt.Errorf("バックアップの証明書と鍵が使えません: %w", err)
+	}
+	fi, err := os.Stat(filepath.Join(dir, ServerSecretFile))
+	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(tmp, r); err != nil { // 認証付き暗号なので改ざん・切り詰めはここで失敗する
-		tmp.Close()
-		return fmt.Errorf("復号に失敗: %w", err)
+	if fi.Size() != ServerSecretLen {
+		return fmt.Errorf("バックアップの %s の長さが不正です(%d バイト。期待 %d)", ServerSecretFile, fi.Size(), ServerSecretLen)
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	return tmp.Close()
+	return nil
 }

@@ -12,7 +12,7 @@ import (
 	"gilkaxa/server/internal/store"
 )
 
-// runRestore は `gilkaxad restore --identity <秘密鍵> --in <暗号化バックアップ> --data-dir <空の DB の場所>` を実行する。
+// runRestore は `gilkaxad restore --identity <秘密鍵> --in <暗号化バックアップ> --data-dir <空の DB の場所> [--force-keys]` を実行する。
 // 復元のたびに restore_id を作り直し、確認コードを標準出力に出す(付録 B.3a)。
 func runRestore(args []string, stdout io.Writer) error {
 	return runRestoreWith(args, stdout, ops.RestoreOptions{})
@@ -23,14 +23,16 @@ func runRestoreWith(args []string, stdout io.Writer, opt ops.RestoreOptions) err
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	identity := fs.String("identity", "", "age の秘密鍵ファイル(人間が別に保管したもの)")
-	in := fs.String("in", "", "暗号化バックアップ(*.db.age)")
+	in := fs.String("in", "", "暗号化バックアップ(*.tar.age)")
 	dataDir := fs.String("data-dir", "", "復元先のデータディレクトリ(gilkaxa.db が無いこと)")
+	force := fs.Bool("force-keys", false, "データディレクトリにある証明書・鍵・server_secret をバックアップのもので置き換える(既定は拒否)")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("使い方: gilkaxad restore --identity <秘密鍵> --in <バックアップ> --data-dir <ディレクトリ>: %w", err)
 	}
 	if *identity == "" || *in == "" || *dataDir == "" || fs.NArg() != 0 {
 		return errors.New("使い方: gilkaxad restore --identity <秘密鍵> --in <バックアップ> --data-dir <ディレクトリ>(3 つとも必須)")
 	}
+	opt.ForceKeys = *force
 	res, err := ops.Restore(context.Background(), *identity, *in, *dataDir, opt)
 	if err != nil {
 		return err

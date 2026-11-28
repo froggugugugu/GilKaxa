@@ -154,7 +154,7 @@ func TestRestoreTwiceFromSameBackup(t *testing.T) {
 		if m.RestoreEpoch != 1 || *m.RestoreBaseID != orig.RestoreID || *m.RestoreHeadSeq != headWant || *m.RestoredAt != clk.now.Load() {
 			t.Fatalf("meta: %+v", m)
 		}
-		if ents, _ := os.ReadDir(dst); len(ents) != 1 || ents[0].Name() != DBFileName {
+		if ents, _ := os.ReadDir(dst); len(ents) != 4 { // gilkaxa.db / cert.pem / key.pem / server_secret だけ(.restore-* の一時物は残らない)
 			t.Fatalf("dataDir に余計なファイルが残った: %v", ents)
 		}
 	}
@@ -198,7 +198,7 @@ func TestRestoreFromV1OnlyBackup(t *testing.T) {
 	db.Close()
 	raw, _ := os.ReadFile(path)
 	rcpt, identity := newIdentity(t, t.TempDir())
-	enc := filepath.Join(dir, "old.db.age")
+	enc := filepath.Join(dir, "old.tar.age")
 	encryptTo(t, rcpt, raw, enc)
 
 	dst := t.TempDir()
@@ -228,7 +228,7 @@ func TestRestoreFailureLeavesNoDB(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(snap)
 	rcpt, identity := newIdentity(t, t.TempDir())
-	enc := filepath.Join(dir, "nometa.db.age")
+	enc := filepath.Join(dir, "nometa.tar.age")
 	encryptTo(t, rcpt, raw, enc)
 	dst := t.TempDir()
 	if _, err := Restore(ctx, identity, enc, dst, RestoreOptions{}); err == nil {
@@ -249,7 +249,33 @@ func TestRestoreResultHasNoSecret(t *testing.T) {
 	}
 }
 
+// encryptTo は plain(SQLite の DB)を、新しく作った証明書・鍵・server_secret と一緒にバックアップの形式(tar を age で暗号化)にして dest に書く。
 func encryptTo(t *testing.T, recipient string, plain []byte, dest string) {
+	t.Helper()
+	r, err := age.ParseX25519Recipient(recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	seedDataDir(t, dir)
+	dbPath := filepath.Join(dir, "in.db")
+	if err := os.WriteFile(dbPath, plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	srcs := map[string]string{archiveDB: dbPath, archiveCert: filepath.Join(dir, certFile),
+		archiveKey: filepath.Join(dir, keyFile), archiveSecret: filepath.Join(dir, ServerSecretFile)}
+	if err := writeArchive(f, srcs, r, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// encryptRaw は plain をそのまま age で暗号化する(旧形式の再現用)。
+func encryptRaw(t *testing.T, recipient string, plain []byte, dest string) {
 	t.Helper()
 	r, err := age.ParseX25519Recipient(recipient)
 	if err != nil {
@@ -259,6 +285,7 @@ func encryptTo(t *testing.T, recipient string, plain []byte, dest string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer f.Close()
 	w, err := age.Encrypt(f, r)
 	if err != nil {
 		t.Fatal(err)
@@ -269,5 +296,4 @@ func encryptTo(t *testing.T, recipient string, plain []byte, dest string) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
 }

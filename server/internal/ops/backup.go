@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 
 // BackupConfig はバックアップの設定。
 type BackupConfig struct {
+	// DataDir は証明書(cert.pem / key.pem)と server_secret がある DATA_DIR(空なら DB のあるディレクトリ)。DB と合わせて 1 つの暗号化ファイルに入れる。
+	DataDir string
 	// Dir は暗号化バックアップの保存先(必須)。
 	Dir string
 	// CopyDir はコピー先のローカルパス(空なら何もしない)。
@@ -46,10 +49,13 @@ func ParseRecipient(s string) (age.Recipient, error) {
 	return r, nil
 }
 
-// RunBackup は SQLite のオンラインバックアップを取り、recipient 宛てに age で暗号化して Dir に保存する。
+// RunBackup は SQLite のオンラインバックアップと、DataDir の cert.pem・key.pem・server_secret を 1 つの tar にまとめ、
+// recipient 宛てに age で暗号化して Dir に保存する(gilkaxa-<UTC>.tar.age)。証明書と鍵が戻るので、DATA_DIR を失っても
+// 復元後の SPKI 指紋は変わらない(端末が固定した指紋を保てる)。
 // その後、世代管理とコピーを行い、結果を ops_event(kind=backup)に記録する(detail に内容は含めない)。
 //
 // 平文は VACUUM INTO の出力として 0700 の一時ディレクトリ(Dir 配下)にだけ存在し、暗号化の直後(エラー時も)削除する。
+// tar はディスクに書かず age のストリームへ直接書く。
 // 暗号化ファイルの保存に成功すればコピーや世代管理が失敗してもファイルは残り、そのエラーを返す。
 func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg BackupConfig, recipient string) (BackupResult, error) {
 	if clock == nil {
@@ -60,6 +66,9 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 	if err != nil {
 		return res, err
 	}
+	if cfg.DataDir == "" {
+		cfg.DataDir = filepath.Dir(st.Path()) // 本番では DB は DATA_DIR 直下にある
+	}
 	if err := os.MkdirAll(cfg.Dir, 0o700); err != nil {
 		return res, fmt.Errorf("バックアップ先を作れません: %w", err)
 	}
@@ -67,7 +76,7 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 	name := BackupName(clock.Now())
 	final := filepath.Join(cfg.Dir, name)
 
-	if err := encryptSnapshot(ctx, st, cfg.Dir, final, rcpt); err != nil {
+	if err := encryptSnapshot(ctx, st, cfg.DataDir, cfg.Dir, final, rcpt, clock.Now()); err != nil {
 		record(ctx, st, "backup_failed", "encrypt")
 		return res, err
 	}
@@ -123,31 +132,44 @@ func record(ctx context.Context, st *store.Store, kind, detail string) {
 	_ = st.Update(ctx, func(q *store.Queries) error { return q.InsertOpsEvent(ctx, kind, detail) })
 }
 
-// encryptSnapshot は一時ディレクトリに作ったスナップショットを暗号化して final に原子的に置く。
-func encryptSnapshot(ctx context.Context, st *store.Store, dir, final string, rcpt age.Recipient) error {
+// バックアップ(tar)の中身のファイル名。復元はこの 4 つだけを受け付ける。
+const (
+	archiveDB     = DBFileName
+	archiveCert   = certFile
+	archiveKey    = keyFile
+	archiveSecret = ServerSecretFile
+)
+
+// archiveFiles は tar に入れる順。DB だけスナップショット(一時ディレクトリ)から、残りは DataDir から読む。
+var archiveFiles = []string{archiveDB, archiveCert, archiveKey, archiveSecret}
+
+// encryptSnapshot は DB のスナップショットと証明書・鍵・server_secret を 1 つの tar にして、age のストリームへ直接書き、
+// final に原子的に置く。平文の tar はディスクに書かない(DB のスナップショットだけが 0700 の一時ディレクトリに一時的にある)。
+func encryptSnapshot(ctx context.Context, st *store.Store, dataDir, dir, final string, rcpt age.Recipient, now time.Time) error {
 	tmpDir, err := os.MkdirTemp(dir, tmpPrefix) // 0700
 	if err != nil {
 		return fmt.Errorf("一時ディレクトリを作れません: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
-	plain := filepath.Join(tmpDir, "snapshot.db")
-	if err := st.Backup(ctx, plain); err != nil {
+	snap := filepath.Join(tmpDir, "snapshot.db")
+	if err := st.Backup(ctx, snap); err != nil {
 		return err
 	}
-	if err := os.Chmod(plain, 0o600); err != nil {
+	if err := os.Chmod(snap, 0o600); err != nil {
 		return err
 	}
-	in, err := os.Open(plain)
-	if err != nil {
-		return err
+	srcs := map[string]string{
+		archiveDB:     snap,
+		archiveCert:   filepath.Join(dataDir, certFile),
+		archiveKey:    filepath.Join(dataDir, keyFile),
+		archiveSecret: filepath.Join(dataDir, ServerSecretFile),
 	}
-	defer in.Close()
 	partial := filepath.Join(tmpDir, "out.age")
 	out, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := encryptStream(out, in, rcpt); err != nil {
+	if err := writeArchive(out, srcs, rcpt, now); err != nil {
 		out.Close()
 		return fmt.Errorf("暗号化に失敗: %w", err)
 	}
@@ -161,15 +183,48 @@ func encryptSnapshot(ctx context.Context, st *store.Store, dir, final string, rc
 	return os.Rename(partial, final) // 同じ Dir 配下なので原子的
 }
 
-func encryptStream(dst io.Writer, src io.Reader, rcpt age.Recipient) error {
+// writeArchive は srcs(アーカイブ内の名前 → 読み出すファイル)を tar にして、age で暗号化しながら dst へ書く。
+func writeArchive(dst io.Writer, srcs map[string]string, rcpt age.Recipient, now time.Time) error {
 	w, err := age.Encrypt(dst, rcpt)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, src); err != nil {
+	tw := tar.NewWriter(w)
+	for _, name := range archiveFiles {
+		if err := addArchiveFile(tw, name, srcs[name], now); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
 		return err
 	}
 	return w.Close()
+}
+
+func addArchiveFile(tw *tar.Writer, name, path string, now time.Time) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%s を読めません(バックアップには DB・証明書・鍵・server_secret が必要です): %w", name, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s が通常のファイルではありません", name)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: fi.Size(), ModTime: now.UTC(), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	n, err := io.Copy(tw, f)
+	if err != nil {
+		return err
+	}
+	if n != fi.Size() {
+		return fmt.Errorf("%s が読み出し中に変わりました", name)
+	}
+	return nil
 }
 
 // copyToDir は src を dstDir へ複製し(一時名 → rename)、dstDir にも世代管理を適用する。

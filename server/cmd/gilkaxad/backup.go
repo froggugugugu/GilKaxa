@@ -19,7 +19,7 @@ const backupRetryInterval = time.Hour
 // backupConfig は設定から ops.BackupConfig を作る。
 func backupConfig(cfg config.Config) ops.BackupConfig {
 	return ops.BackupConfig{
-		Dir: cfg.BackupDir, CopyDir: cfg.BackupCopyDir, CopyCmd: cfg.BackupCopyCmd,
+		DataDir: cfg.DataDir, Dir: cfg.BackupDir, CopyDir: cfg.BackupCopyDir, CopyCmd: cfg.BackupCopyCmd,
 		Retention: ops.RetentionConfig{Daily: cfg.BackupDaily, Weekly: cfg.BackupWeekly},
 	}
 }

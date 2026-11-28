@@ -86,7 +86,7 @@ docker compose logs gilkaxad
 ### 3.5 バックアップと証明書の控えを用意する
 
 - `ops/backup.md` に従って age の鍵を作り、公開鍵を `.env` の `GILKAXA_AGE_RECIPIENT` に入れてから `docker compose up -d gilkaxad` で再起動する(起動時に公開鍵を確認するので、後から設定した場合は再起動が必要)。
-- サーバーの証明書(`cert.pem` / `key.pem`)の控えを取る。理由と手順は `ops/backup.md` §6(これを控えていないと、データ領域を失ったときに全端末が接続できなくなる)。
+- サーバーの証明書(`cert.pem` / `key.pem`)と `server_secret` は暗号化バックアップに含まれるので、手で控える必要は無い(age の秘密鍵を保管しておく。`ops/backup.md` §6)。
 
 ## 4. 成功の判定
 

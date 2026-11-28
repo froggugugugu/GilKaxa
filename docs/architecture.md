@@ -10,7 +10,7 @@
   5. 各モジュールを `server/internal/api` のルーターに配線する。ルーターは HTTP の入口
   6. 削除ジョブ(1 時間ごと)と日次バックアップを起動する
   7. TLS 1.3 以上で待受する。SIGINT / SIGTERM で停止する
-- `gilkaxad restore` でバックアップからのリストアを行う(`server/cmd/gilkaxad/restore.go`)。
+- `gilkaxad restore` でバックアップからのリストアを行う(`server/cmd/gilkaxad/restore.go`)。バックアップは DB のスナップショット・`cert.pem`・`key.pem`・`server_secret` を tar にして age で暗号化した 1 ファイル(`gilkaxa-<UTC>.tar.age`)で、復元で指紋が変わらない。復元先に既存の DB があれば拒否し、既存の証明書・鍵・秘密は `--force-keys` が無い限り拒否する。
 - **共通部**: エントリーポイントは未実装。iOS の起動は T50 以降。
 
 ## ディレクトリ構成
