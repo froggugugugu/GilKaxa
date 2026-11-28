@@ -140,6 +140,9 @@ SELECT COUNT(*) FROM outbox;
 deleteOutbox:
 DELETE FROM outbox WHERE id = ?;
 
+rebaseOutbox:
+UPDATE outbox SET base_version = ?, payload = ? WHERE id = ?;
+
 markOutboxFailed:
 UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?;
 

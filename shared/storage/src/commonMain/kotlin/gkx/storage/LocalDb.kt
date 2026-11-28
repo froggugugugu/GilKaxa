@@ -152,6 +152,9 @@ class OutboxQueue internal constructor(private val db: StorageDb) {
     /** 送信成功。キューから外す。 */
     fun ack(id: Long) = q.deleteOutbox(id)
 
+    /** 409 の再投稿用に、送信待ちの土台の版と暗号文を書き換える(順序・試行回数・エラーは変えない)。 */
+    fun rebase(id: Long, baseVersion: Long, payload: ByteArray) = q.rebaseOutbox(baseVersion, payload, id)
+
     /** 送信失敗。試行回数を増やしエラーを残す(エントリは残る)。error に平文を入れないこと。 */
     fun markFailed(id: Long, error: String) = q.markOutboxFailed(error, id)
 

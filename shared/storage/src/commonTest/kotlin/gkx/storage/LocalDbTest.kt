@@ -86,6 +86,27 @@ class LocalDbTest {
     }
 
     @Test
+    fun outboxRebaseRewritesBaseAndPayloadKeepingOrderAndSurvivesReopen() {
+        val dir = TestFiles.newTempDir()
+        var db = open(dir)
+        val a = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "a", 1, byteArrayOf(1), 1)
+        val b = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "b", 1, byteArrayOf(2), 2)
+        db.outbox.markFailed(a, "timeout")
+        db.outbox.rebase(a, 5, byteArrayOf(9, 9))
+        db.close()
+        db = open(dir)
+        val all = db.outbox.all()
+        assertEquals(listOf(a, b), all.map { it.id }, "順序は変わらない")
+        assertEquals(5, all[0].baseVersion)
+        assertContentEquals(byteArrayOf(9, 9), all[0].payload)
+        assertEquals(1, all[0].attempts)
+        assertEquals("timeout", all[0].lastError)
+        assertEquals(1, all[1].baseVersion, "他の行は変わらない")
+        assertContentEquals(byteArrayOf(2), all[1].payload)
+        db.close()
+    }
+
+    @Test
     fun outboxIsFifoAckAndFailureKeepsEntry() {
         val db = open(TestFiles.newTempDir())
         val a = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "a", 1, byteArrayOf(1), 1)
