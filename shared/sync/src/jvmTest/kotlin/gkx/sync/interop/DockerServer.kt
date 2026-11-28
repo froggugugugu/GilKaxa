@@ -4,11 +4,15 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import gkx.crypto.Hashes
+import gkx.crypto.SystemRandom
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /** Docker の実サーバー(gilkaxad)を一時ポート・一時ボリュームで起動する(T39)。tailscale は使わない。 */
+@OptIn(ExperimentalEncodingApi::class)
 class DockerServer private constructor(private val image: String) : AutoCloseable {
     private val suffix = UUID.randomUUID().toString().take(8)
     private val container = "gkx-interop-$suffix"
@@ -25,7 +29,7 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
         private set
 
     /** このテストが決めた初代管理者の招待トークン(下の [start] を参照)。 */
-    val inviteToken: String = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) })
+    val inviteToken: String = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(SystemRandom.nextBytes(32))
 
     /**
      * 起動して、初代管理者の招待トークンを「このテストが知っている値」に差し替える。
@@ -43,7 +47,7 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
         fingerprint = Regex("SPKI 指紋\\s*:\\s*(\\S+)").find(logs)!!.groupValues[1]
         serverId = Regex("サーバー ID\\s*:\\s*([0-9a-f]{32})").find(logs)!!.groupValues[1]
         sh(60, "docker", "stop", "-t", "20", container)
-        val hash = MessageDigest.getInstance("SHA-256").digest(inviteToken.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it) }
+        val hash = Hashes.sha256Hex(inviteToken.toByteArray(StandardCharsets.UTF_8))
         sh(
             60, "docker", "run", "--rm", "--user", "65532:65532", "-v", "$volume:/data", PY_IMAGE, "python", "-c",
             "import sqlite3,sys;c=sqlite3.connect('/data/gilkaxa.db');" +
