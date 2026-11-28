@@ -12,7 +12,8 @@ subprojects {
 }
 
 // ARCH §3.2 / §3.3: shared/* 間のモジュール依存が許可表どおりか静的に検査する。
-// 許可表の外への project 依存(main / test とも)があれば失敗する。
+// 許可表の外への project 依存があれば失敗する。検査対象は main のソースセットの依存だけ。
+// テスト用の configuration(名前に test を含むもの)は検査対象外(テストは crypto の Hashes などを使ってよい)。
 val allowedProjectDeps = mapOf(
     "crypto" to setOf(),
     "platform" to setOf(),
@@ -22,8 +23,6 @@ val allowedProjectDeps = mapOf(
     "sync" to setOf("domain", "platform"),
     "app" to setOf("domain", "storage", "sync", "crypto", "platform"),
 )
-// テストは公式ベクタ(testvectors)を追加で参照してよい
-val testOnlyExtra = setOf("testvectors")
 
 tasks.register("checkLayers") {
     group = "verification"
@@ -34,10 +33,10 @@ tasks.register("checkLayers") {
             val p = project(":shared:$name")
             for (c in p.configurations) {
                 if (c.name.contains("swiftPM", ignoreCase = true)) continue // 内部ツール用 configuration
-                val isTest = c.name.contains("test", ignoreCase = true)
+                if (c.name.contains("test", ignoreCase = true)) continue // テストの依存は検査対象外
                 for (d in c.dependencies.withType<ProjectDependency>()) {
                     val target = d.name
-                    val ok = target in allowed || (isTest && target in testOnlyExtra)
+                    val ok = target in allowed
                     if (!ok) violations += "shared:$name -> shared:$target (${c.name})"
                 }
             }

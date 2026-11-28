@@ -110,6 +110,8 @@ val checkNoPrimitivesOutsideCrypto = tasks.register("checkNoPrimitivesOutsideCry
             Regex("""\blibsodium\b"""),
             Regex("""\b(crypto|sodium|randombytes)_[a-z0-9_]+\s*\("""),
             Regex("""(?i)chacha|poly1305|argon2|blake2|salsa20|curve25519"""),
+            // SHA-256 の初期ハッシュ値・先頭ラウンド定数(自前実装の検出。テストのソースも対象)
+            Regex("""(?i)\b(0x)?(6a09e667|bb67ae85|3c6ef372|a54ff53a|428a2f98|71374491)\b"""),
         )
         val violations = mutableListOf<String>()
         fileTree(root) {
