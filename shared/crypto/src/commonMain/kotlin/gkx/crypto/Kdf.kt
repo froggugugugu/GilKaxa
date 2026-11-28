@@ -27,6 +27,15 @@ class AccountKeys(val ak: ByteArray, val wrapKey: ByteArray, val authSeed: ByteA
     }
 }
 
+/** A.2a の導出結果(復旧コード RC 由来)。使い終わったら [wipe] する。 */
+class RecoveryKeys(val master: ByteArray, val wrapKey: ByteArray, val authSeed: ByteArray) {
+    fun wipe() {
+        Wipe.wipe(master)
+        Wipe.wipe(wrapKey)
+        Wipe.wipe(authSeed)
+    }
+}
+
 /** パスワードの正規化(付録 A.3 の表): Unicode NFC → 前後の空白(SPACE / TAB / LF / CR)除去 → UTF-8。 */
 object PasswordNormalizer {
     fun toKeyBytes(password: String): ByteArray {
@@ -96,5 +105,31 @@ object Kdf {
         Wipe.wipe(k1)
         Wipe.wipe(skx)
         return AccountKeys(ak, wrapKey(ak), authSeed(ak))
+    }
+
+    // ---- A.2a 復旧コード RC からの導出(Argon2 を使わない。RC は 128 ビット乱数のため) ----
+
+    private const val RC_WRAP_KEY_ID = 1UL
+    private const val RC_AUTH_SEED_ID = 2UL
+    private val CTX_RC_WRAP = "GKXrcwr1".encodeToByteArray()
+    private val CTX_RC_AUTH = "GKXrcau1".encodeToByteArray()
+
+    /** 1. RCm = BLAKE2b-256(key = RC(16B), msg = "GKX-RC-v1" ‖ accountId(ASCII))。RC は生の 16 バイト。 */
+    fun recoveryMaster(recoveryCode: ByteArray, accountId: String): ByteArray {
+        require(recoveryCode.size == SECRET_KEY_BYTES) { "RC は 16 バイト" }
+        val msg = "GKX-RC-v1".encodeToByteArray() + accountId.encodeToByteArray()
+        return Sodium.genericHash(msg, KEY_BYTES, recoveryCode)
+    }
+
+    /** 2. K_rc_wrap = kdf(RCm, id=1, "GKXrcwr1")。 */
+    fun recoveryWrapKey(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_WRAP_KEY_ID, CTX_RC_WRAP, rcMaster)
+
+    /** 3. K_rc_auth(Ed25519 の種)= kdf(RCm, id=2, "GKXrcau1")。 */
+    fun recoveryAuthSeed(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_AUTH_SEED_ID, CTX_RC_AUTH, rcMaster)
+
+    /** 1〜3 をまとめて実行する。 */
+    fun deriveRecoveryKeys(recoveryCode: ByteArray, accountId: String): RecoveryKeys {
+        val rcm = recoveryMaster(recoveryCode, accountId)
+        return RecoveryKeys(rcm, recoveryWrapKey(rcm), recoveryAuthSeed(rcm))
     }
 }

@@ -12,6 +12,15 @@ sealed interface OnboardingError {
     data object InvalidSecretKey : OnboardingError
     data object EmptyPassword : OnboardingError
 
+    /** 復旧コード RC の表記が不正(形式・チェック記号の不一致。サーバーへ何も送る前に判定できる)。 */
+    data object InvalidRecoveryCode : OnboardingError
+
+    /**
+     * 復旧(`recover`)の失敗。**RC の誤り・未知のメンバー・署名不正・チャレンジの期限切れ / 使用済みを区別しない 1 種類**(A.4。メンバーの存在を隠す)。
+     * 未知のメンバーにはサーバーが偽の `recovery_wrap` を返すので、RC が誤っているときと同じく「開けない」になり、同じこのエラーになる。
+     */
+    data object RecoveryFailed : OnboardingError
+
     /** 証明書の指紋が QR / キットの値と違う(FR-002)。 */
     data object TlsPinMismatch : OnboardingError
     data class Network(val message: String) : OnboardingError

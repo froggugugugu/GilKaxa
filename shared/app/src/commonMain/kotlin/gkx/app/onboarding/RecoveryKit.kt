@@ -1,14 +1,17 @@
 package gkx.app.onboarding
 
+import gkx.crypto.RecoveryCodeCodec
 import gkx.crypto.SecretKeyCodec
 
 /** 接続情報 QR(`gkx://connect?...`)の中身。新端末登録・パスワード再設定の入口(A.4)。 */
 data class KitConnectInfo(val serverUrl: String, val fingerprint: String, val serverId: String, val memberId: String)
 
 /**
- * リカバリーキットの内容(A.4 手順 6 / FR-009): サーバー URL、SPKI 指紋、アカウント ID、SK の表示形式。
- * SK は表示形式(`SecretKeyCodec`)の文字列としてここにだけ持ち、サーバーへは送らない。
- * [unrecoverableIfBothLost] は常に true: 「SK とマスターパスワードの両方をなくすと復旧できない」旨を UI に必ず出すための印。
+ * リカバリーキットの内容(A.4 手順 6 / FR-009): サーバー URL、SPKI 指紋、アカウント ID、SK と復旧コード RC の表示形式。
+ * SK / RC は表示形式(`SecretKeyCodec` / `RecoveryCodeCodec`。形式は同じ)の文字列としてここにだけ持ち、サーバーへは送らない
+ * (サーバーへ行くのは RC から導いた `recovery_wrap` と `recovery_auth_pk` だけ)。RC は端末にも保存しない(キットにだけ印字する)。
+ * [unrecoverableIfBothLost] は常に true: 「キットとマスターパスワードの両方をなくすと復旧できない」旨を UI に必ず出すための印。
+ * キットを手にした者はパスワードなしで復旧できる(T-13)ので、印字面に厳重保管の注意を載せる。
  */
 class RecoveryKit(
     val serverUrl: String,
@@ -16,6 +19,7 @@ class RecoveryKit(
     val serverId: String,
     val accountId: String,
     val secretKeyDisplay: String,
+    val recoveryCodeDisplay: String,
 ) {
     val unrecoverableIfBothLost: Boolean = true
 
@@ -30,10 +34,12 @@ class RecoveryKit(
         appendLine("証明書の指紋(SPKI SHA-256): $spkiFingerprint")
         appendLine("アカウント ID: $accountId")
         appendLine("シークレットキー: $secretKeyDisplay")
-        appendLine("※ シークレットキーとマスターパスワードの両方をなくすと、データは復旧できません。")
+        appendLine("復旧コード: $recoveryCodeDisplay")
+        appendLine("※ このキット(シークレットキーと復旧コード)とマスターパスワードの両方をなくすと、データは復旧できません。")
+        appendLine("※ このキットがあれば、マスターパスワードがなくても復旧できます。金庫など安全な場所に保管し、写真やクラウドには保存しないでください。")
     }
 
-    override fun toString(): String = "RecoveryKit(serverUrl=$serverUrl, accountId=$accountId, secretKey=<redacted>)"
+    override fun toString(): String = "RecoveryKit(serverUrl=$serverUrl, accountId=$accountId, secretKey=<redacted>, recoveryCode=<redacted>)"
 
     companion object {
         /** `gkx://connect?...` を解析する。不正(版・URL・指紋・ID)は null。 */
@@ -67,10 +73,17 @@ sealed interface KitSaveState {
     /** キットを表示中。まだ保存していない。 */
     data class Presented(override val kit: RecoveryKit) : KitSaveState
 
-    /** 保存したと申告済み。SK の再入力による確認待ち。[mismatch] は直前の再入力が違った印。 */
-    data class SavedClaimed(override val kit: RecoveryKit, val method: KitSaveMethod, val mismatch: Boolean = false) : KitSaveState
+    /** 保存したと申告済み。SK と RC の再入力による確認待ち。[mismatch] は直前の再入力のどちらかが違った印(どちらかは各フラグ)。 */
+    data class SavedClaimed(
+        override val kit: RecoveryKit,
+        val method: KitSaveMethod,
+        val secretKeyMismatch: Boolean = false,
+        val recoveryCodeMismatch: Boolean = false,
+    ) : KitSaveState {
+        val mismatch: Boolean get() = secretKeyMismatch || recoveryCodeMismatch
+    }
 
-    /** SK を再入力して一致した。次へ進める。 */
+    /** SK と RC の両方を再入力して一致した。次へ進める。 */
     data class Confirmed(override val kit: RecoveryKit, val method: KitSaveMethod) : KitSaveState {
         override val canProceed: Boolean get() = true
     }
@@ -99,17 +112,18 @@ class KitSaveFlow(kit: RecoveryKit) {
         if (s is KitSaveState.Presented) state = KitSaveState.SavedClaimed(s.kit, method)
     }
 
-    /** [entered] はユーザーが再入力した SK(表記ゆれ・ハイフン・大文字小文字は [SecretKeyCodec.decode] が吸収)。 */
-    fun confirm(entered: String) {
+    /**
+     * ユーザーが再入力した SK と RC の**両方**が一致したときだけ確認済みになる(表記ゆれ・ハイフン・大文字小文字は各 Codec が吸収)。
+     * 【仮定】どちらか片方だけの確認にしない: RC の写し間違いは復旧の失敗(FR-009)に直結し、片方だけだと無作為に選んでも半分は見逃すため。
+     */
+    fun confirm(enteredSecretKey: String, enteredRecoveryCode: String) {
         val s = state as? KitSaveState.SavedClaimed ?: return
-        val expected = SecretKeyCodec.decode(s.kit.secretKeyDisplay)
-        val got = SecretKeyCodec.decode(entered)
-        state = if (expected != null && got != null && expected.contentEquals(got)) {
-            KitSaveState.Confirmed(s.kit, s.method)
-        } else {
-            s.copy(mismatch = true)
-        }
+        val skOk = matches(SecretKeyCodec.decode(s.kit.secretKeyDisplay), SecretKeyCodec.decode(enteredSecretKey))
+        val rcOk = matches(RecoveryCodeCodec.decode(s.kit.recoveryCodeDisplay), RecoveryCodeCodec.decode(enteredRecoveryCode))
+        state = if (skOk && rcOk) KitSaveState.Confirmed(s.kit, s.method) else s.copy(secretKeyMismatch = !skOk, recoveryCodeMismatch = !rcOk)
     }
+
+    private fun matches(expected: ByteArray?, got: ByteArray?): Boolean = expected != null && got != null && expected.contentEquals(got)
 
     fun back() {
         state = when (val s = state) {

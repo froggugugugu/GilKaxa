@@ -1,5 +1,6 @@
 package gkx.app.onboarding
 
+import gkx.crypto.RecoveryCodeCodec
 import gkx.crypto.SecretKeyCodec
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,14 +11,19 @@ import kotlin.test.assertTrue
 
 class RecoveryKitTest {
     private val sk = SecretKeyCodec.encode(ByteArray(16) { (it * 3 + 1).toByte() })
-    private val kit = RecoveryKit("https://gk.example.ts.net/", FP, "srv-1", "11111111-2222-4333-8444-555555555555", sk)
+    private val rc = RecoveryCodeCodec.encode(ByteArray(16) { (it * 5 + 9).toByte() })
+    private val kit = RecoveryKit("https://gk.example.ts.net/", FP, "srv-1", "11111111-2222-4333-8444-555555555555", sk, rc)
 
     @Test
     fun kitHasConnectionInfoAndSecretKeyButQrOmitsSecretKey() {
         val text = kit.printableText()
-        for (part in listOf(kit.serverUrl, kit.spkiFingerprint, kit.accountId, kit.secretKeyDisplay)) assertTrue(text.contains(part), part)
+        for (part in listOf(kit.serverUrl, kit.spkiFingerprint, kit.accountId, kit.secretKeyDisplay, kit.recoveryCodeDisplay)) assertTrue(text.contains(part), part)
+        assertTrue(text.contains("復旧コード"))
+        assertTrue(text.contains("金庫"), "厳重保管の注意(T-13)")
         assertFalse(kit.connectQrPayload().contains(sk))
+        assertFalse(kit.connectQrPayload().contains(rc), "QR に RC は載せない")
         assertFalse(kit.toString().contains(sk))
+        assertFalse(kit.toString().contains(rc))
         assertTrue(kit.unrecoverableIfBothLost)
         assertTrue(text.contains("両方をなくすと"))
     }
@@ -38,15 +44,23 @@ class RecoveryKitTest {
         assertIs<KitSaveState.Presented>(f.state)
         assertFalse(f.state.canProceed)
         assertFalse(f.proceed(), "提示しただけでは進めない")
-        f.confirm(sk) // 保存申告なしの確認は無視
+        f.confirm(sk, rc) // 保存申告なしの確認は無視
         assertIs<KitSaveState.Presented>(f.state)
         f.markSaved(KitSaveMethod.PRINTED)
         assertIs<KitSaveState.SavedClaimed>(f.state)
         assertFalse(f.proceed(), "申告だけでは進めない")
-        f.confirm("WRONG-KEY")
+        f.confirm("WRONG-KEY", "WRONG-CODE")
         assertTrue((f.state as KitSaveState.SavedClaimed).mismatch)
         assertFalse(f.proceed())
-        f.confirm(sk.lowercase().replace("-", " "))
+        f.confirm(sk, "WRONG-CODE")
+        assertEquals(false, (f.state as KitSaveState.SavedClaimed).secretKeyMismatch)
+        assertEquals(true, (f.state as KitSaveState.SavedClaimed).recoveryCodeMismatch, "SK だけ合っていても確認済みにならない")
+        f.confirm("WRONG-KEY", rc)
+        assertEquals(true, (f.state as KitSaveState.SavedClaimed).secretKeyMismatch, "RC だけ合っていても確認済みにならない")
+        f.confirm(rc, sk) // 取り違えて入力しても通らない(SK 欄に RC は入れられない)
+        assertTrue((f.state as KitSaveState.SavedClaimed).mismatch)
+        assertFalse(f.proceed())
+        f.confirm(sk.lowercase().replace("-", " "), rc.lowercase().replace("-", ""))
         assertIs<KitSaveState.Confirmed>(f.state)
         assertTrue(f.state.canProceed)
         assertTrue(f.proceed())
@@ -62,17 +76,17 @@ class RecoveryKitTest {
         f.back()
         assertIs<KitSaveState.Presented>(f.state)
         f.markSaved(KitSaveMethod.FILE)
-        f.confirm(sk)
+        f.confirm(sk, rc)
         assertIs<KitSaveState.Confirmed>(f.state)
         f.back() // 確認の取り消し: 再入力が必要
         assertIs<KitSaveState.SavedClaimed>(f.state)
         assertFalse(f.proceed())
-        f.confirm(sk)
+        f.confirm(sk, rc)
         f.restart() // やり直し
         assertIs<KitSaveState.Presented>(f.state)
         assertFalse(f.proceed())
         f.markSaved(KitSaveMethod.OTHER)
-        f.confirm(sk)
+        f.confirm(sk, rc)
         assertTrue(f.proceed())
         f.back()
         f.restart()

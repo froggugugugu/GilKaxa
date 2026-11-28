@@ -7,4 +7,7 @@ object Hashes {
         Sodium.init()
         return Sodium.sha256(data)
     }
+
+    /** SHA-256 の小文字 16 進(署名対象に入れるハッシュ)。 */
+    fun sha256Hex(data: ByteArray): String = sha256(data).toHexLower()
 }

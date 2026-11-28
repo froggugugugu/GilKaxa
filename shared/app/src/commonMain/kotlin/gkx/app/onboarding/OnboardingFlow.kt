@@ -2,7 +2,7 @@ package gkx.app.onboarding
 
 /**
  * 導入フローの状態(UI が購読する)。[unrecoverableIfBothLost] は全状態で true:
- * 「SK とマスターパスワードの両方をなくすと復旧できない」旨を導入の全画面で出せる(FR-009)。
+ * 「キット(SK + 復旧コード)とマスターパスワードの両方をなくすと復旧できない」旨を導入の全画面で出せる(FR-009)。
  */
 sealed interface OnboardingState {
     val unrecoverableIfBothLost: Boolean get() = true
@@ -76,7 +76,9 @@ class OnboardingFlow(private val enroll: EnrollUseCase) {
     }
 
     fun markKitSaved(method: KitSaveMethod) { kitFlow?.takeUnless { done }?.markSaved(method) }
-    fun confirmKit(enteredSecretKey: String) { kitFlow?.takeUnless { done }?.confirm(enteredSecretKey) }
+    fun confirmKit(enteredSecretKey: String, enteredRecoveryCode: String) {
+        kitFlow?.takeUnless { done }?.confirm(enteredSecretKey, enteredRecoveryCode)
+    }
     fun restartKit() { kitFlow?.takeUnless { done }?.restart() }
 
     fun back() {

@@ -69,3 +69,18 @@ object SecretKeyCodec {
         return r
     }
 }
+
+/**
+ * 復旧コード RC(128 ビット乱数。SK とは別の乱数)の表記。SK と同じ形式(Crockford Base32 + チェック記号、5 文字ずつハイフン。付録 A.2a)。
+ * 型で取り違えないよう入口だけ分けてある。RC は端末にもサーバーにも保存しない(リカバリーキットにだけ印字する)。
+ */
+object RecoveryCodeCodec {
+    const val RECOVERY_CODE_BYTES = SecretKeyCodec.SECRET_KEY_BYTES
+
+    fun generate(random: RandomSource = SystemRandom): ByteArray = random.nextBytes(RECOVERY_CODE_BYTES)
+
+    fun encode(recoveryCode: ByteArray): String = SecretKeyCodec.encode(recoveryCode)
+
+    /** 形式不正・チェック不一致は null。 */
+    fun decode(text: String): ByteArray? = SecretKeyCodec.decode(text)
+}

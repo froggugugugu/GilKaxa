@@ -8,6 +8,8 @@ import gkx.crypto.KdfParams
 import gkx.crypto.KeyEnvelope
 import gkx.crypto.PasswordNormalizer
 import gkx.crypto.RandomSource
+import gkx.crypto.RecoveryCodeCodec
+import gkx.crypto.RecoveryEnvelope
 import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
 import gkx.crypto.SystemRandom
@@ -60,7 +62,9 @@ class EnrollRegistration(val account: EnrolledAccount, val kit: RecoveryKit)
 
 /**
  * 導入ユースケース(T36 / A.4 の導入): 招待 QR 解釈 → 接続の固定 → SK 生成 → 鍵導出 → 鍵生成 → redeem。
- * パスワード・SK・AK・wrapKey・authSeed はサーバーへ送らない(送るのは公開鍵 3 つ、E_wrap、admin_sign_wrap、ソルト等)。
+ * パスワード・SK・RC・AK・wrapKey・authSeed はサーバーへ送らない
+ * (送るのは公開鍵、E_wrap、admin_sign_wrap、RC から導いた recovery_wrap と recovery_auth_pk、ソルト等)。
+ * RC(128 ビット乱数。SK とは別の乱数)はここで作り、リカバリーキットにだけ載せる(端末には保存しない。A.2a)。
  * 乱数・鍵の保管先・接続は注入する。
  */
 class EnrollUseCase(
@@ -130,6 +134,23 @@ class EnrollUseCase(
             val meta = Aead.seal(vk.bytes, "{\"name\":\"個人\"}".encodeToByteArray(), vaultMetaAd(vaultId), random)
             vk.wipe()
 
+            // 復旧コード RC(A.2a): SK とは別の乱数。K_rc_wrap で個人秘密鍵(admin は署名鍵の種も)を包み、K_rc_auth の公開鍵を登録する。
+            val rc = RecoveryCodeCodec.generate(random)
+            val rcKeys = Kdf.deriveRecoveryKeys(rc, accountId)
+            val recoveryWrap: ByteArray
+            val recoveryAuthPk: ByteArray
+            val rcDisplay: String
+            try {
+                recoveryWrap = RecoveryEnvelope.wrap(rcKeys.wrapKey, accountId, personal.secretKey, adminSeed, random)
+                val rkp = Signer.keyPairFromSeed(rcKeys.authSeed)
+                Wipe.wipe(rkp.secretKey)
+                recoveryAuthPk = rkp.publicKey
+                rcDisplay = RecoveryCodeCodec.encode(rc)
+            } finally {
+                rcKeys.wipe()
+                Wipe.wipe(rc)
+            }
+
             val did = Uuids.random(random).also { deviceId = it }
             val devicePk = deviceKeys.createKey(did)
 
@@ -138,6 +159,7 @@ class EnrollUseCase(
                 kdfSalt = salt, kdfParams = kdfParams, eWrapPersonalSk = eWrap, adminSignWrap = adminWrap,
                 deviceId = did, deviceName = dev, deviceSignPk = devicePk,
                 personalVaultId = vaultId, vaultMetaBlob = meta, wrappedVk = wrappedVk,
+                recoveryWrap = recoveryWrap, recoveryAuthPk = recoveryAuthPk,
             )
             val res = when (val r = session.connection.api.redeem(invite.token, req, DeviceRequestSigner(did, deviceKeys))) {
                 is ApiResult.Failure -> return rollback(deviceId, personal.secretKey, adminSeed, mapRedeemError(r.error))
@@ -152,7 +174,7 @@ class EnrollUseCase(
                 adminSignSeed = adminSeed, trustedAdminSignPk = adminPk, personalVaultId = res.personalVaultId,
                 serverUrl = invite.serverUrl, fingerprint = invite.fingerprint, serverId = invite.serverId,
             )
-            val kit = RecoveryKit(invite.serverUrl, invite.fingerprint, invite.serverId, accountId, SecretKeyCodec.encode(session.secretKey))
+            val kit = RecoveryKit(invite.serverUrl, invite.fingerprint, invite.serverId, accountId, SecretKeyCodec.encode(session.secretKey), rcDisplay)
             return OnboardingResult.Ok(EnrollRegistration(account, kit))
         } catch (t: Throwable) {
             deviceId?.let { deviceKeys.remove(it) }

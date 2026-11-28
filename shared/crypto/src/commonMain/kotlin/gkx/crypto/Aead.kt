@@ -30,12 +30,16 @@ object Aead {
 object Aad {
     private val EWRAP_PREFIX = "GKX-EWRAP-v1".encodeToByteArray()
     private val ADMINSIGN_PREFIX = "GKX-ADMINSIGN-v1".encodeToByteArray()
+    private val RECOVERY_PREFIX = "GKX-RECOVERY-v1".encodeToByteArray()
 
     /** `"GKX-EWRAP-v1" ‖ accountId(ASCII)`。 */
     fun ewrap(accountId: String): ByteArray = EWRAP_PREFIX + accountId.encodeToByteArray()
 
     /** `"GKX-ADMINSIGN-v1" ‖ accountId(ASCII)`。 */
     fun adminSign(accountId: String): ByteArray = ADMINSIGN_PREFIX + accountId.encodeToByteArray()
+
+    /** `"GKX-RECOVERY-v1" ‖ accountId(ASCII)`(recovery_wrap。E_wrap・admin_sign_wrap とは別)。 */
+    fun recovery(accountId: String): ByteArray = RECOVERY_PREFIX + accountId.encodeToByteArray()
 
     /** `vault_id(16B) ‖ item_id(16B) ‖ version(u64 BE) ‖ schema_ver(u32 BE)`(44 バイト)。 */
     fun item(vaultId: String, itemId: String, version: Long, schemaVer: Int): ByteArray {
@@ -117,4 +121,49 @@ object KeyEnvelope {
 
     private fun unwrap(key: ByteArray, envelope: ByteArray, ad: ByteArray): ByteArray? =
         if (envelope.size != SIZE) null else Aead.open(key, envelope, ad)
+}
+
+/** [RecoveryEnvelope.unwrap] の結果。管理者のときだけ [adminSignSeed] が入る。 */
+class RecoveryPayload(val personalSecretKey: ByteArray, val adminSignSeed: ByteArray?) {
+    fun wipe() {
+        Wipe.wipe(personalSecretKey)
+        adminSignSeed?.let { Wipe.wipe(it) }
+    }
+}
+
+/**
+ * recovery_wrap(付録 A.3): `nonce(24) ‖ AEAD(key = K_rc_wrap, ad = Aad.recovery(accountId), pt = personal_sk 32B [‖ 管理者署名鍵の種 32B])`。
+ * member は 72 バイト、admin は 104 バイト。
+ */
+object RecoveryEnvelope {
+    const val MEMBER_SIZE = 72
+    const val ADMIN_SIZE = 104
+
+    fun wrap(
+        wrapKey: ByteArray,
+        accountId: String,
+        personalSecretKey: ByteArray,
+        adminSignSeed: ByteArray?,
+        random: RandomSource = SystemRandom,
+    ): ByteArray {
+        require(personalSecretKey.size == 32) { "個人秘密鍵は 32 バイト" }
+        require(adminSignSeed == null || adminSignSeed.size == 32) { "管理者署名鍵の種は 32 バイト" }
+        val pt = if (adminSignSeed == null) personalSecretKey.copyOf() else personalSecretKey + adminSignSeed
+        try {
+            return Aead.seal(wrapKey, pt, Aad.recovery(accountId), random)
+        } finally {
+            Wipe.wipe(pt)
+        }
+    }
+
+    /** 鍵違い・AD 違い・改ざん・長さ違いは null。 */
+    fun unwrap(wrapKey: ByteArray, accountId: String, envelope: ByteArray): RecoveryPayload? {
+        if (envelope.size != MEMBER_SIZE && envelope.size != ADMIN_SIZE) return null
+        val pt = Aead.open(wrapKey, envelope, Aad.recovery(accountId)) ?: return null
+        try {
+            return RecoveryPayload(pt.copyOfRange(0, 32), if (pt.size == 64) pt.copyOfRange(32, 64) else null)
+        } finally {
+            Wipe.wipe(pt)
+        }
+    }
 }

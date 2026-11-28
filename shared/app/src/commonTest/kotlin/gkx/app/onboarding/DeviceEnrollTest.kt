@@ -24,7 +24,7 @@ class DeviceEnrollTest {
         check(flow.scanInvite(inviteQr(role, token = token, ak = ak)) is OnboardingResult.Ok)
         check(flow.submitPassword("母", "iPhone", pw) is OnboardingResult.Ok)
         val kit = (flow.state as OnboardingState.SavingKit).save.kit
-        flow.markKitSaved(KitSaveMethod.PRINTED); flow.confirmKit(kit.secretKeyDisplay); flow.next()
+        flow.markKitSaved(KitSaveMethod.PRINTED); flow.confirmKit(kit.secretKeyDisplay, kit.recoveryCodeDisplay); flow.next()
         return Enrolled(flow.account()!!, kit)
     }
 

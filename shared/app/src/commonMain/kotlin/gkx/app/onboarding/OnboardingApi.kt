@@ -1,6 +1,7 @@
 package gkx.app.onboarding
 
 import gkx.crypto.KdfParams
+import gkx.crypto.SignedMessages
 import gkx.platform.Clock
 import gkx.sync.ApiError
 import gkx.sync.ApiResult
@@ -28,7 +29,34 @@ class RedeemRequest(
     val personalVaultId: String,
     val vaultMetaBlob: ByteArray,
     val wrappedVk: ByteArray,
+    /** FR-009: 復旧コード RC 由来(A.2a)。必須。member 72 バイト / admin 104 バイト。 */
+    val recoveryWrap: ByteArray,
+    val recoveryAuthPk: ByteArray,
 )
+
+/** `NewCredentials`(パスワード変更・復旧で置き換える資格情報)。 */
+class NewCredentials(
+    val kdfSalt: ByteArray,
+    val kdfParams: KdfParams,
+    val accountAuthPk: ByteArray,
+    val eWrapPersonalSk: ByteArray,
+    /** 管理者のみ。 */
+    val adminSignWrap: ByteArray?,
+) {
+    /** 署名対象に束縛する canonical(`recover` と `current_auth_sig` で共通。ベクタ `recover_signature`)。 */
+    fun canonical(): String = SignedMessages.credentialsCanonical(
+        b64(kdfSalt), kdfParams, b64(accountAuthPk), b64(eWrapPersonalSk), adminSignWrap?.let { b64(it) },
+    )
+}
+
+/** `PUT /v1/me/credentials` の `recovery`(復旧コードの作り直し)。 */
+class NewRecovery(val recoveryWrap: ByteArray, val recoveryAuthPk: ByteArray) {
+    fun canonical(): String = SignedMessages.recoveryCanonical(b64(recoveryWrap), b64(recoveryAuthPk))
+}
+
+class RecoveryChallengeInfo(val challengeB64: String, val expiresAt: Long, val recoveryWrap: ByteArray)
+
+class RecoverResult(val deviceId: String, val member: MemberPublicInfo)
 
 data class RedeemResult(val role: String, val memberId: String, val deviceId: String, val personalVaultId: String, val status: String)
 
@@ -68,6 +96,8 @@ class OnboardingApi(
             append(",\"kdf_params\":").append(kdfParamsJson(req.kdfParams))
             append(",\"e_wrap_personal_sk\":").append(OJson.quote(b64(req.eWrapPersonalSk)))
             req.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(OJson.quote(b64(it))) }
+            append(",\"recovery_wrap\":").append(OJson.quote(b64(req.recoveryWrap)))
+            append(",\"recovery_auth_pk\":").append(OJson.quote(b64(req.recoveryAuthPk)))
             append(",\"device\":").append(deviceJson(req.deviceId, req.deviceSignPk, req.deviceName))
             append(",\"personal_vault\":{\"id\":").append(OJson.quote(req.personalVaultId))
             append(",\"meta_blob\":").append(OJson.quote(b64(req.vaultMetaBlob)))
@@ -105,6 +135,61 @@ class OnboardingApi(
         }
     }
 
+    /**
+     * 署名なし(`POST /v1/auth/recovery-challenge`。RC で署名するためのチャレンジと `recovery_wrap` を得る)。
+     * 未知の `member_id` にも同じ形の応答が返る(サーバーが偽の値を作る)ので、ここでは区別できない。
+     */
+    suspend fun recoveryChallenge(memberId: String): ApiResult<RecoveryChallengeInfo> {
+        val body = "{\"member_id\":${OJson.quote(memberId)}}".encodeToByteArray()
+        return call("POST", "/v1/auth/recovery-challenge", body, signer = null, sendProto = true) { o ->
+            val challenge = o.string("challenge")
+            if (unb64(challenge)?.size != 32) throw JsonFormatException("challenge は 32 バイトの Base64")
+            RecoveryChallengeInfo(challenge, o.long("expires_at"), bytes(o, "recovery_wrap"))
+        }
+    }
+
+    /** `POST /v1/auth/recover`。[signatureB64] は `K_rc_auth` の署名(`SignedMessages.recover`)。リクエスト自体は端末署名しない。 */
+    suspend fun recover(
+        memberId: String,
+        challengeB64: String,
+        signatureB64: String,
+        deviceId: String,
+        deviceName: String,
+        deviceSignPk: ByteArray,
+        credentials: NewCredentials,
+    ): ApiResult<RecoverResult> {
+        val body = ("{\"member_id\":${OJson.quote(memberId)},\"challenge\":${OJson.quote(challengeB64)}," +
+            "\"signature\":${OJson.quote(signatureB64)},\"device\":${deviceJson(deviceId, deviceSignPk, deviceName)}," +
+            "\"credentials\":${credentialsJson(credentials)}}").encodeToByteArray()
+        return call("POST", "/v1/auth/recover", body, signer = null, sendProto = true) { o ->
+            RecoverResult(o.string("device_id"), member(o["member"]))
+        }
+    }
+
+    /**
+     * 端末署名付き `PUT /v1/me/credentials`。[currentAuthSigB64] は旧 AK の `account_auth` 鍵による署名(`SignedMessages.credentialsChange`。
+     * 現在のパスワードを知っている証明)。[credentials] / [recovery] はどちらか一方でも両方でもよい(両方 null は呼ばない)。
+     */
+    suspend fun updateCredentials(
+        credentials: NewCredentials?,
+        recovery: NewRecovery?,
+        currentAuthSigB64: String,
+        signer: RequestSigner,
+    ): ApiResult<MemberPublicInfo> {
+        require(credentials != null || recovery != null) { "credentials か recovery が要る" }
+        val body = buildString {
+            append('{')
+            credentials?.let { append("\"credentials\":").append(credentialsJson(it)).append(',') }
+            recovery?.let {
+                append("\"recovery\":{\"recovery_wrap\":").append(OJson.quote(b64(it.recoveryWrap)))
+                append(",\"recovery_auth_pk\":").append(OJson.quote(b64(it.recoveryAuthPk))).append("},")
+            }
+            append("\"current_auth_sig\":").append(OJson.quote(currentAuthSigB64))
+            append('}')
+        }.encodeToByteArray()
+        return call("PUT", "/v1/me/credentials", body, signer, sendProto = true) { o -> member(o) }
+    }
+
     /** 端末署名付き `GET /v1/me`。 */
     suspend fun me(signer: RequestSigner): ApiResult<MeInfo> = call("GET", "/v1/me", ByteArray(0), signer, sendProto = true) { o ->
         MeInfo(member(o["member"]), bytes(o, "e_wrap_personal_sk"), optionalBytes(o, "admin_sign_wrap"), salt(o), kdfParams(o["kdf_params"]))
@@ -114,6 +199,15 @@ class OnboardingApi(
 
     private fun deviceJson(id: String, pk: ByteArray, name: String) =
         "{\"id\":${OJson.quote(id)},\"sign_pk\":${OJson.quote(b64(pk))},\"name\":${OJson.quote(name)}}"
+
+    private fun credentialsJson(c: NewCredentials) = buildString {
+        append("{\"kdf_salt\":").append(OJson.quote(b64(c.kdfSalt)))
+        append(",\"kdf_params\":").append(kdfParamsJson(c.kdfParams))
+        append(",\"account_auth_pk\":").append(OJson.quote(b64(c.accountAuthPk)))
+        append(",\"e_wrap_personal_sk\":").append(OJson.quote(b64(c.eWrapPersonalSk)))
+        c.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(OJson.quote(b64(it))) }
+        append('}')
+    }
 
     private fun kdfParamsJson(p: KdfParams) = "{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${p.opsLimit},\"memlimit\":${p.memLimitBytes}}"
 

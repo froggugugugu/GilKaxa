@@ -4,6 +4,8 @@ import gkx.app.device.MemoryDeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KeyEnvelope
 import gkx.crypto.PasswordNormalizer
+import gkx.crypto.RecoveryCodeCodec
+import gkx.crypto.RecoveryEnvelope
 import gkx.crypto.SealedBox
 import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
@@ -55,16 +57,19 @@ class OnboardingFlowTest {
         assertFalse(f.next(), "キット提示だけでは進めない")
         f.markKitSaved(KitSaveMethod.PRINTED)
         assertFalse(f.next(), "保存申告だけでは進めない")
-        f.confirmKit("0000-0000")
-        assertFalse(f.next(), "SK の再入力が違えば進めない")
+        f.confirmKit("0000-0000", "0000-0000")
+        assertFalse(f.next(), "SK と RC の再入力が違えば進めない")
         assertIs<OnboardingState.SavingKit>(f.state)
         assertNull(f.account(), "完了前は鍵を渡さない")
 
         val sk = saving.save.kit.secretKeyDisplay
-        f.confirmKit(sk)
+        val rcText = saving.save.kit.recoveryCodeDisplay
+        f.confirmKit(sk, "0000-0000")
+        assertFalse(f.next(), "SK だけ合っていても進めない")
+        f.confirmKit(sk, rcText)
         f.back() // 戻ると確認が取り消される
         assertFalse(f.next())
-        f.confirmKit(sk)
+        f.confirmKit(sk, rcText)
         assertTrue(f.next())
         val done = assertIs<OnboardingState.Done>(f.state)
         assertEquals("active", done.status)
@@ -90,10 +95,15 @@ class OnboardingFlowTest {
         val pw = PasswordNormalizer.toKeyBytes(password)
         val keys = Kdf.deriveAccountKeys(pw, skBytes, kit.accountId, m.kdfSalt, m.kdfParams)
         f.markKitSaved(KitSaveMethod.FILE)
-        f.confirmKit(kit.secretKeyDisplay)
+        f.confirmKit(kit.secretKeyDisplay, kit.recoveryCodeDisplay)
         f.next()
         val account = f.account()!!
+        val rcBytes = RecoveryCodeCodec.decode(kit.recoveryCodeDisplay)!!
+        val rcKeys = Kdf.deriveRecoveryKeys(rcBytes, kit.accountId)
         val secrets = mapOf(
+            "RC" to rcBytes, "RC表記" to kit.recoveryCodeDisplay.encodeToByteArray(),
+            "RC表記(ハイフン無し)" to kit.recoveryCodeDisplay.replace("-", "").encodeToByteArray(),
+            "RCm" to rcKeys.master, "K_rc_wrap" to rcKeys.wrapKey, "K_rc_auth" to rcKeys.authSeed,
             "SK" to skBytes, "password" to pw, "password(raw)" to password.encodeToByteArray(), "AK" to keys.ak, "wrapKey" to keys.wrapKey,
             "authSeed" to keys.authSeed, "personal_sk" to account.personalSecretKey, "admin_seed" to account.adminSignSeed!!,
             "SK表記" to kit.secretKeyDisplay.encodeToByteArray(), "SK表記(ハイフン無し)" to kit.secretKeyDisplay.replace("-", "").encodeToByteArray(),
@@ -101,6 +111,15 @@ class OnboardingFlowTest {
         assertTrue(server.requests.isNotEmpty())
         // 陽性対照: 検査が働くこと(公開鍵は redeem の本文に Base64 で載る)
         assertTrue(server.requests.any { contains(it.wireBytes(), b64(account.personalPublicKey).encodeToByteArray()) })
+        // 陽性対照: recovery_wrap / recovery_auth_pk は redeem で送られる(RC そのものではなく、RC から導いた暗号文と公開鍵だけ)
+        assertTrue(server.requests.any { contains(it.wireBytes(), b64(m.recoveryWrap).encodeToByteArray()) })
+        assertTrue(server.requests.any { contains(it.wireBytes(), b64(m.recoveryAuthPk).encodeToByteArray()) })
+        assertEquals(104, m.recoveryWrap.size, "admin は個人鍵 + 署名鍵の種")
+        assertContentEquals(Signer.keyPairFromSeed(rcKeys.authSeed).publicKey, m.recoveryAuthPk)
+        val opened = RecoveryEnvelope.unwrap(rcKeys.wrapKey, kit.accountId, m.recoveryWrap)!!
+        assertContentEquals(account.personalSecretKey, opened.personalSecretKey)
+        assertContentEquals(account.adminSignSeed, opened.adminSignSeed)
+        assertFalse(SecretKeyCodec.decode(kit.secretKeyDisplay)!!.contentEquals(rcBytes), "RC は SK とは別の乱数")
         for (req in server.requests) {
             val wire = req.wireBytes()
             for ((name, s) in secrets) {
@@ -142,7 +161,7 @@ class OnboardingFlowTest {
         assertFalse(server.requests.last().body.decodeToString().contains("admin_sign_wrap"))
         val s = g.state as OnboardingState.SavingKit
         assertEquals(InviteRole.MEMBER, s.role)
-        g.markKitSaved(KitSaveMethod.OTHER); g.confirmKit(s.save.kit.secretKeyDisplay); g.next()
+        g.markKitSaved(KitSaveMethod.OTHER); g.confirmKit(s.save.kit.secretKeyDisplay, s.save.kit.recoveryCodeDisplay); g.next()
         assertContentEquals(ak, g.account()!!.trustedAdminSignPk, "member の信頼の起点は QR の ak")
         assertNull(g.account()!!.adminSignSeed)
     }
@@ -152,7 +171,7 @@ class OnboardingFlowTest {
         val f = registerAdmin()
         f.submitPassword("母", "iPhone", password).ok()
         val s = f.state as OnboardingState.SavingKit
-        f.markKitSaved(KitSaveMethod.PRINTED); f.confirmKit(s.save.kit.secretKeyDisplay); f.next()
+        f.markKitSaved(KitSaveMethod.PRINTED); f.confirmKit(s.save.kit.secretKeyDisplay, s.save.kit.recoveryCodeDisplay); f.next()
         val a = f.account()!!
         val kp = Signer.keyPairFromSeed(a.adminSignSeed!!)
         assertContentEquals(kp.publicKey, a.trustedAdminSignPk)
