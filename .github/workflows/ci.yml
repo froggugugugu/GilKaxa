@@ -34,6 +34,35 @@ jobs:
       - run: make protocol-validate
       - run: make vectors-check
 
+  # 目安: 3〜6 分(ubuntu)。G3(FR-001 受け入れ基準 2): 本物の x86_64 でイメージをビルドし、起動して /v1/hello に
+  # HTTPS で到達できることを確かめる(tailscale なし。一時ボリューム・一時ポート)。
+  # GKX_SMOKE_REQUIRE_NATIVE=1 でエミュレーションでの実行を失敗にする(qemu の下では TLS が壊れる既知の問題があるため、
+  # GODEBUG=cpu.all=off などの回避はここに入れない)。
+  server-image-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make server-image-smoke ARCH=amd64
+        env:
+          GKX_SMOKE_REQUIRE_NATIVE: "1"
+
+  # 目安: 3〜6 分。arm64 のネイティブのランナー(ubuntu-24.04-arm)は公開リポジトリでのみ標準ランナーとして使える。
+  # 非公開のリポジトリではジョブを飛ばす(ランナー待ちで止まらないように)。arm64 は開発機(Apple Silicon)でも確認できる。
+  server-image-arm64:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make server-image-smoke ARCH=arm64
+        env:
+          GKX_SMOKE_REQUIRE_NATIVE: "1"
+
   # 目安: 25〜45 分(macOS)。shared(Kotlin/Native のシミュレータテスト)と ios は
   # libsodium のビルドと Gradle の成果物を共有するため 1 ジョブにまとめる(macOS 分の課金とビルドの重複を減らす)。
   # macOS ランナーには Docker が無いので、minisign は brew で入れる(build-libsodium.sh は minisign があれば Docker を使わない。

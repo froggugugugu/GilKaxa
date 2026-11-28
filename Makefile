@@ -30,7 +30,7 @@ IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
 
 help:
 	@echo "検査:   check-layers shared-check-layers test-tools"
-	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all"
+	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
 	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
 	@echo "CI:     ci-lock-gradle ci-lock-go"
@@ -209,3 +209,12 @@ ios-uitest:
 
 ios-uitest-server:
 	$(IOS_DIR)/scripts/uitest-server.sh '$(IOS_DEST)' '$(IOS_DD)'
+
+# --- イメージの起動の煙テスト(G3) ---
+# server-image-smoke: server-image-load(ARCH=amd64|arm64)で載せたイメージを、一時ボリューム・一時ポート(tailscale なし)で起動し、
+#   /v1/hello への HTTPS 到達、起動ログの SPKI 指紋と実際の証明書(openssl で計算)の一致を確かめて片付ける。
+#   GKX_SMOKE_REQUIRE_NATIVE=1 でホストと同じアーキ(エミュレーションでない)を要求する(CI で使う)。Docker が無ければ Skip(CI=true なら失敗)
+.PHONY: server-image-smoke
+
+server-image-smoke: server-image-load
+	@tools/server-image-smoke.sh $(ARCH) $(IMAGE_TAG)-$(ARCH)
