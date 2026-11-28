@@ -1,0 +1,223 @@
+import XCTest
+
+/// T55: 通信なし(DEBUG の `-gkxLoopback 1`。プロセス内の模擬サーバーと本物の組み立て)で全シナリオを通す。
+/// テストごとにアプリを起動し直し、データディレクトリと模擬サーバーを新しくする(実行順に依存しない)。
+final class LoopbackUITests: XCTestCase {
+    private let password = "correct horse battery staple"
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        app = AppLauncher.launch(.loopback)
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+    }
+
+    /// 管理者として導入を終え、キットの値を返す。
+    @discardableResult
+    private func onboardAsAdmin() -> (secretKey: String, recoveryCode: String) {
+        var invite = ""
+        LoopbackPanel(app: app).with { invite = $0.issueAdminInvite() }
+        return OnboardingScreen(app: app).completeAll(invite: invite, password: password)
+    }
+
+    // MARK: 1. 導入ウィザード
+
+    func testOnboardingWizardRequiresKitConfirmationBeforeFinishing() {
+        let onboarding = OnboardingScreen(app: app)
+        onboarding.waitForInviteStep()
+        onboarding.unrecoverableNotice.wait()
+        XCTAssertTrue(onboarding.unrecoverableNotice.label.contains("両方をなくすと、データは復旧できません"))
+
+        var invite = ""
+        LoopbackPanel(app: app).with { invite = $0.issueAdminInvite() }
+        onboarding.useInvite(invite)
+        XCTAssertTrue(app.staticTexts["onboarding.serverHost"].label.contains("管理者として登録"))
+        onboarding.submitPassword(password)
+
+        // キットの段: 「両方なくすと復旧できない」を出し、保存の確認の前は完了できない
+        let kit = onboarding.readKit()
+        XCTAssertFalse(kit.secretKey.isEmpty)
+        XCTAssertFalse(kit.recoveryCode.isEmpty)
+        XCTAssertTrue(app.element("onboarding.kit.warning").wait().label.contains("両方をなくすと復旧できません"))
+        onboarding.unrecoverableNotice.wait()
+        XCTAssertFalse(onboarding.finishButton.exists, "保存の前は完了ボタンが無い")
+
+        // 保存したと申告しても、キットの値を入れ直して合うまで進めない
+        onboarding.claimSavedByOtherMeans()
+        XCTAssertFalse(app.buttons["onboarding.kit.confirm"].isEnabled, "未入力では確認できない")
+        onboarding.enterKit(secretKey: "AAAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF", recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.enterSecretKey.mismatch").wait(UIWait.normal, "違うシークレットキーは一致しないと出る")
+        XCTAssertFalse(onboarding.finishButton.exists, "一致するまで完了ボタンが無い")
+
+        // 保存からやり直すと入力は空に戻り、保存の申告からやり直しになる
+        app.buttons["onboarding.kit.restart"].tapVisible(in: app)
+        app.buttons["onboarding.kit.savedOther"].wait()
+        XCTAssertFalse(onboarding.finishButton.exists)
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        onboarding.finish()
+        ItemsScreen(app: app).list.wait()
+        app.element("sync.bar").wait()
+    }
+
+    // MARK: 2. 解錠(パスワード + SK、Face ID の一致 / 不一致)
+
+    func testLockThenUnlockWithPasswordAndFaceID() throws {
+        let kit = onboardAsAdmin()
+        let unlock = UnlockScreen(app: app)
+        let items = ItemsScreen(app: app)
+
+        // 間違ったパスワードでは解錠しない
+        unlock.lockByBackgrounding()
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: "wrong password")
+        unlock.error.wait(UIWait.slow).waitForLabel("CONTAINS", "違います")
+        XCTAssertFalse(items.list.exists)
+
+        // パスワード + SK で解錠。生体を登録しておき、次回から Face ID を使う
+        guard SimulatorBiometrics.isSimulator else { throw XCTSkip("Face ID の操作はシミュレータだけ") }
+        SimulatorBiometrics.setEnrolled(true)
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: password, enableBiometrics: true)
+        items.list.wait(UIWait.slow, "パスワードと SK で解錠できる")
+
+        // Face ID(一致)で解錠。ロック画面を開くと Face ID が 1 回だけ自動で出る
+        unlock.lockByBackgrounding()
+        app.buttons["unlock.biometric"].wait(UIWait.normal, "Face ID の鍵を預けたので Face ID のボタンが出る")
+        SimulatorBiometrics.allowFaceIDIfAsked()
+        // Face ID の待ち受けが始まる前に届いた顔は捨てられるので、解錠されるまで(最大 6 回)提示し直す
+        SimulatorBiometrics.presentMatchingFace()
+        for _ in 0..<5 where !items.list.waitForExistence(timeout: 3) { SimulatorBiometrics.presentMatchingFace() }
+        items.list.wait(UIWait.slow, "一致する顔で解錠できる")
+
+        // Face ID(不一致)では解錠せず、パスワードに切り替えられる
+        unlock.lockByBackgrounding()
+        app.buttons["unlock.biometric"].wait()
+        SimulatorBiometrics.presentNonMatchingFace()
+        for _ in 0..<5 where !unlock.error.exists && !SimulatorBiometrics.faceIDPromptCancelButton.waitForExistence(timeout: 3) {
+            SimulatorBiometrics.presentNonMatchingFace()
+        }
+        SimulatorBiometrics.cancelFaceIDPromptIfShown()
+        unlock.error.wait(UIWait.slow, "不一致・取り消しは失敗として出す").waitForLabel("CONTAINS", "Face ID")
+        XCTAssertTrue(unlock.root.exists)
+        XCTAssertFalse(items.list.exists, "不一致の顔では解錠しない")
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: password)
+        items.list.wait(UIWait.slow)
+    }
+
+    // MARK: 3. アイテムの CRUD
+
+    func testItemCreateListSearchDetailEditHistoryDelete() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        XCTAssertEqual(app.count(prefix: "items.row."), 0, "導入直後は空")
+
+        let edit = items.add()
+        edit.fillLogin(name: "銀行", username: "hanako", password: "s3cret", url: "https://bank.example")
+        edit.save()
+        items.add().fillSecureNote(name: "Wi-Fi", body: "ルーターの裏")
+        ItemEditScreen(app: app).save()
+        items.row(named: "銀行").wait()
+        items.row(named: "Wi-Fi").wait()
+
+        // 検索(ユーザー名)
+        items.search("hanako")
+        items.row(named: "Wi-Fi").waitForDisappearance()
+        XCTAssertTrue(items.row(named: "銀行").exists)
+        items.clearSearch()
+        items.row(named: "Wi-Fi").wait()
+
+        // 詳細: 秘密は伏せ字、切り替えで表示
+        let detail = items.open(named: "銀行")
+        detail.password.wait()
+        XCTAssertNotEqual(detail.password.label, "s3cret", "既定は伏せ字")
+        detail.toggleReveal()
+        detail.password.waitForLabel("==", "s3cret")
+        detail.toggleReveal()
+        detail.password.waitForLabel("!=", "s3cret")
+
+        // 編集 → 詳細に反映
+        let editing = detail.edit()
+        editing.setPassword("changed")
+        editing.save()
+        detail.password.wait()
+        detail.toggleReveal()
+        detail.password.waitForLabel("==", "changed")
+
+        // 履歴: 作成と編集の 2 版
+        XCTAssertEqual(detail.historyVersionCount(), 2)
+
+        // 削除 → 一覧から消える
+        detail.delete()
+        items.list.wait()
+        items.row(named: "銀行").waitForDisappearance()
+        XCTAssertTrue(items.row(named: "Wi-Fi").exists)
+    }
+
+    // MARK: 4. オフラインの編集 → 復帰後の同期
+
+    func testOfflineEditIsSentAfterReconnecting() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let panel = LoopbackPanel(app: app)
+        var writesBefore = -1
+        panel.with { p in
+            writesBefore = p.itemWrites
+            p.setOnline(false)
+        }
+
+        // オフラインでも作成できる(端末に残り、未送信の印が付く)
+        let edit = items.add()
+        edit.fillLogin(name: "オフラインで追加", username: "taro", password: "offline-pass", url: "")
+        edit.save()
+        items.row(named: "オフラインで追加").wait()
+        XCTAssertEqual(app.count(prefix: "items.badge.pending."), 1, "未送信の印が付く")
+
+        var sync = items.openSync()
+        sync.syncNow()
+        sync.barLabel.waitForLabel("BEGINSWITH", "オフライン", timeout: UIWait.slow)
+        sync.title.waitForLabel("==", "オフライン")
+        app.element("sync.offlineNote").wait()
+        sync.back()
+
+        // 復帰 → 同期で送られる
+        panel.with { $0.setOnline(true) }
+        sync = items.openSync()
+        sync.syncNow()
+        sync.barLabel.waitForLabel("==", "同期済み", timeout: UIWait.slow)
+        sync.back()
+        XCTAssertEqual(app.count(prefix: "items.badge.pending."), 0, "送信後は未送信の印が消える")
+        panel.with { XCTAssertEqual($0.itemWrites, writesBefore + 1, "復帰後にアイテムが 1 件送られた") }
+    }
+
+    // MARK: 5. 管理者による端末の無効化
+
+    func testAdminRevokesSecondDeviceAndSeesGuidance() {
+        onboardAsAdmin()
+        let panel = LoopbackPanel(app: app)
+        var secondId = ""
+        panel.with { secondId = $0.enrollSecondDevice() }
+        XCTAssertFalse(secondId.isEmpty)
+
+        let admin = ItemsScreen(app: app).openAdmin()
+        admin.approvePending(named: "子")
+        admin.revoke(deviceId: secondId)
+        app.staticTexts["admin.revoke.guidance.prompt"].wait().waitForLabel("CONTAINS", "子さん")
+        app.element("admin.revoke.guidance.notice").wait()
+        app.element(containing: "暗号化されたデータは消せません").wait(UIWait.normal, "端末内のデータは消せない旨の案内")
+        app.buttons["admin.revoke.guidance.close"].tap()
+        app.buttons["admin.revoke.guidance.close"].waitForDisappearance()
+        app.element("admin.device.row.\(secondId)").wait()
+            .descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "無効化済み")).firstMatch
+            .wait(UIWait.slow, "一覧の 2 台目に「無効化済み」が出る")
+        XCTAssertFalse(app.buttons["admin.device.revoke.\(secondId)"].exists, "無効化済みの端末には無効化ボタンを出さない")
+
+        // 無効化された 2 台目は同期できなくなる
+        var secondSync = ""
+        panel.with { secondSync = $0.syncSecondDevice() }
+        // 今の文言は「認証に失敗しました」(401 device_revoked)。専用の「無効化されています」に変わっても通す
+        XCTAssertTrue(["認証に失敗しました", "無効化されています"].contains(secondSync), "無効化した端末の同期は止まる(今: \(secondSync))")
+    }
+}

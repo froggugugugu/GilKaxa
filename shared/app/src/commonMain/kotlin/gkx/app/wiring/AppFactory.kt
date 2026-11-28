@@ -73,9 +73,15 @@ class AppFactory internal constructor(private val w: Wiring) {
      * 端末鍵はメモリ([InMemoryDeviceKeyVault])、生体の解錠は無し。KDF は Argon2id の下限(1 回・8 KiB)にして速くする
      * (本番の方針上の下限より弱いので、この組み立てで作った鍵を本番に持ち込まない)。招待 QR は [LoopbackServer.issueInvite] で作る。
      */
-    constructor(dataDirectory: String, loopback: LoopbackServer) : this(
+    constructor(dataDirectory: String, loopback: LoopbackServer) : this(dataDirectory, loopback, NoBiometricUnlock)
+
+    /**
+     * **DEBUG・テスト専用**: [loopback] の組み立てに、生体の口 [biometrics] を差し込む(XCUITest が Face ID の解錠を通すため。T55)。
+     * それ以外は上の `loopback` だけを取るコンストラクタと同じ。
+     */
+    constructor(dataDirectory: String, loopback: LoopbackServer, biometrics: BiometricUnlock) : this(
         Wiring(
-            dataDirectory, InMemoryDeviceKeyVault(), loopback.links(), NoBiometricUnlock, SystemClock, SystemRandom, LOOPBACK_KDF,
+            dataDirectory, InMemoryDeviceKeyVault(), loopback.links(), biometrics, SystemClock, SystemRandom, LOOPBACK_KDF,
             { !it.exceedsPolicyMaximum() }, callbackDispatcher, UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS,
         ),
     )

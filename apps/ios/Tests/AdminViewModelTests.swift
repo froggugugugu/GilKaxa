@@ -115,6 +115,19 @@ final class AdminViewModelTests: XCTestCase {
         XCTAssertEqual(vm.guidance?.dataNotErasableNotice, Fx.guidance.dataNotErasableNotice)
     }
 
+    /// 確認ダイアログは、押したボタンの処理より先に閉じて候補を消す(`cancelRevoke()`)。それでもダイアログの端末で無効化する。
+    func testRevokeFromDialogWorksAfterDialogClearedCandidate() async {
+        let g = FakeAdminGateway()
+        g.revokeResult = .success(Fx.guidance)
+        let vm = AdminViewModel(gateway: g)
+        let device = Fx.device("d1")
+        vm.requestRevoke(device)
+        vm.cancelRevoke() // ダイアログが閉じた
+        await vm.confirmRevoke(device)
+        XCTAssertEqual(g.revokeCalls, ["d1"])
+        XCTAssertNotNil(vm.guidance)
+    }
+
     func testCancelRevokeDoesNothing() async {
         let g = FakeAdminGateway()
         let vm = AdminViewModel(gateway: g)

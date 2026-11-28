@@ -191,3 +191,17 @@ restore-interop-test:
 	left=$$(docker ps -aq --filter name=gkx-interop | wc -l | tr -d ' '); vols=$$(docker volume ls -q --filter name=gkx-interop | wc -l | tr -d ' '); \
 	if [ "$$left" != "0" ] || [ "$$vols" != "0" ]; then echo "restore-interop-test: コンテナ $$left 個・ボリューム $$vols 個が残った"; exit 1; fi; \
 	echo "restore-interop-test: OK ($$(grep -o 'tests="[0-9]*"' $(RESTORE_INTEROP_XML) | head -1))"
+
+# --- iOS の XCUITest(T55) ---
+# ios-uitest: 通信なし(DEBUG の起動引数 -gkxLoopback 1。プロセス内の模擬サーバーと本物の組み立て)で全シナリオ
+#   (導入・解錠と Face ID・アイテムの CRUD・オフライン → 復帰後の同期・管理者による端末の無効化)を通す。make ios-test にも含まれる
+# ios-uitest-server: Docker の実 gilkaxad(一時ポート・一時ボリューム。tailscale なし)で導入・CRUD・オフライン → 復帰を通す。
+#   Docker が無ければ理由を出して Skip(exit 0)。コンテナとボリュームは終わりに片付け、残っていないことを確かめる
+.PHONY: ios-uitest ios-uitest-server
+
+ios-uitest:
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' test \
+	  -only-testing:GilKaxaUITests/LoopbackUITests
+
+ios-uitest-server:
+	$(IOS_DIR)/scripts/uitest-server.sh '$(IOS_DEST)' '$(IOS_DD)'

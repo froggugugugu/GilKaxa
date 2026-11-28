@@ -24,15 +24,27 @@ struct StageFactory {
     var sync: (PlatformStage, StorageStage) throws -> SyncStage
     var app: (StorageStage, SyncStage) throws -> AppStage
 
-    static var live: StageFactory { make(dataDirectory: AppContainer.defaultDataDirectory()) }
+    static var live: StageFactory {
+        #if DEBUG
+        // XCUITest の起動引数(`-gkxLoopback 1` / `-gkxFreshData 1`)。Release には口ごと無い(DebugLaunch.swift は全体が DEBUG)
+        // 組み立ては AppContainer の init(メインスレッド)からだけ呼ばれる
+        if let debug = MainActor.assumeIsolated({ DebugLaunch.stageFactory() }) { return debug }
+        #endif
+        return make(dataDirectory: AppContainer.defaultDataDirectory())
+    }
 
     /// 本番の組み立て。[dataDirectory] に端末の DB(`gilkaxa.db`)と接続情報(`account.json`)を置く。
     static func make(dataDirectory: String) -> StageFactory {
+        make(dataDirectory: dataDirectory) { dir in
+            AppFactory(dataDirectory: dir, deviceKeys: KeychainDeviceKeyVault(), biometrics: FaceIDBiometricUnlock.shared)
+        }
+    }
+
+    /// 段の順序は同じで、`AppFactory` の作り方だけを差し替える(DEBUG の Loopback の組み立てが使う)。
+    static func make(dataDirectory: String, newFactory: @escaping (String) -> AppFactory) -> StageFactory {
         StageFactory(
             platform: {
-                let factory = AppFactory(
-                    dataDirectory: dataDirectory, deviceKeys: KeychainDeviceKeyVault(), biometrics: FaceIDBiometricUnlock.shared
-                )
+                let factory = newFactory(dataDirectory)
                 // 設定(`gkx.autoLockSeconds`)を解錠中の無操作の自動ロックに渡す(前面に戻るたびにも渡し直す)
                 factory.autoLockAfterMillis = SecuritySettings().sessionAutoLockMillis
                 return PlatformStage(factory: factory)

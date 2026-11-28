@@ -19,7 +19,8 @@ import gkx.sync.strOrNull
  *
  * 契約(`protocol/openapi.yaml`)のうち、導入・解錠・同期・管理画面に要る最小限だけを返す:
  * `GET /v1/hello` / `POST /v1/invites/{token}/redeem` / `GET /v1/me` / `GET /v1/sync` / `PUT`・`DELETE /v1/vaults/{v}/items/{i}` /
- * `GET /v1/restore-declaration`(常に 404)/ `GET /v1/admin/status` / `POST /v1/admin/invites` / `POST /v1/admin/members/{id}/approve`。
+ * `GET /v1/restore-declaration`(常に 404)/ `GET /v1/admin/status` / `POST /v1/admin/invites` / `POST /v1/admin/members/{id}/approve` /
+ * `POST /v1/admin/devices/{id}/revoke`(以後その端末は 401 `device_revoked`。自分に残った最後の有効な端末は 403 `last_active_device`)。
  *
  * 本物のサーバーと違い、**端末署名を検証しない**(`X-GK-Device` だけで呼び出し元を決める)。暗文は保存して配るだけで、復号しない。
  * スレッド: 1 つの呼び出し元(メインスレッド)から使う。
@@ -50,7 +51,9 @@ class LoopbackServer(
         var approvalSig: String?,
     )
 
-    private class Device(val id: String, val memberId: String, val name: String)
+    private class Device(val id: String, val memberId: String, val name: String) {
+        var status: String = "active"
+    }
     private class Change(val seq: Long, val memberId: String, val json: String)
     private class Latest(val version: Long, val seq: Long, val blob: String, val deleted: Boolean, val author: String)
 
@@ -111,6 +114,7 @@ class LoopbackServer(
         }
         if (path.startsWith("/v1/invites/") && path.endsWith("/redeem") && r.method == "POST") return redeem(r, path)
         val device = devices[r.headers["X-GK-Device"]] ?: return err(401, "bad_signature")
+        if (device.status != "active") return err(401, "device_revoked")
         val member = members.getValue(device.memberId)
         val item = ITEM_PATH.find(path)
         return when {
@@ -128,7 +132,7 @@ class LoopbackServer(
             }
             path.startsWith("/v1/admin/") -> {
                 if (member.role != "admin") return err(403, "not_admin")
-                admin(r, path)
+                admin(r, path, member)
             }
             else -> err(404, "not_found")
         }
@@ -172,7 +176,7 @@ class LoopbackServer(
             "\"status\":\"${m.status}\",\"created_at\":1800000000}"
 
     private fun deviceJson(d: Device) =
-        "{\"id\":\"${d.id}\",\"member_id\":\"${d.memberId}\",\"name\":${Json.quote(d.name)},\"status\":\"active\",\"last_seen\":null}"
+        "{\"id\":\"${d.id}\",\"member_id\":\"${d.memberId}\",\"name\":${Json.quote(d.name)},\"status\":\"${d.status}\",\"last_seen\":null}"
 
     private fun me(m: Member, d: Device): HttpResponseData = resp(
         200,
@@ -217,7 +221,7 @@ class LoopbackServer(
         return resp(200, "{\"version\":${l.version},\"seq\":${l.seq},\"created_at\":1800000000}")
     }
 
-    private fun admin(r: HttpRequestData, path: String): HttpResponseData = when {
+    private fun admin(r: HttpRequestData, path: String, caller: Member): HttpResponseData = when {
         path == "/v1/admin/status" && r.method == "GET" -> resp(
             200,
             "{\"server_id\":\"$serverId\",\"server_version\":\"loopback\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
@@ -239,6 +243,18 @@ class LoopbackServer(
                 m.status = "active"
                 m.approvalSig = body(r).strOrNull("approval_sig") ?: m.approvalSig
                 resp(200, memberJson(m))
+            }
+        }
+        path.startsWith("/v1/admin/devices/") && path.endsWith("/revoke") && r.method == "POST" -> {
+            val d = devices[path.removePrefix("/v1/admin/devices/").removeSuffix("/revoke")]
+            when {
+                d == null -> err(404, "not_found")
+                d.status == "active" && d.memberId == caller.id &&
+                    devices.values.count { it.memberId == caller.id && it.status == "active" } == 1 -> err(403, "last_active_device")
+                else -> {
+                    d.status = "revoked"
+                    resp(200, deviceJson(d))
+                }
             }
         }
         else -> err(404, "not_found")

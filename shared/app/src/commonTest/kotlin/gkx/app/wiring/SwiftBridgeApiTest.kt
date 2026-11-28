@@ -295,4 +295,34 @@ class SwiftBridgeApiTest {
         assertNull(vault.admin)
         rt.close()
     }
+    /** T55: 管理者が 2 台目(メンバーの端末)を無効化すると案内が返り、その端末の同期は `device_revoked` で止まる。自分の最後の端末は無効化できない。 */
+    @Test
+    fun loopbackAdminRevokesAnotherDevice() {
+        val server = LoopbackServer()
+        val adminRt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (admin, _) = onboardAdmin(assertIs<AppState.NotEnrolled>(adminRt.currentState).setup, server.issueInvite("admin"))
+        val memberRt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (member, _) = onboardAdmin(assertIs<AppState.NotEnrolled>(memberRt.currentState).setup, server.issueInvite("member"))
+        server.approveMember(member.memberId)
+        runSync { member.syncNow() }
+        assertEquals(SyncStatusKind.IDLE, member.currentSyncStatus.kind)
+
+        val tools = assertNotNull(admin.admin)
+        val g = assertIs<AdminResult.Ok<gkx.app.admin.RevocationGuidance>>(runSync { tools.devices.revoke(member.deviceId) }).value
+        assertEquals(member.deviceId, g.device.id)
+        assertFalse(g.device.active)
+        val listed = assertIs<AdminResult.Ok<List<gkx.app.admin.DeviceListing>>>(runSync { tools.devices.devices() }).value
+        assertEquals(listOf(true, false), listed.map { it.device.active })
+
+        runSync { member.syncNow() }
+        assertEquals(SyncStatusKind.AUTH_FAILED, member.currentSyncStatus.kind)
+        assertEquals("device_revoked", member.currentSyncStatus.detail)
+
+        assertEquals(
+            gkx.app.admin.AdminError.LastActiveDevice,
+            assertIs<AdminResult.Err>(runSync { tools.devices.revoke(admin.deviceId) }).error,
+        )
+        memberRt.close()
+        adminRt.close()
+    }
 }

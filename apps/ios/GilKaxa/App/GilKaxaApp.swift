@@ -11,6 +11,9 @@ struct GilKaxaApp: App {
             RootView()
                 .environmentObject(container)
                 .environmentObject(container.router)
+                #if DEBUG
+                .modifier(LoopbackDebugOverlay()) // `-gkxLoopback 1` のときだけ操作パネルの入口を出す(XCUITest 用)
+                #endif
         }
     }
 }

@@ -14,7 +14,7 @@
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A10000000000000000000015" BuildableName = "GilKaxaTests.xctest" BlueprintName = "GilKaxaTests" ReferencedContainer = "container:GilKaxa.xcodeproj">
             </BuildableReference>
          </TestableReference>
-         <TestableReference skipped = "YES" parallelizable = "NO">
+         <TestableReference skipped = "NO" parallelizable = "NO">
             <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "A1000000000000000000001A" BuildableName = "GilKaxaUITests.xctest" BlueprintName = "GilKaxaUITests" ReferencedContainer = "container:GilKaxa.xcodeproj">
             </BuildableReference>
          </TestableReference>

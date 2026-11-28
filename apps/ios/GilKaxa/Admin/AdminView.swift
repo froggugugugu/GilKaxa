@@ -80,7 +80,7 @@ struct AdminHomeView: View {
             titleVisibility: .visible,
             presenting: model.revokeCandidate
         ) { device in
-            Button("無効化する", role: .destructive) { Task { await model.confirmRevoke() } }
+            Button("無効化する", role: .destructive) { Task { await model.confirmRevoke(device) } }
                 .accessibilityIdentifier(AdminID.revokeConfirm)
             Button("やめる", role: .cancel) {}
                 .accessibilityIdentifier(AdminID.revokeCancel)
