@@ -4,14 +4,16 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
 }
 
-// apps/ios が取り込む XCFramework(フレームワーク名 GkxApp)。
+// apps/ios が取り込む XCFramework(フレームワーク名 GkxApp)。Swift の入口は gkx.app.wiring.AppFactory(T50)。
+// 低層(crypto / domain / storage / sync / platform)は export() しない(ARCH §3: Swift には shared/app の型だけを見せる)。
+// 低層の型は shared/app の公開 API が参照するもの(SyncEngine・SyncStatus・ItemContent など)だけがヘッダに載る。
 // 生成: ./gradlew :shared:app:assembleGkxAppXCFramework(Debug / Release は assembleGkxAppDebugXCFramework など)。
 // 静的リンクにして libsodium(shared/crypto の cinterop)と SQLite ドライバを成果物に含める。
 val gkxAppXcf = XCFramework("GkxApp")
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため。shared/sync と同じ仕組み)。
 // 正は JSON(手で編集しない)。復元の宣言の検証・確認コード(T74)のテストが使う。
-val vectorNames = listOf("restore_declaration")
+val vectorNames = listOf("restore_declaration", "approve_signature")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
@@ -91,6 +93,8 @@ tasks.withType<Test>().configureEach {
 // ARCH §3.2: shared/app 内のユースケース(admin / onboarding / vault)間の直接依存を禁止する。
 // 複数のユースケースで要る部品は gkx.app.device / gkx.app.common(ユースケースではない共有の土台)か shared/sync に置く。
 // 共有の土台からユースケースを参照するのも禁止。import だけでなく完全修飾名での参照(KDoc を含む)も検出する。
+// gkx.app.wiring は組み立ての入口(コンポジションルート。T50)で、ユースケースと土台のすべてを参照してよい。
+// 逆向き(ユースケース・土台 → wiring)は禁止(組み立ての都合が下へ漏れないように)。
 val checkUseCaseImports = tasks.register("checkUseCaseImports") {
     group = "verification"
     description = "shared/app のユースケース間(admin / onboarding / vault)の直接依存が無いことを検査する"
@@ -104,16 +108,19 @@ val checkUseCaseImports = tasks.register("checkUseCaseImports") {
     doLast {
         val useCases = setOf("admin", "onboarding", "vault")
         val shared = setOf("device", "common")
+        val compositionRoots = setOf("wiring")
         val ref = Regex("""\bgkx\.app\.([a-z]+)\b""")
         val violations = ArrayList<String>()
         for (f in sources.files.sortedBy { it.path }) {
             val rel = f.relativeTo(base).invariantSeparatorsPath
             val own = rel.substringAfter("/kotlin/gkx/app/", "").substringBefore('/', "")
-            if (own !in useCases && own !in shared) continue // gkx.app 直下(組み立て)は対象外
+            if (own !in useCases && own !in shared) continue // gkx.app 直下と組み立て(compositionRoots)は対象外
             f.readLines().forEachIndexed { i, line ->
                 for (m in ref.findAll(line)) {
                     val target = m.groupValues[1]
-                    if (target in useCases && target != own) violations += "$rel:${i + 1}: gkx.app.$own -> gkx.app.$target"
+                    if ((target in useCases || target in compositionRoots) && target != own) {
+                        violations += "$rel:${i + 1}: gkx.app.$own -> gkx.app.$target"
+                    }
                 }
             }
         }

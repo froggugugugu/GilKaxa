@@ -7,8 +7,9 @@ import GkxApp
 /// → `Sync`(PinnedTls・ApiClient・SyncEngine)→ `App`(ユースケース)。
 ///
 /// 画面(Onboarding / Unlock / Items / Sync / Admin)は `@EnvironmentObject var container: AppContainer` から受け取る。
-/// 各段の実体は、`shared/app` が組み立て用の入口(Kotlin 側のファクトリ)を公開した時点で `StageFactory` の
-/// `live` を差し替えて入れる。画面側のコードは変えなくてよい。
+/// 各段の実体は Kotlin 側の入口 `AppFactory`(`gkx.app.wiring`)を段ごとに呼ぶ(T50)。
+/// 起動後の状態は `container.app?.runtime` の `currentState`(`AppStateNotEnrolled` / `AppStateLocked` / `AppStateUnlocked` など)。
+/// 変化は `runtime.watchState { ... }` で受け取る(メインスレッドで呼ばれる。返る `Watch` を `cancel()` して止める)。
 /// 注意: apps/** から暗号(`gkx.crypto` / sodium)を直接 import しない。暗号は `shared/app` の中でだけ使う(ARCH §3)。
 enum BootStage: String, CaseIterable {
     case platform, crypto, storage, sync, app
@@ -22,13 +23,24 @@ struct StageFactory {
     var sync: (PlatformStage, StorageStage) throws -> SyncStage
     var app: (StorageStage, SyncStage) throws -> AppStage
 
-    static let live = StageFactory(
-        platform: { PlatformStage() },
-        crypto: { _ in CryptoStage() },
-        storage: { _, _ in StorageStage() },
-        sync: { _, _ in SyncStage() },
-        app: { _, _ in AppStage() }
-    )
+    static var live: StageFactory { make(dataDirectory: AppContainer.defaultDataDirectory()) }
+
+    /// 本番の組み立て。[dataDirectory] に端末の DB(`gilkaxa.db`)と接続情報(`account.json`)を置く。
+    static func make(dataDirectory: String) -> StageFactory {
+        StageFactory(
+            platform: { PlatformStage(factory: AppFactory(dataDirectory: dataDirectory)) },
+            crypto: { p in
+                try p.factory?.prepareCrypto()
+                return CryptoStage()
+            },
+            storage: { p, _ in
+                try p.factory?.openStorage()
+                return StorageStage(factory: p.factory)
+            },
+            sync: { _, _ in SyncStage() },
+            app: { st, _ in AppStage(runtime: try st.factory?.launch()) }
+        )
+    }
 }
 
 /// 起動の結果。失敗した段を画面に出せるよう、例外を握りつぶさずに保持する。
@@ -63,21 +75,39 @@ final class AppContainer: ObservableObject {
             bootState = .failed(stage: failed, message: String(describing: error))
         }
     }
+
+    /// 本番のデータの置き場所(Application Support/GilKaxa)。【仮定】ARCH §6.1 の App Group コンテナは、AutoFill 拡張を足すとき(M2)に移す。
+    nonisolated static func defaultDataDirectory() -> String {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("GilKaxa", isDirectory: true).path
+    }
 }
 
-// MARK: - 各段(M1 の骨格。実体は shared/app の組み立て入口に合わせて埋める)
+// MARK: - 各段(実体は shared/app の入口 `AppFactory`。T50)
 
-/// L0: 端末鍵・OS 暗号・HTTP エンジン。
-struct PlatformStage {}
-/// L1: libsodium の初期化(shared/crypto の cinterop。静的リンク済み)。
+/// L0: 端末鍵(iOS は Keychain の仮実装。Secure Enclave は T32)・HTTP エンジン(SPKI 固定)。`AppFactory` の生成。
+struct PlatformStage {
+    var factory: AppFactory? = nil
+}
+/// L1: libsodium の初期化(shared/crypto の cinterop。静的リンク済み)。`AppFactory.prepareCrypto()`。
 struct CryptoStage {}
-/// L3: ローカル DB(`shared/storage` の LocalDb)。
-struct StorageStage {}
-/// L3: PinnedTls・ApiClient・SyncEngine。AutoFill 拡張では起動しない(閲覧のみ)。
+/// L3: ローカル DB(`shared/storage` の LocalDb)。`AppFactory.openStorage()`。
+struct StorageStage {
+    var factory: AppFactory? = nil
+}
+/// L3: PinnedTls・ApiClient・SyncEngine。解錠のたびに Kotlin 側で組み立てる(解錠中の鍵で送り直しの計画をするため)ので、
+/// ここでは何も作らない。解錠後は `UnlockedVault.sync` / `syncNow()` / `watchSyncStatus`。AutoFill 拡張では起動しない(閲覧のみ)。
 struct SyncStage {}
 
 /// L4: ユースケースの入口。`shared/app` の型を Swift から呼ぶ。
 struct AppStage {
+    /// 起動後の状態の持ち主(導入 / 解錠 / 解錠中の部品)。骨格のテスト用に nil も許す。
+    var runtime: AppRuntime? = nil
+
+    /// 今の状態(`AppStateNotEnrolled` / `AppStateLocked` / `AppStateUnlocked` / `AppStateDeviceKeyMissing` / `AppStateClosed`)。
+    var state: AppState? { runtime?.currentState }
+
     /// 招待 QR の文字列を厳格に解析する(`gkx.app.onboarding.InviteQrParser`)。不正なら理由を返す。
     func inviteQrError(for text: String) -> InviteQrError? {
         (InviteQrParser.shared.parse(text: text) as? InviteQrResultInvalid)?.reason

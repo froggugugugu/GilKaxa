@@ -1,0 +1,226 @@
+package gkx.app.wiring
+
+import gkx.app.admin.AdminResult
+import gkx.app.onboarding.KitSaveMethod
+import gkx.app.onboarding.MEMBER_TOKEN
+import gkx.app.onboarding.OnboardingError
+import gkx.app.onboarding.OnboardingResult
+import gkx.app.onboarding.OnboardingState
+import gkx.app.onboarding.RecoveryKit
+import gkx.app.onboarding.TOKEN
+import gkx.app.onboarding.inviteQr
+import gkx.app.onboarding.runSync
+import gkx.app.vault.SessionLockedException
+import gkx.app.vault.TestDirs
+import gkx.domain.LoginItem
+import gkx.domain.MemberRole
+import gkx.storage.LocalDb
+import gkx.storage.createSqlDriver
+import gkx.sync.SyncStatus
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AppFactoryTest {
+    private val password = "correct horse battery staple"
+
+    /** 招待 QR → パスワード → キット保存 → 完了。完了後のキットを返す。 */
+    private fun onboard(setup: AppSetup, server: WiringServer, role: String): Pair<UnlockedVault, RecoveryKit> {
+        val token = if (role == "admin") TOKEN else MEMBER_TOKEN
+        server.auth.invites[token] = role
+        val flow = setup.onboarding
+        val qr = inviteQr(role, token = token, sid = WIRING_SID, ak = if (role == "member") ByteArray(32) { 3 } else null)
+        assertIs<OnboardingResult.Ok<Unit>>(runSync { flow.scanInvite(qr) })
+        assertIs<OnboardingResult.Ok<Unit>>(runSync { flow.submitPassword("母", "iPhone", password) })
+        val kit = (flow.state as OnboardingState.SavingKit).save.kit
+        flow.markKitSaved(KitSaveMethod.PRINTED)
+        flow.confirmKit(kit.secretKeyDisplay, kit.recoveryCodeDisplay)
+        assertTrue(flow.next())
+        val vault = assertIs<AppResult.Ok<UnlockedVault>>(setup.finishOnboarding()).value
+        return vault to kit
+    }
+
+    @Test
+    fun onboardRestartUnlockCreateSyncLock() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val deviceKeys = InMemoryDeviceKeyVault() // 再起動をまたいで残る端末鍵(Keychain の代わり)
+
+        // 1) 初回起動: 未導入
+        val first = testFactory(dir, server, deviceKeys).launch()
+        val seen = ArrayList<AppState>()
+        val watch = first.watchState { seen += it }
+        val setup = assertIs<AppState.NotEnrolled>(first.currentState).setup
+
+        // 2) 導入 → 解錠中。初回の同期で個人保管庫が届く
+        val (vault, kit) = onboard(setup, server, "admin")
+        assertIs<AppState.Unlocked>(first.currentState)
+        assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
+        vault.items.personalVaultId() // 個人保管庫が届いている(無ければ NoPersonalVaultException)
+        assertEquals(0, vault.items.list().size)
+        first.close()
+        watch.cancel()
+        assertIs<AppState.Closed>(seen.last())
+        assertTrue(seen.any { it is AppState.NotEnrolled } && seen.any { it is AppState.Unlocked })
+
+        // 系統(付録 B.3a)が同期の前に DB へ入っている
+        LocalDb.open(createSqlDriver(dir, AppFactory.DB_FILE_NAME), { "$dir/x.bak" }).also { db ->
+            assertEquals(server.auth.restoreId, db.restoreState().restoreId)
+            db.close()
+        }
+
+        // 3) 再起動(DB を開き直す)→ 導入済みでロック中と判定
+        val second = testFactory(dir, server, deviceKeys).launch()
+        val gate = assertIs<AppState.Locked>(second.currentState).gate
+        assertTrue(gate.isAdmin)
+        assertEquals(vault.memberId, gate.memberId)
+        assertEquals(false, gate.isBiometricAvailable)
+
+        // パスワード違いは解錠しない
+        val wrong = runSync { gate.unlockWithPassword(kit.secretKeyDisplay, "wrong password", false) }
+        assertEquals(AppError.Onboarding(OnboardingError.WrongCredentials), assertIs<AppResult.Err>(wrong).error)
+        assertIs<AppState.Locked>(second.currentState)
+
+        // 4) 解錠 → アイテムの作成 → 同期
+        val unlocked = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, false) }).value
+        assertIs<AppState.Unlocked>(second.currentState)
+        val itemId = unlocked.items.create(LoginItem("銀行", "haha", "s3cret"))
+        val report = runSync { unlocked.syncNow() }
+        assertIs<SyncStatus.Idle>(report.status)
+        assertEquals(1, report.pushed)
+        assertEquals(1, server.putCount)
+        assertEquals("銀行", unlocked.items.get(unlocked.items.personalVaultId(), itemId)?.content?.name)
+
+        // 5) ロック → 鍵は捨てられ、状態はロック中に戻る
+        unlocked.lock()
+        assertTrue(unlocked.isLocked)
+        assertIs<AppState.Locked>(second.currentState)
+        assertFailsWith<SessionLockedException> { unlocked.items.list() }
+        second.close()
+        assertEquals(server.linksOpened, server.linksClosed)
+    }
+
+    @Test
+    fun adminUseCasesOnlyForAdmin() {
+        // 管理者
+        val adminServer = WiringServer()
+        val adminKeys = InMemoryDeviceKeyVault()
+        val adminDir = TestDirs.newTempDir()
+        val admin = testFactory(adminDir, adminServer, adminKeys).launch()
+        val (adminVault, adminKit) = onboard(assertIs<AppState.NotEnrolled>(admin.currentState).setup, adminServer, "admin")
+        assertEquals(MemberRole.ADMIN, adminVault.role)
+        val tools = assertNotNull(adminVault.admin)
+        val invite = assertIs<AdminResult.Ok<gkx.app.admin.MemberInvite>>(runSync { tools.members.inviteMember() }).value
+        assertTrue(invite.qr.contains("ak="), "member 招待に管理者署名公開鍵が載る")
+        admin.close()
+        // 解錠し直しても管理者
+        val adminAgain = testFactory(adminDir, adminServer, adminKeys).launch()
+        val gate = assertIs<AppState.Locked>(adminAgain.currentState).gate
+        val v2 = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(adminKit.secretKeyDisplay, password, false) }).value
+        assertNotNull(v2.admin)
+        adminAgain.close()
+
+        // メンバー
+        val server = WiringServer()
+        val keys = InMemoryDeviceKeyVault()
+        val dir = TestDirs.newTempDir()
+        val member = testFactory(dir, server, keys).launch()
+        val (vault, kit) = onboard(assertIs<AppState.NotEnrolled>(member.currentState).setup, server, "member")
+        assertEquals(MemberRole.MEMBER, vault.role)
+        assertNull(vault.admin)
+        member.close()
+        val again = testFactory(dir, server, keys).launch()
+        val memberGate = assertIs<AppState.Locked>(again.currentState).gate
+        assertEquals(false, memberGate.isAdmin)
+        val unlocked = assertIs<AppResult.Ok<UnlockedVault>>(runSync { memberGate.unlockWithPassword(kit.secretKeyDisplay, password, false) }).value
+        assertNull(unlocked.admin)
+        assertEquals(false, unlocked.isAdmin)
+        again.close()
+    }
+
+    @Test
+    fun missingDeviceKeyIsDetected() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val first = testFactory(dir, server, InMemoryDeviceKeyVault()).launch()
+        onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+        // 端末鍵が消えた(別の保管先)→ 解錠できない状態として判定
+        val second = testFactory(dir, server, InMemoryDeviceKeyVault()).launch()
+        assertIs<AppState.DeviceKeyMissing>(second.currentState)
+        second.close()
+    }
+
+    @Test
+    fun biometricGateUnlocksOfflineAfterOptIn() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val keys = InMemoryDeviceKeyVault()
+        val bio = FakeBiometrics()
+        val first = testFactory(dir, server, keys, biometrics = bio).launch()
+        val (_, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+
+        val rt = testFactory(dir, server, keys, biometrics = bio).launch()
+        val gate = assertIs<AppState.Locked>(rt.currentState).gate
+        assertEquals(AppError.BiometricUnavailable, assertIs<AppResult.Err>(runSync { gate.unlockWithBiometrics() }).error)
+        val v = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, true) }).value
+        v.lock()
+
+        server.online = false // 生体の解錠は通信しない
+        val gate2 = assertIs<AppState.Locked>(rt.currentState).gate
+        bio.cancel = true
+        assertEquals(AppError.BiometricCancelled, assertIs<AppResult.Err>(runSync { gate2.unlockWithBiometrics() }).error)
+        bio.cancel = false
+        val v2 = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate2.unlockWithBiometrics() }).value
+        assertNotNull(v2.admin)
+        assertIs<AppState.Unlocked>(rt.currentState)
+        rt.close()
+    }
+
+    @Test
+    fun enrollAnotherDeviceWithKit() {
+        val server = WiringServer()
+        val first = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault()).launch()
+        val (_, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+
+        val dir = TestDirs.newTempDir()
+        val keys = InMemoryDeviceKeyVault()
+        val ipad = testFactory(dir, server, keys).launch()
+        val setup = assertIs<AppState.NotEnrolled>(ipad.currentState).setup
+        val bad = runSync { setup.enrollWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, "wrong", "iPad") }
+        assertEquals(AppError.Onboarding(OnboardingError.WrongCredentials), assertIs<AppResult.Err>(bad).error)
+        val v = assertIs<AppResult.Ok<UnlockedVault>>(runSync { setup.enrollWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, password, "iPad") }).value
+        assertNotNull(v.admin)
+        assertIs<SyncStatus.Idle>(runSync { v.syncNow() }.status)
+        v.items.personalVaultId()
+        ipad.close()
+        val again = testFactory(dir, server, keys).launch()
+        assertIs<AppState.Locked>(again.currentState)
+        again.close()
+    }
+
+    @Test
+    fun finishOnboardingBeforeKitConfirmedIsRejected() {
+        val rt = testFactory(TestDirs.newTempDir(), WiringServer(), InMemoryDeviceKeyVault()).launch()
+        val setup = assertIs<AppState.NotEnrolled>(rt.currentState).setup
+        assertEquals(AppError.InvalidState("onboarding_not_done"), assertIs<AppResult.Err>(setup.finishOnboarding()).error)
+        rt.close()
+    }
+
+    @Test
+    fun accountRecordRoundTrip() {
+        val r = AccountRecord(
+            "00000000-0000-4000-9000-00000000000a", "00000000-0000-4000-9000-00000000000b", gkx.app.onboarding.InviteRole.MEMBER,
+            "https://gk.example/", "FP=", WIRING_SID, ByteArray(32) { 1 }, ByteArray(32) { 2 }, null, 1_800_000_000,
+        )
+        val back = AccountRecord.parse(r.toJson())
+        assertEquals(r.toJson(), back.toJson())
+        assertFailsWith<gkx.sync.JsonException> { AccountRecord.parse("{\"v\":2}") }
+    }
+}

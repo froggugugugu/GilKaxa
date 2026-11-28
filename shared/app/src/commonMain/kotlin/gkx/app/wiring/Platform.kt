@@ -1,0 +1,24 @@
+/*
+ * gkx.app.wiring: 組み立ての入口(コンポジションルート。ARCH §11.2)。L5(apps/ 配下)はここから L4 の型を受け取る。
+ * ユースケース(onboarding / vault / admin)と共有の土台(device / common)を参照してよい唯一のパッケージで、
+ * 逆向き(ユースケース・土台 → wiring)の参照は禁止(shared/app/build.gradle.kts の checkUseCaseImports が検査する)。
+ */
+package gkx.app.wiring
+
+import gkx.app.device.DeviceKeyVault
+import kotlinx.coroutines.CoroutineDispatcher
+
+/**
+ * 既定の端末鍵の保管先。iOS は Keychain の仮実装([KeychainDeviceKeyVault]。Secure Enclave は T32)、JVM はメモリ実装
+ * ([InMemoryDeviceKeyVault]。再起動で消える)。
+ */
+internal expect fun platformDeviceKeyVault(): DeviceKeyVault
+
+/** `StateFlow` の購読の口([Watch])がコールバックを呼ぶ先。iOS はメインスレッド、JVM は呼び出し元のスレッド。 */
+internal expect val callbackDispatcher: CoroutineDispatcher
+
+/** アプリのディレクトリ内の小さなテキストファイル(接続情報 [AccountRecord])を読む。無ければ null。 */
+internal expect fun readAppFile(path: String): String?
+
+/** 一時ファイルに書いてから置き換える(途中で落ちても古い内容か新しい内容のどちらかが残る)。 */
+internal expect fun writeAppFileAtomically(path: String, text: String)

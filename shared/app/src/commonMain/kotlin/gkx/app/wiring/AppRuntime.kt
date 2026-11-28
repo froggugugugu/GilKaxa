@@ -1,0 +1,362 @@
+package gkx.app.wiring
+
+import gkx.app.admin.AdminApi
+import gkx.app.admin.DeviceAdmin
+import gkx.app.admin.MemberAdmin
+import gkx.app.admin.RestoreAdmin
+import gkx.app.admin.ServerIdentity
+import gkx.app.device.DeviceRequestSigner
+import gkx.app.device.RandomNonceSource
+import gkx.app.device.restoreGuard
+import gkx.app.onboarding.DeviceEnrollUseCase
+import gkx.app.onboarding.EnrollUseCase
+import gkx.app.onboarding.EnrolledAccount
+import gkx.app.onboarding.InviteRole
+import gkx.app.onboarding.OnboardingError
+import gkx.app.onboarding.OnboardingFlow
+import gkx.app.onboarding.OnboardingResult
+import gkx.app.onboarding.PasswordUnlockUseCase
+import gkx.app.onboarding.RecoveryKit
+import gkx.app.vault.ItemPayloadRebaser
+import gkx.app.vault.ItemRepository
+import gkx.app.vault.LocalSyncStore
+import gkx.app.vault.RestoreResyncPlanner
+import gkx.app.vault.UnlockedSession
+import gkx.crypto.SealedBox
+import gkx.crypto.Signer
+import gkx.crypto.Wipe
+import gkx.domain.KeyHierarchy
+import gkx.domain.MemberRole
+import gkx.domain.PersonalKeys
+import gkx.storage.LocalDb
+import gkx.sync.ApiClient
+import gkx.sync.CLIENT_PROTO
+import gkx.sync.SyncEngine
+import gkx.sync.SyncReport
+import gkx.sync.SyncStatus
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * アプリの状態(画面の切り替えに使う)。遷移:
+ * ```
+ * NotEnrolled --導入の完了 / キットで新端末登録--> Unlocked
+ * Locked --解錠(パスワード + SK / 生体)--> Unlocked --lock / 自動ロック--> Locked
+ * (どこからでも) --AppRuntime.close--> Closed
+ * ```
+ */
+sealed interface AppState {
+    /** 未導入(接続情報が無い)。[setup] で導入する。 */
+    class NotEnrolled(val setup: AppSetup) : AppState
+
+    /** 導入済みでロック中。[gate] で解錠する。 */
+    class Locked(val gate: UnlockGate) : AppState
+
+    /** 解錠中。 */
+    class Unlocked(val vault: UnlockedVault) : AppState
+
+    /**
+     * 接続情報はあるが端末鍵が無い(Keychain の消去・別の端末への復元など)。この端末では解錠できない。
+     * 利用者はキットで新端末登録をやり直す(本タスクではこの状態から導入へ戻す操作は用意していない。データの上書きを伴うため)。
+     */
+    class DeviceKeyMissing(val memberId: String, val deviceId: String) : AppState
+
+    /** [AppRuntime.close] の後。 */
+    data object Closed : AppState
+}
+
+/** 組み立て系の操作の結果(Swift では `AppResultOk` / `AppResultErr` を `as?` で見分ける)。 */
+sealed interface AppResult<out T> {
+    data class Ok<T>(val value: T) : AppResult<T>
+    data class Err(val error: AppError) : AppResult<Nothing>
+}
+
+sealed interface AppError {
+    /** 導入・解錠のユースケースの失敗(パスワード違い・通信・指紋の不一致など。文言は [OnboardingError] で選ぶ)。 */
+    data class Onboarding(val error: OnboardingError) : AppError
+
+    /** 生体の解錠が使えない(未設定・鍵を預けていない)。 */
+    data object BiometricUnavailable : AppError
+
+    /** 生体認証の取り消し・失敗・生体登録の変更で鍵が無効になった。 */
+    data object BiometricCancelled : AppError
+
+    /** 生体の口が返した鍵が、この端末の個人公開鍵・信頼の起点と一致しない。 */
+    data object BiometricKeyMismatch : AppError
+
+    /** 今の状態ではできない操作(導入の途中で完了を呼んだ・ロック中でない、など)。 */
+    data class InvalidState(val detail: String) : AppError
+
+    /** 保存の失敗など、利用者の入力では直らない失敗。[detail] は固定の文言。 */
+    data class Internal(val detail: String) : AppError
+}
+
+/**
+ * 起動後の状態を持ち、遷移させる(1 アプリに 1 つ)。[state] を購読して画面を切り替える。
+ * 端末の DB はこれが所有し、[close] で閉じる。
+ */
+class AppRuntime internal constructor(
+    internal val w: Wiring,
+    private val db: LocalDb,
+    record: AccountRecord?,
+    deviceKeyPresent: Boolean,
+) {
+    private val _state = MutableStateFlow(
+        when {
+            record == null -> AppState.NotEnrolled(AppSetup(this))
+            !deviceKeyPresent -> AppState.DeviceKeyMissing(record.memberId, record.deviceId)
+            else -> AppState.Locked(UnlockGate(this, record))
+        },
+    )
+    private var link: ServerLink? = null
+    private var unlocked: UnlockedVault? = null
+
+    val state: StateFlow<AppState> get() = _state
+
+    /** 今の状態([state] の値)。Swift から `StateFlow` を経由せずに読む。 */
+    val currentState: AppState get() = _state.value
+
+    var isClosed: Boolean = false
+        private set
+
+    /** [state] の変化をコールバックで受け取る(最初に現在の値が届く)。不要になったら [Watch.cancel]。 */
+    fun watchState(onChange: (AppState) -> Unit): Watch = _state.watch(w.dispatcher, onChange)
+
+    /** ロックしてから DB と接続を閉じる。何度呼んでもよい。 */
+    fun close() {
+        if (isClosed) return
+        unlocked?.lock()
+        isClosed = true
+        link?.close()
+        link = null
+        db.close()
+        _state.value = AppState.Closed
+    }
+
+    // ---- 遷移(AppSetup / UnlockGate / UnlockedVault から呼ぶ) ----
+
+    /**
+     * 導入・新端末登録の完了: 系統を DB に入れ(同期の前に。付録 B.3a)、接続情報を書いて(以後の起動は「導入済み」)、解錠中にする。
+     * 鍵の所有は [account] から解錠中のセッションへ移る。
+     */
+    internal fun completeEnrollment(account: EnrolledAccount): AppResult<UnlockedVault> {
+        val ak = account.trustedAdminSignPk
+        if (ak == null || ak.size != Signer.PUBLIC_KEY_BYTES) {
+            account.wipe()
+            return AppResult.Err(AppError.Internal("信頼の起点(管理者の署名公開鍵)が無い"))
+        }
+        val record = AccountRecord(
+            account.memberId, account.deviceId, account.role, account.serverUrl, account.fingerprint, account.serverId,
+            ak.copyOf(), account.personalPublicKey.copyOf(), account.personalVaultId, w.clock.nowEpochMillis() / 1000,
+        )
+        try {
+            account.restoreLineage?.applyTo(db)
+            writeAppFileAtomically(w.accountPath, record.toJson())
+        } catch (e: Exception) {
+            account.wipe()
+            return AppResult.Err(AppError.Internal("接続情報を保存できない"))
+        }
+        return openVault(record, PersonalKeys(account.personalPublicKey, account.personalSecretKey), account.adminSignSeed, account.role)
+    }
+
+    /**
+     * 解錠した鍵から、セッション・アイテム・同期エンジン・(管理者なら)管理系を組み立てる。鍵の所有はここへ移る。
+     * 同期エンジンは T74 の申し送りどおり、復元の宣言の検証([restoreGuard])と送り直しの計画([RestoreResyncPlanner])を付けて作る。
+     */
+    internal fun openVault(record: AccountRecord, personal: PersonalKeys, adminSeed: ByteArray?, role: InviteRole): AppResult<UnlockedVault> {
+        fun discard(e: AppError): AppResult.Err {
+            personal.wipe()
+            adminSeed?.let { Wipe.wipe(it) }
+            return AppResult.Err(e)
+        }
+        if (isClosed) return discard(AppError.InvalidState("closed"))
+        val guard = try {
+            restoreGuard(record.serverId, record.trustedAdminSignPk)
+        } catch (e: IllegalArgumentException) {
+            return discard(AppError.Internal("server_id の形式が不正"))
+        }
+        val link = link ?: try {
+            w.links.open(record.serverUrl, record.fingerprint).also { link = it }
+        } catch (e: Exception) {
+            return discard(AppError.Internal("接続を用意できない"))
+        }
+        val keys = KeyHierarchy(w.random)
+        val session = UnlockedSession(record.memberId, personal, w.clock, w.autoLockAfterMillis, keys)
+        val signer = DeviceRequestSigner(record.deviceId, w.deviceKeys)
+        val nonces = RandomNonceSource(w.random)
+        val api = ApiClient(link.transport, signer, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
+        val store = LocalSyncStore(db, record.memberId, w.clock)
+        val engine = SyncEngine(
+            api, store, w.clock, ItemPayloadRebaser(db, session, keys), guard,
+            planner = RestoreResyncPlanner(db, session, w.clock, keys),
+        )
+        val items = ItemRepository(db, session, w.clock, keys)
+        val seed = if (role == InviteRole.ADMIN) adminSeed else adminSeed?.let { Wipe.wipe(it); null }
+        val admin = seed?.let {
+            val adminApi = AdminApi(link.transport, signer, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
+            AdminTools(
+                MemberAdmin(adminApi, MemberRole.ADMIN, it, ServerIdentity(record.serverUrl, record.fingerprint, record.serverId)),
+                DeviceAdmin(adminApi, MemberRole.ADMIN),
+                RestoreAdmin(adminApi, MemberRole.ADMIN, it, record.serverId, store, w.clock, engine),
+            )
+        }
+        val vault = UnlockedVault(
+            record.memberId, record.deviceId, if (role == InviteRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER,
+            session, items, engine, admin, seed, w.dispatcher,
+        )
+        session.onLocked = { onVaultLocked(vault, record) }
+        unlocked = vault
+        _state.value = AppState.Unlocked(vault)
+        return AppResult.Ok(vault)
+    }
+
+    private fun onVaultLocked(vault: UnlockedVault, record: AccountRecord) {
+        vault.wipeAdminSeed()
+        if (unlocked === vault) unlocked = null
+        if (!isClosed) _state.value = AppState.Locked(UnlockGate(this, record))
+    }
+
+    internal fun newEnrollUseCase() = EnrollUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.random, w.kdfParams, w.clock)
+
+    internal fun newDeviceEnrollUseCase() =
+        DeviceEnrollUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.random, w.acceptKdf, w.clock)
+
+    internal fun newPasswordUnlockUseCase() = PasswordUnlockUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.acceptKdf)
+}
+
+/**
+ * 未導入のときの操作。招待 QR → パスワード → キット保存は [onboarding](既存の状態機械)を画面が直接進め、
+ * `onboarding.next()` が true になったら [finishOnboarding] を呼ぶ。キットを持つ人の新端末登録は [enrollWithKit]。
+ */
+class AppSetup internal constructor(private val rt: AppRuntime) {
+    val onboarding: OnboardingFlow = OnboardingFlow(rt.newEnrollUseCase())
+
+    /** 導入の完了(キットの保存確認まで済んだ後)。接続情報と系統を保存し、解錠中の状態にする。 */
+    fun finishOnboarding(): AppResult<UnlockedVault> {
+        if (rt.isClosed || (rt.currentState as? AppState.NotEnrolled)?.setup !== this) return AppResult.Err(AppError.InvalidState("not_enrolling"))
+        val account = onboarding.account() ?: return AppResult.Err(AppError.InvalidState("onboarding_not_done"))
+        return rt.completeEnrollment(account)
+    }
+
+    /**
+     * キット(接続情報 QR `gkx://connect?...`)・SK・マスターパスワードで、この端末を新しく登録する(FR-014)。
+     * 成功したら接続情報と系統を保存し、解錠中の状態にする。
+     */
+    suspend fun enrollWithKit(connectQr: String, secretKey: String, masterPassword: String, deviceName: String): AppResult<UnlockedVault> {
+        if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return AppResult.Err(AppError.InvalidState("not_enrolling"))
+        val kit = RecoveryKit.parseConnectQr(connectQr) ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")))
+        return when (val r = rt.newDeviceEnrollUseCase().enroll(kit, secretKey, masterPassword, deviceName)) {
+            is OnboardingResult.Err -> AppResult.Err(AppError.Onboarding(r.error))
+            is OnboardingResult.Ok ->
+                if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) {
+                    r.value.wipe()
+                    AppResult.Err(AppError.InvalidState("not_enrolling"))
+                } else {
+                    rt.completeEnrollment(r.value)
+                }
+        }
+    }
+}
+
+/**
+ * 導入済みでロック中のときの解錠の口。M1 の今回の実装はマスターパスワード + SK(サーバーの `/v1/me` で E_wrap を得て開く)。
+ * 生体の口([unlockWithBiometrics])はインターフェース([BiometricUnlock])だけで、実体は T52 / T32。
+ */
+class UnlockGate internal constructor(private val rt: AppRuntime, private val record: AccountRecord) {
+    val memberId: String get() = record.memberId
+    val deviceId: String get() = record.deviceId
+    val isAdmin: Boolean get() = record.role == InviteRole.ADMIN
+    val serverUrl: String get() = record.serverUrl
+
+    /** 生体の解錠が使えるか(T52 までは常に false)。 */
+    val isBiometricAvailable: Boolean get() = rt.w.biometrics.isAvailable(record.memberId)
+
+    private fun isMine(): Boolean = (rt.currentState as? AppState.Locked)?.gate === this && !rt.isClosed
+
+    /**
+     * マスターパスワードと SK で解錠する(通信が要る)。[enableBiometrics] が true なら、開いた鍵を生体の口に預ける(次回から生体で開ける)。
+     * パスワードか SK の誤りは `AppError.Onboarding(OnboardingError.WrongCredentials)`。
+     */
+    suspend fun unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Boolean): AppResult<UnlockedVault> {
+        if (!isMine()) return AppResult.Err(AppError.InvalidState("not_locked"))
+        val keys = when (
+            val r = rt.newPasswordUnlockUseCase().unlock(record.connectInfo(), record.deviceId, secretKey, masterPassword, record.personalPublicKey)
+        ) {
+            is OnboardingResult.Err -> return AppResult.Err(AppError.Onboarding(r.error))
+            is OnboardingResult.Ok -> r.value
+        }
+        if (!isMine()) {
+            keys.wipe()
+            return AppResult.Err(AppError.InvalidState("not_locked"))
+        }
+        if (enableBiometrics) rt.w.biometrics.save(record.memberId, keys.personalSecretKey, keys.adminSignSeed)
+        return rt.openVault(record, PersonalKeys(keys.personalPublicKey, keys.personalSecretKey), keys.adminSignSeed, keys.role)
+    }
+
+    /** 生体で解錠する(通信は要らない)。預けた鍵が端末の個人公開鍵・信頼の起点と一致することを確かめる。 */
+    suspend fun unlockWithBiometrics(): AppResult<UnlockedVault> {
+        if (!isMine()) return AppResult.Err(AppError.InvalidState("not_locked"))
+        if (!isBiometricAvailable) return AppResult.Err(AppError.BiometricUnavailable)
+        val secrets = rt.w.biometrics.load(record.memberId) ?: return AppResult.Err(AppError.BiometricCancelled)
+        val pk = SealedBox.publicKeyOf(secrets.personalSecretKey)
+        val seedOk = secrets.adminSignSeed?.let { seed ->
+            val kp = Signer.keyPairFromSeed(seed)
+            Wipe.wipe(kp.secretKey)
+            kp.publicKey.contentEquals(record.trustedAdminSignPk)
+        } ?: true
+        if (!pk.contentEquals(record.personalPublicKey) || !seedOk || !isMine()) {
+            secrets.wipe()
+            return AppResult.Err(if (isMine()) AppError.BiometricKeyMismatch else AppError.InvalidState("not_locked"))
+        }
+        val role = if (secrets.adminSignSeed != null) InviteRole.ADMIN else InviteRole.MEMBER
+        return rt.openVault(record, PersonalKeys(pk, secrets.personalSecretKey), secrets.adminSignSeed, role)
+    }
+}
+
+/** 管理者のときだけ返る管理系のユースケース。 */
+class AdminTools internal constructor(
+    val members: MemberAdmin,
+    val devices: DeviceAdmin,
+    val restore: RestoreAdmin,
+)
+
+/**
+ * 解錠中の部品の束。[lock](または [session] の自動ロック)で鍵をゼロ化し、状態は [AppState.Locked] に戻る。
+ * ロック後はこの束を使わない(次の解錠で作り直す)。
+ */
+class UnlockedVault internal constructor(
+    val memberId: String,
+    val deviceId: String,
+    val role: MemberRole,
+    val session: UnlockedSession,
+    val items: ItemRepository,
+    val sync: SyncEngine,
+    /** 管理者のときだけ非 null。 */
+    val admin: AdminTools?,
+    private var adminSeed: ByteArray?,
+    private val dispatcher: CoroutineDispatcher,
+) {
+    val isAdmin: Boolean get() = admin != null
+
+    /** 鍵をゼロ化して破棄したか(自動ロックの期限切れもここで判定する)。 */
+    val isLocked: Boolean get() = session.isLocked
+
+    val syncStatus: StateFlow<SyncStatus> get() = sync.status
+
+    val currentSyncStatus: SyncStatus get() = sync.status.value
+
+    /** 同期の状態の変化をコールバックで受け取る(最初に現在の値が届く)。不要になったら [Watch.cancel]。 */
+    fun watchSyncStatus(onChange: (SyncStatus) -> Unit): Watch = sync.status.watch(dispatcher, onChange)
+
+    /** 1 回同期する(例外は投げない。結果は [SyncReport.status])。 */
+    suspend fun syncNow(): SyncReport = sync.syncOnce()
+
+    /** 鍵をゼロ化してロックする。何度呼んでもよい。 */
+    fun lock() = session.lock()
+
+    internal fun wipeAdminSeed() {
+        adminSeed?.let { Wipe.wipe(it) }
+        adminSeed = null
+    }
+}
