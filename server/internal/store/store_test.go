@@ -35,14 +35,14 @@ func openTemp(t *testing.T) (*Store, string) {
 
 func mkMember(id, role string) Member {
 	m := Member{ID: id, DisplayName: id, Role: role, PersonalPK: []byte{1}, AccountAuthPK: []byte{2}, KDFSalt: []byte{3},
-		KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: 1, Status: "active"}
+		KDFParams: "{}", EWrapPersonalSK: []byte{4}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, CreatedAt: 1, Status: "active"}
 	return m
 }
 
 // 付録 C どおりの列(主キー位置つき)。
 var wantTables = map[string][]string{
 	"meta":           {"id*1", "schema_version", "server_id", "proto_version", "age_recipient"},
-	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "created_at", "status"},
+	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status"},
 	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen"},
 	"invite":         {"token_hash*1", "role", "created_by", "expires_at", "used_at"},
 	"vault":          {"id*1", "kind", "meta_blob", "created_at"},
@@ -468,5 +468,29 @@ func TestStoreDoesNotDependOnAPI(t *testing.T) {
 		if strings.Contains(l, "internal/api") {
 			t.Fatalf("store depends on %s", l)
 		}
+	}
+}
+
+// recovery_wrap / recovery_auth_pk は往復で保存され、nil で渡しても NOT NULL を満たす(空 blob になる)。
+func TestMemberRecoveryColumns(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	empty := mkMember("e", "member")
+	empty.RecoveryWrap, empty.RecoveryAuthPK = nil, nil
+	if err := s.Update(ctx, func(q *Queries) error {
+		if err := q.InsertMember(ctx, mkMember("a", "admin")); err != nil {
+			return err
+		}
+		return q.InsertMember(ctx, empty)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.R.GetMember(ctx, "a")
+	if err != nil || string(a.RecoveryWrap) != "\x05" || string(a.RecoveryAuthPK) != "\x06" {
+		t.Fatalf("a=%+v err=%v", a, err)
+	}
+	e, err := s.R.GetMember(ctx, "e")
+	if err != nil || e.RecoveryWrap == nil || len(e.RecoveryWrap) != 0 || e.RecoveryAuthPK == nil || len(e.RecoveryAuthPK) != 0 {
+		t.Fatalf("e=%+v err=%v", e, err)
 	}
 }

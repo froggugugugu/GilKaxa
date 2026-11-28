@@ -189,6 +189,7 @@ def req_vector(vid, desc, method, pq, body: bytes, ts, proto, label):
 def gen_request_signature(out):
     vs = []
     jb = json.dumps({"base_version": 2, "blob": b64(det("req-put-blob", 60))}, separators=(",", ":")).encode()
+    jb_cred = json.dumps({"credentials": {"kdf_salt": b64(det("req-cred-salt", 16)), "e_wrap_personal_sk": b64(det("req-cred-ewrap", 72))}}, separators=(",", ":")).encode()
     jb_u = json.dumps({"display_name": "花子 ☺", "x": 1}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     cases = [
         ("req-get-me-empty-body", "本文なし(sha256 は空列の値)の GET", "GET", "/v1/me", b"", 1796000000, 1),
@@ -197,6 +198,7 @@ def gen_request_signature(out):
         ("req-delete-item-query", "DELETE(本文なし、base_version はクエリ)", "DELETE", f"/v1/vaults/{uuid('v1')}/items/{uuid('i1')}?base_version=3", b"", 1796000300, 1),
         ("req-post-nonascii-body", "UTF-8 の非 ASCII を含む本文。ハッシュは本文のバイト列に対して取る", "POST", f"/v1/admin/members/{uuid('m2')}/approve", jb_u, 1796000400, 1),
         ("req-proto-2", "proto が 2 の canonical(末尾の proto が署名に入る)", "POST", "/v1/admin/invites", b"{}", 1796000500, 2),
+        ("req-put-credentials", "通常のパスワード変更 PUT /v1/me/credentials(端末署名。本文は資格情報の置き換え)", "PUT", "/v1/me/credentials", jb_cred, 1796000600, 1),
     ]
     first = None
     for vid, desc, m, pq, body, ts, proto in cases:
@@ -433,6 +435,223 @@ def gen_admin_sign_wrap(out):
           ["output/design/ARCH_GilKaxa.md 付録 A.3, A.5", "libsodium crypto_aead_xchacha20poly1305_ietf"],
           vs,
           ENC_COMMON + " `open_with_ad` は復号に使う AD の種類(`admin_sign` = `GKX-ADMINSIGN-v1` ‖ accountId、`ewrap` = `GKX-EWRAP-v1` ‖ accountId。accountId は小文字ハイフン区切りの ASCII)。")
+
+
+
+# ---------------------------------------------------------------- recovery_wrap(復旧コード RC)
+
+
+def rc_derive(rc: bytes, account_id: str):
+    """復旧コード RC(128 ビット)から 2 つの鍵を導く(付録 A.2a)。RC は高エントロピーなので Argon2 は使わない。
+
+    RCm        = BLAKE2b-256(key = RC(16B), msg = "GKX-RC-v1" ‖ accountId(ASCII))
+    K_rc_wrap  = crypto_kdf_derive_from_key(RCm, id=1, ctx="GKXrcwr1")      # recovery_wrap を包む鍵
+    K_rc_auth  = crypto_kdf_derive_from_key(RCm, id=2, ctx="GKXrcau1")      # recovery 認証 Ed25519 の種
+    """
+    assert len(rc) == 16
+    rcm = blake2b256(b"GKX-RC-v1" + account_id.encode("ascii"), key=rc)
+    return rcm, kdf_derive(rcm, 1, "GKXrcwr1", 32), kdf_derive(rcm, 2, "GKXrcau1", 32)
+
+
+AD_RECOVERY = b"GKX-RECOVERY-v1"
+
+
+def recovery_vector(vid, desc, admin: bool):
+    account_id = uuid(vid + ":account")
+    rc = det(vid + ":recovery-code", 16)
+    rcm, k_wrap, k_auth = rc_derive(rc, account_id)
+    auth_pk, _ = ed_keypair(k_auth)
+    personal_seed = det(vid + ":personal-seed", 32)
+    ppk, psk = box_keypair(personal_seed)
+    pt = psk
+    inp = {"recovery_code_hex": rc.hex(), "account_id": account_id, "personal_seed_hex": personal_seed.hex()}
+    if admin:
+        asd = det(vid + ":admin-sign-seed", 32)
+        pt = psk + asd
+        inp["admin_sign_seed_hex"] = asd.hex()
+    nonce = det(vid + ":wrap-nonce", 24)
+    inp["wrap_nonce_hex"] = nonce.hex()
+    ad = AD_RECOVERY + account_id.encode("ascii")
+    ct = aead_enc(pt, ad, nonce, k_wrap)
+    env = nonce + ct
+    assert aead_dec(ct, ad, nonce, k_wrap) == pt
+    assert len(env) == (104 if admin else 72)
+    assert k_wrap != k_auth
+    return {
+        "id": vid,
+        "mode": "derive_and_wrap",
+        "description": desc,
+        "source": "ARCH 付録 A.2a / A.3(2026-11-28 改訂、Phase 4 の FR-009 復旧コード)。導出式と AD は本ベクタで確定。計算はすべて libsodium",
+        "input": inp,
+        "expected": {
+            "rc_master_hex": rcm.hex(),
+            "k_rc_wrap_hex": k_wrap.hex(),
+            "k_rc_auth_seed_hex": k_auth.hex(),
+            "recovery_auth_pk_hex": auth_pk.hex(),
+            "personal_pk_hex": ppk.hex(),
+            "plaintext_hex": pt.hex(),
+            "ad_hex": ad.hex(),
+            "recovery_wrap_hex": env.hex(),
+            "recovery_wrap_b64": b64(env),
+            "recovery_wrap_length": len(env),
+        },
+    }
+
+
+def gen_recovery_wrap(out):
+    vs = [
+        recovery_vector("recovery-member", "member: 個人秘密鍵 32B を K_rc_wrap で包む(72 バイト)", False),
+        recovery_vector("recovery-admin", "admin: 個人秘密鍵 32B に続けて管理者署名鍵の種 32B を包む(104 バイト)", True),
+    ]
+    base = vs[0]
+    k_wrap = bytes.fromhex(base["expected"]["k_rc_wrap_hex"])
+    env = bytes.fromhex(base["expected"]["recovery_wrap_hex"])
+    acc = base["input"]["account_id"]
+    nonce, ct = env[:24], env[24:]
+    pt = bytes.fromhex(base["expected"]["plaintext_hex"])
+    ad_ewrap = b"GKX-EWRAP-v1" + acc.encode("ascii")
+    ad_admin = b"GKX-ADMINSIGN-v1" + acc.encode("ascii")
+    ad_rec = AD_RECOVERY + acc.encode("ascii")
+    other = uuid("recovery-other-account")
+    rc = bytes.fromhex(base["input"]["recovery_code_hex"])
+    _, k_other_acc, _ = rc_derive(rc, other)
+    _, k_other_rc, _ = rc_derive(det("recovery-other-rc", 16), acc)
+    env_ewrap_ad = nonce + aead_enc(pt, ad_ewrap, nonce, k_wrap)
+    tampered = bytearray(env)
+    tampered[30] ^= 1
+    # 前提の確認: すべて開けない
+    assert aead_dec(ct, ad_ewrap, nonce, k_wrap) is None
+    assert aead_dec(ct, ad_admin, nonce, k_wrap) is None
+    assert aead_dec(env_ewrap_ad[24:], ad_rec, nonce, k_wrap) is None
+    assert aead_dec(ct, AD_RECOVERY + other.encode("ascii"), nonce, k_wrap) is None
+    assert aead_dec(bytes(tampered[24:]), ad_rec, nonce, k_wrap) is None
+    assert aead_dec(ct, ad_rec, nonce, k_other_acc) is None
+    assert aead_dec(ct, ad_rec, nonce, k_other_rc) is None
+    negs = [
+        ("neg-recovery-opened-with-ewrap-ad", "recovery_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する(封筒の取り違え防止)", k_wrap, env, acc, "ewrap"),
+        ("neg-recovery-opened-with-adminsign-ad", "recovery_wrap を admin_sign_wrap の AD(GKX-ADMINSIGN-v1)で開こうとすると失敗する", k_wrap, env, acc, "admin_sign"),
+        ("neg-ewrap-ad-envelope-opened-with-recovery-ad", "同じ K_rc_wrap・ノンス・平文でも E_wrap の AD で包んだ封筒は recovery の AD では開けない", k_wrap, env_ewrap_ad, acc, "recovery"),
+        ("neg-recovery-other-account", "別のアカウント ID の AD では開けない", k_wrap, env, other, "recovery"),
+        ("neg-recovery-tampered", "暗号文を 1 ビット反転すると開けない", k_wrap, bytes(tampered), acc, "recovery"),
+        ("neg-recovery-key-other-account", "同じ RC でも別のアカウント ID で導いた K_rc_wrap では開けない(accountId による分離)", k_other_acc, env, acc, "recovery"),
+        ("neg-recovery-wrong-rc", "別の復旧コードから導いた K_rc_wrap では開けない(入力ミス)", k_other_rc, env, acc, "recovery"),
+    ]
+    for vid, desc, k, e, a, who in negs:
+        vs.append({"id": vid, "mode": "open_fails", "description": desc,
+                   "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+                   "input": {"wrap_key_hex": k.hex(), "envelope_hex": e.hex(), "account_id": a, "open_with_ad": who},
+                   "expected": {"opens": False}})
+    write(out, "recovery_wrap.json", "recovery_wrap",
+          "復旧コード RC から K_rc_wrap / K_rc_auth を導き、member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違えが開けないことの負例つき。",
+          ["output/design/ARCH_GilKaxa.md 付録 A.2a, A.3", "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
+          vs,
+          ENC_COMMON + " `derive_and_wrap` は入力(RC・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。")
+
+
+# ---------------------------------------------------------------- recover_signature
+
+
+def creds_canonical(c) -> str:
+    """recover が署名で束縛する新しい資格情報。5 要素を "\n" で連結(admin_sign_wrap が無ければ最後は空文字列)。"""
+    p = c["kdf_params"]
+    return "\n".join([c["kdf_salt_b64"], f"{p['alg']}:{p['opslimit']}:{p['memlimit']}", c["account_auth_pk_b64"],
+                      c["e_wrap_personal_sk_b64"], c["admin_sign_wrap_b64"] or ""])
+
+
+def recover_message(i) -> tuple:
+    cc = creds_canonical(i["credentials"])
+    sha = hashlib.sha256(cc.encode("utf-8")).hexdigest()
+    msg = f"GKX-RECOVER-v1\n{i['member_id']}\n{i['challenge_b64']}\n{i['device_id']}\n{i['device_sign_pk_b64']}\n{sha}"
+    return cc, sha, msg
+
+
+def recover_input(vid, admin: bool):
+    member_id = uuid(vid + ":member")
+    dpk, _ = ed_keypair(det(vid + ":device-seed", 32))
+    return {
+        "member_id": member_id,
+        "recovery_code_hex": det(vid + ":recovery-code", 16).hex(),
+        "challenge_b64": b64(det(vid + ":challenge", 32)),
+        "device_id": uuid(vid + ":device"),
+        "device_sign_pk_b64": b64(dpk),
+        "credentials": {
+            "kdf_salt_b64": b64(det(vid + ":new-salt", 16)),
+            "kdf_params": {"alg": "argon2id13", "opslimit": 3, "memlimit": 268435456},
+            "account_auth_pk_b64": b64(ed_keypair(det(vid + ":new-auth-seed", 32))[0]),
+            "e_wrap_personal_sk_b64": b64(det(vid + ":new-ewrap", 72)),
+            "admin_sign_wrap_b64": b64(det(vid + ":new-adminsign-wrap", 72)) if admin else None,
+        },
+    }
+
+
+def recover_expected(i, rc_for_sig: bytes, sig: bytes, verifies: bool):
+    cc, sha, msg = recover_message(i)
+    _, _, k_auth = rc_derive(bytes.fromhex(i["recovery_code_hex"]), i["member_id"])
+    pk, _ = ed_keypair(k_auth)
+    return {
+        "credentials_canonical_utf8": cc,
+        "credentials_sha256_hex": sha,
+        "message_utf8": msg,
+        "message_hex": msg.encode("utf-8").hex(),
+        "recovery_auth_pk_hex": pk.hex(),
+        "signature_hex": sig.hex(),
+        "signature_b64": b64(sig),
+        "signature_verifies": verifies,
+    }
+
+
+def gen_recover_signature(out):
+    vs = []
+    src = "ARCH 付録 A.4(復旧)/ protocol/openapi.yaml recover。署名は K_rc_auth の Ed25519(libsodium crypto_sign_detached)"
+    for vid, admin, desc in [("recover-member", False, "member の復旧。署名対象に新しい資格情報のハッシュを束縛する(admin_sign_wrap は空要素)"),
+                             ("recover-admin", True, "admin の復旧。admin_sign_wrap も資格情報に含めて束縛する")]:
+        i = recover_input(vid, admin)
+        _, _, msg = recover_message(i)
+        _, _, k_auth = rc_derive(bytes.fromhex(i["recovery_code_hex"]), i["member_id"])
+        pk, sk = ed_keypair(k_auth)
+        sig = ed_sign(msg.encode("utf-8"), sk)
+        assert ed_verify(sig, msg.encode("utf-8"), pk)
+        vs.append({"id": vid, "description": desc, "source": src, "input": i, "expected": recover_expected(i, None, sig, True)})
+    base = vs[1]["input"]
+    _, _, msg0 = recover_message(base)
+    _, _, k_auth0 = rc_derive(bytes.fromhex(base["recovery_code_hex"]), base["member_id"])
+    pk0, sk0 = ed_keypair(k_auth0)
+    sig0 = ed_sign(msg0.encode("utf-8"), sk0)
+
+    def mut(f):
+        i = json.loads(json.dumps(base))
+        f(i)
+        return i
+    negs = [
+        ("neg-recover-ewrap-changed", "新しい E_wrap を差し替えた(署名は元の資格情報のもの)", mut(lambda i: i["credentials"].update(e_wrap_personal_sk_b64=b64(det("neg-rec-ewrap", 72))))),
+        ("neg-recover-auth-pk-changed", "新しい account_auth_pk を差し替えた", mut(lambda i: i["credentials"].update(account_auth_pk_b64=b64(ed_keypair(det("neg-rec-auth", 32))[0])))),
+        ("neg-recover-kdf-params-changed", "kdf_params(memlimit)を弱いものに差し替えた(ダウングレード防止)", mut(lambda i: i["credentials"]["kdf_params"].update(memlimit=8192))),
+        ("neg-recover-admin-wrap-removed", "admin_sign_wrap を外した", mut(lambda i: i["credentials"].update(admin_sign_wrap_b64=None))),
+        ("neg-recover-device-changed", "登録する端末の署名公開鍵を差し替えた", mut(lambda i: i.update(device_sign_pk_b64=b64(ed_keypair(det("neg-rec-dev", 32))[0])))),
+        ("neg-recover-challenge-changed", "別の challenge に差し替えた(リプレイ防止)", mut(lambda i: i.update(challenge_b64=b64(det("neg-rec-chal", 32))))),
+    ]
+    for vid, desc, i in negs:
+        _, _, m = recover_message(i)
+        assert not ed_verify(sig0, m.encode("utf-8"), pk0)
+        vs.append({"id": vid, "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+                   "source": src + "。負例", "input": i, "expected": recover_expected(i, None, sig0, False)})
+    # 別の RC(別人のキット)の鍵による署名は検証に失敗する
+    _, _, k_x = rc_derive(det("neg-rec-other-rc", 16), base["member_id"])
+    _, sk_x = ed_keypair(k_x)
+    sig_x = ed_sign(msg0.encode("utf-8"), sk_x)
+    assert not ed_verify(sig_x, msg0.encode("utf-8"), pk0)
+    vs.append({"id": "neg-recover-wrong-rc", "description": "別の復旧コードの鍵で署名した(入力ミス・他人のキット)。登録済みの recovery_auth_pk では検証に失敗する",
+               "source": src + "。負例", "input": base, "expected": recover_expected(base, None, sig_x, False)})
+    # enroll-device の署名対象で署名しても recover としては通らない(用途の分離)
+    enroll_msg = f"GKX-ENROLL-v1\n{base['member_id']}\n{base['challenge_b64']}\n{base['device_id']}\n{base['device_sign_pk_b64']}".encode()
+    sig_e = ed_sign(enroll_msg, sk0)
+    assert not ed_verify(sig_e, msg0.encode("utf-8"), pk0)
+    vs.append({"id": "neg-recover-signed-as-enroll", "description": "enroll-device の署名対象(GKX-ENROLL-v1)で署名した値は recover としては検証に失敗する(署名の用途分離)",
+               "source": src + "。負例", "input": base, "expected": recover_expected(base, None, sig_e, False)})
+    write(out, "recover_signature.json", "recover_signature",
+          "POST /v1/auth/recover の署名対象。K_rc_auth の署名が、challenge・登録する端末・新しい資格情報のハッシュを束縛する。",
+          ["protocol/openapi.yaml recover", "ARCH 付録 A.2a / A.4"], vs,
+          ENC_COMMON + " `credentials_canonical_utf8` は 5 要素(kdf_salt の Base64、`alg:opslimit:memlimit`、account_auth_pk の Base64、E_wrap の Base64、admin_sign_wrap の Base64 または空)を LF で連結した文字列で、その SHA-256 の小文字 hex を署名対象の末尾に入れる。署名鍵は RC と member_id(= accountId)から導く K_rc_auth の Ed25519。")
 
 
 # ---------------------------------------------------------------- auth_challenge(偽ソルト)
@@ -735,6 +954,8 @@ def main():
     gen_enroll_signature(out)
     gen_e_wrap(out)
     gen_admin_sign_wrap(out)
+    gen_recovery_wrap(out)
+    gen_recover_signature(out)
     gen_auth_challenge(out)
     gen_item_aead(out)
     gen_seal(out)

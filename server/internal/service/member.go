@@ -41,6 +41,8 @@ type RedeemInput struct {
 	KDFParams       KDFParams
 	EWrapPersonalSK []byte
 	AdminSignWrap   []byte // 招待が admin のとき必須、member のとき禁止
+	RecoveryWrap    []byte // 復旧コード由来の鍵で包んだ個人秘密鍵(member 72B / admin 104B)
+	RecoveryAuthPK  []byte // 復旧用 Ed25519 公開鍵 32B
 	DeviceID        string
 	DeviceSignPK    []byte
 	DeviceName      string
@@ -60,6 +62,11 @@ type RedeemResult struct {
 	Role            string
 	Status          string
 }
+
+const (
+	recoveryWrapMemberLen = 24 + 32 + 16      // 72
+	recoveryWrapAdminLen  = 24 + 32 + 32 + 16 // 104
+)
 
 // Redeem は招待を使い切りにして、メンバー・端末・個人保管庫・保管庫鍵の包みを 1 トランザクションで登録する。
 // どこかで失敗すれば全体を巻き戻し、招待は未使用のまま残る。
@@ -81,7 +88,16 @@ func (s *MemberService) Redeem(ctx context.Context, in RedeemInput) (RedeemResul
 			ID: in.MemberID, DisplayName: in.DisplayName, Role: inv.Role,
 			PersonalPK: in.PersonalPK, AccountAuthPK: in.AccountAuthPK,
 			KDFSalt: in.KDFSalt, KDFParams: string(params), EWrapPersonalSK: in.EWrapPersonalSK,
+			RecoveryWrap: in.RecoveryWrap, RecoveryAuthPK: in.RecoveryAuthPK,
 			CreatedAt: now, Status: "pending",
+		}
+		// recovery_wrap は nonce(24) ‖ AEAD(個人秘密鍵 32B [‖ 管理者署名鍵の種 32B]) ‖ tag(16)。長さだけを見る(中身はサーバーに読めない)。
+		wantRecoveryLen := recoveryWrapMemberLen
+		if inv.Role == "admin" {
+			wantRecoveryLen = recoveryWrapAdminLen
+		}
+		if len(in.RecoveryWrap) != wantRecoveryLen {
+			return badInput("invalid recovery_wrap length")
 		}
 		switch inv.Role {
 		case "admin":

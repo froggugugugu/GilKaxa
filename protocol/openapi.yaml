@@ -18,9 +18,10 @@ info:
     - **端末署名認証**(付録 B.1): 認証が「端末署名」のエンドポイントは `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig` を必須とする。
       canonical は `method ‖ "\n" ‖ path+query ‖ "\n" ‖ sha256(body) の小文字 hex ‖ "\n" ‖ ts ‖ "\n" ‖ nonce ‖ "\n" ‖ proto`
       (`ts` / `proto` は 10 進整数の文字列、`nonce` はヘッダの Base64 文字列そのまま、末尾に改行なし、本文なしは空列の sha256)。
-      検証順: 端末が有効 → ±300 秒の時刻窓 → ノンスの再利用拒否 → 署名検証。ベクタは `protocol/vectors/`。
+      検証順: 端末が有効 → ±300 秒の時刻窓 → 署名検証 → ノンスの再利用拒否(2026-11-28 改訂。署名が通った要求だけがノンスの表に載るため、未認証の要求にノンスの表を埋めさせない)。ベクタは `protocol/vectors/`。
     - サイズ上限: リクエスト本文は 1 MiB(`blob` は Base64 前で 512 KiB)。超過は `413`。【仮定】
     - レート制限: `429` + `Retry-After`(秒)。M1 では `/v1/auth/*` と `/v1/invites/*/redeem` に適用。【仮定】
+      `/v1/auth/recovery-challenge` と `/v1/auth/recover` は IP 単位とメンバー単位の両方で、他より厳しく制限する(各操作の説明参照)。
   license:
     name: MIT
     identifier: MIT
@@ -69,6 +70,7 @@ paths:
         招待 QR で固定される署名公開鍵)。【仮定】管理者は 1 家庭 1 人(A-01)なので、すでに管理者が居る家庭への admin 招待の redeem は `409` `admin_exists`。
         `admin_sign_wrap`(管理者署名鍵の AK 包み)は **role=admin の招待では必須、member では禁止**(違反は `400`)。個人保管庫と、その鍵 VK を本人の `personal_pk` で
         `crypto_box_seal` した包み(`key_generation` = 1)も同時に作る(M1 は保管庫作成 API を持たないため)。【仮定】
+        `recovery_wrap` / `recovery_auth_pk`(FR-009 の復旧コード RC 由来。ARCH 付録 A.2a)は **必須**(導入時に必ず作る)。サーバーは長さだけを検査して保存する(member は 72 バイト、admin は 104 バイト)。
         トークンは使い切り・期限付き。
       security: [InviteToken: []]
       parameters:
@@ -177,6 +179,84 @@ paths:
         "413": { $ref: "#/components/responses/TooLarge" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/recovery-challenge:
+    post:
+      tags: [onboarding]
+      operationId: recoveryChallenge
+      summary: 復旧(リカバリーキット)のチャレンジを取得する(FR-009 / FR-014)
+      description: |
+        **署名なし**。復旧コード RC で署名するためのチャレンジ(32 バイト乱数、有効期限 120 秒、一度だけ使える)と、`recovery_wrap` を返す。
+        クライアントは `recovery_wrap` を RC 由来の `K_rc_wrap` で開いて個人秘密鍵を取り出し、新しい `E_wrap` を作ってから `recover` を呼ぶ
+        (新しい `E_wrap` に個人秘密鍵が要るため、`recover` の応答では遅い。ARCH 付録 A.4)。RC なしでは `recovery_wrap` は開けない。
+        RC からの鍵導出は `member_id` だけで足りるため、ソルトや `kdf_params` は返さない。
+        **メンバーの存在を隠す**: 未知の `member_id` にも同じ形・同じ状態コード(200)の応答を返す。チャレンジは保存せず、
+        `recovery_wrap` は `BLAKE2b(key = サーバーの秘密, msg = "GKX-FAKERECOVERY-v1" ‖ member_id)` から決定論的に作った乱数(長さは 72 / 104 を member_id のハッシュの最下位ビットで選ぶ【仮定】)にする。
+        失敗は `recover` の段階で、存在する場合の署名失敗と区別できない `401` になる。
+        レート制限(【仮定】): IP 単位で 10 分あたり 10 回、メンバー単位で 1 時間あたり 10 回(未知のメンバーも同じ表で数える)。超過は `429`。
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecoveryChallengeRequest" }
+      responses:
+        "200":
+          description: チャレンジ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecoveryChallengeResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/recover:
+    post:
+      tags: [onboarding]
+      operationId: recover
+      summary: リカバリーキットだけで復旧し、新しい端末と新しいパスワードの資格情報を登録する(FR-009)
+      description: |
+        `signature` は復旧コード RC から導く `K_rc_auth`(Ed25519)による署名。署名対象は
+        `"GKX-RECOVER-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ challenge ‖ "\n" ‖ device.id ‖ "\n" ‖ device.sign_pk ‖ "\n" ‖ sha256hex(credentials の canonical)`
+        (`credentials` の canonical は `kdf_salt`・`alg:opslimit:memlimit`・`account_auth_pk`・`e_wrap_personal_sk`・`admin_sign_wrap`(無ければ空)を、本文の Base64 文字列のまま LF で連結したもの。
+        新しい資格情報を署名に束縛するため、途中で差し替えられない。ベクタ `recover_signature`)。
+        サーバーは `member.recovery_auth_pk` で署名を検証し、成功したら **同じトランザクションで**(1)端末の登録、(2)`credentials` による
+        `kdf_salt` / `kdf_params` / `account_auth_pk` / `e_wrap_personal_sk`(管理者は `admin_sign_wrap` も)の置き換え、(3)チャレンジの消費を行う。
+        `recovery_wrap` / `recovery_auth_pk` は変えない(同じキットは復旧後も有効。作り直しは `PUT /v1/me/credentials`)。応答は端末の登録結果(`recovery_wrap` は `recovery-challenge` の応答で渡し済み)。
+        【仮定】他の端末は自動では無効化しない(紛失端末は管理者が無効化する。新端末は「家族と端末」に出る)。
+        失敗(未知のメンバー・署名不正・チャレンジの期限切れ / 使用済み)は **すべて `401` `bad_signature`**(存在と理由を区別させない)。
+        `credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止(`400`)。
+        レート制限(【仮定】): IP 単位で 10 分あたり 10 回、メンバー単位で失敗 5 回 / 1 時間(超過後は正しい署名でも `429` + `Retry-After`)。
+      security: [RecoveryAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecoverRequest" }
+      responses:
+        "200":
+          description: 復旧完了(端末を登録し、資格情報を置き換えた)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecoverResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: メンバーが無効(`member_disabled`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
+        "409":
+          description: 端末 ID がすでに存在する
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /v1/me:
     get:
       tags: [sync]
@@ -195,6 +275,41 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Me" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/me/credentials:
+    put:
+      tags: [sync]
+      operationId: updateCredentials
+      summary: 資格情報の置き換え(通常のパスワード変更)/ 復旧コードの作り直し
+      description: |
+        旧パスワードを知っている通常のパスワード変更。端末署名で認証する。`credentials` があれば `kdf_salt` / `kdf_params` / `account_auth_pk` /
+        `e_wrap_personal_sk`(管理者は `admin_sign_wrap` も)を 1 トランザクションで置き換える(個人秘密鍵・保管庫の鍵は変わらない)。
+        `recovery` があれば `recovery_wrap` / `recovery_auth_pk` を置き換える(復旧コード RC の作り直し。古いキットは使えなくなる)。
+        どちらか一方でも両方でもよく、どちらも無ければ `400`。`credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止。
+        `recovery.recovery_wrap` の長さは member が 72 バイト、admin が 104 バイト。
+        【仮定】署名した端末以外の端末は無効化しない(他の端末は E_wrap を使わず端末秘密で解錠するため影響しない)。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateCredentialsRequest" }
+      responses:
+        "200":
+          description: 置き換えた
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberPublic" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
   /v1/sync:
@@ -407,7 +522,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/DevicePublic" }
         "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
+        "403":
+          description: |
+            権限なし(`not_admin` など)。管理者が自分に残った最後の有効な端末を無効化しようとした場合は `last_active_device`(管理者が締め出されるのを防ぐ)。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
         "404": { $ref: "#/components/responses/NotFound" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -452,6 +572,11 @@ components:
       in: header
       name: X-GK-Proto
       description: アカウント認証署名は本文の `signature` で運ぶ(ヘッダ認証ではない)。OpenAPI 上の便宜的な宣言。
+    RecoveryAuth:
+      type: apiKey
+      in: header
+      name: X-GK-Proto
+      description: 復旧署名は本文の `signature`(復旧コード RC 由来の鍵)で運ぶ(ヘッダ認証ではない)。OpenAPI 上の便宜的な宣言。
   parameters:
     Proto:
       name: X-GK-Proto
@@ -507,7 +632,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved`。
+      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)。
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ForbiddenError" }
@@ -587,7 +712,7 @@ components:
             - type: object
               properties:
                 code:
-                  enum: [viewer_cannot_write, not_member, not_admin, member_not_approved, invite_invalid, member_disabled]
+                  enum: [viewer_cannot_write, not_member, not_admin, member_not_approved, invite_invalid, member_disabled, last_active_device]
         required_role:
           type: string
           enum: [admin, editor]
@@ -641,7 +766,7 @@ components:
         name: { type: string, minLength: 1, maxLength: 100 }
     RedeemRequest:
       type: object
-      required: [member_id, display_name, personal_pk, account_auth_pk, kdf_salt, kdf_params, e_wrap_personal_sk, device, personal_vault]
+      required: [member_id, display_name, personal_pk, account_auth_pk, kdf_salt, kdf_params, e_wrap_personal_sk, recovery_wrap, recovery_auth_pk, device, personal_vault]
       description: 招待の role が admin のときは `admin_sign_wrap` が必須、member のときは禁止。
       properties:
         member_id: { $ref: "#/components/schemas/Uuid" }
@@ -652,6 +777,8 @@ components:
         kdf_params: { $ref: "#/components/schemas/KdfParams" }
         e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
         admin_sign_wrap: { $ref: "#/components/schemas/AdminSignWrap" }
+        recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+        recovery_auth_pk: { $ref: "#/components/schemas/B64Key32", description: 復旧用 Ed25519 公開鍵(K_rc_auth の種から) }
         device: { $ref: "#/components/schemas/DeviceInfo" }
         personal_vault:
           type: object
@@ -673,6 +800,65 @@ components:
         alg: { const: argon2id13 }
         opslimit: { type: integer, minimum: 1, examples: [3] }
         memlimit: { type: integer, minimum: 8192, description: バイト, examples: [268435456] }
+    RecoveryWrap:
+      description: |
+        個人秘密鍵(X25519、32 バイト。管理者は続けて管理者署名鍵の Ed25519 種 32 バイト)を `K_rc_wrap` で包んだもの。
+        `nonce(24) ‖ XChaCha20-Poly1305(ad = "GKX-RECOVERY-v1" ‖ accountId の ASCII)` の Base64(member 72 バイト / admin 104 バイト)。
+        E_wrap・admin_sign_wrap とは AD が違う。ベクタ `recovery_wrap`。
+      allOf:
+        - $ref: "#/components/schemas/B64"
+    NewCredentials:
+      description: パスワード変更・復旧で置き換える資格情報(新しいパスワードと既存の SK から導く AK で作る)
+      type: object
+      required: [kdf_salt, kdf_params, account_auth_pk, e_wrap_personal_sk]
+      properties:
+        kdf_salt: { type: string, description: 新しい Argon2id ソルト 16 バイトの Base64, minLength: 24, maxLength: 24 }
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+        account_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+        e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap: { $ref: "#/components/schemas/AdminSignWrap" }
+    RecoveryChallengeRequest:
+      type: object
+      required: [member_id]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+    RecoveryChallengeResponse:
+      type: object
+      required: [challenge, expires_at, recovery_wrap]
+      properties:
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        expires_at: { type: integer, format: int64 }
+        recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+    RecoverRequest:
+      type: object
+      required: [member_id, challenge, signature, device, credentials]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        signature: { type: string, description: K_rc_auth の Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+        device: { $ref: "#/components/schemas/DeviceInfo" }
+        credentials: { $ref: "#/components/schemas/NewCredentials" }
+    RecoverResponse:
+      type: object
+      required: [device_id, member]
+      properties:
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        member: { $ref: "#/components/schemas/MemberPublic" }
+    UpdateCredentialsRequest:
+      type: object
+      minProperties: 1
+      properties:
+        credentials: { $ref: "#/components/schemas/NewCredentials" }
+        recovery:
+          description: 復旧コードの作り直し
+          type: object
+          required: [recovery_wrap, recovery_auth_pk]
+          properties:
+            recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+            recovery_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+      anyOf:
+        - required: [credentials]
+        - required: [recovery]
     RedeemResponse:
       type: object
       required: [member_id, device_id, personal_vault_id, role, status]

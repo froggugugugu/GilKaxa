@@ -60,15 +60,17 @@ type redeemHandler struct {
 }
 
 type redeemRequest struct {
-	MemberID      string    `json:"member_id"`
-	DisplayName   string    `json:"display_name"`
-	PersonalPK    string    `json:"personal_pk"`
-	AccountAuthPK string    `json:"account_auth_pk"`
-	KDFSalt       string    `json:"kdf_salt"`
-	KDFParams     kdfParams `json:"kdf_params"`
-	EWrap         string    `json:"e_wrap_personal_sk"`
-	AdminSignWrap *string   `json:"admin_sign_wrap"`
-	Device        struct {
+	MemberID       string    `json:"member_id"`
+	DisplayName    string    `json:"display_name"`
+	PersonalPK     string    `json:"personal_pk"`
+	AccountAuthPK  string    `json:"account_auth_pk"`
+	KDFSalt        string    `json:"kdf_salt"`
+	KDFParams      kdfParams `json:"kdf_params"`
+	EWrap          string    `json:"e_wrap_personal_sk"`
+	AdminSignWrap  *string   `json:"admin_sign_wrap"`
+	RecoveryWrap   string    `json:"recovery_wrap"`
+	RecoveryAuthPK string    `json:"recovery_auth_pk"`
+	Device         struct {
 		ID     string `json:"id"`
 		SignPK string `json:"sign_pk"`
 		Name   string `json:"name"`
@@ -182,7 +184,7 @@ func (q *redeemRequest) toInput(token string) (service.RedeemInput, string) {
 	if q.KDFParams.Alg != "argon2id13" || q.KDFParams.OpsLimit < 1 || q.KDFParams.MemLimit < 8192 {
 		return in, "invalid kdf_params"
 	}
-	var ok [7]bool
+	var ok [9]bool
 	in.PersonalPK, ok[0] = b64Fixed(q.PersonalPK, 32)
 	in.AccountAuthPK, ok[1] = b64Fixed(q.AccountAuthPK, 32)
 	in.KDFSalt, ok[2] = b64Fixed(q.KDFSalt, 16)
@@ -190,6 +192,8 @@ func (q *redeemRequest) toInput(token string) (service.RedeemInput, string) {
 	in.WrappedVK, ok[4] = b64Fixed(q.PersonalVault.WrappedVK, sealedVKLen)
 	in.EWrapPersonalSK, ok[5] = b64Max(q.EWrap, maxOpaqueBlobLen)
 	in.VaultMetaBlob, ok[6] = b64Max(q.PersonalVault.MetaBlob, maxOpaqueBlobLen)
+	in.RecoveryWrap, ok[7] = b64Max(q.RecoveryWrap, maxOpaqueBlobLen)
+	in.RecoveryAuthPK, ok[8] = b64Fixed(q.RecoveryAuthPK, ed25519.PublicKeySize)
 	for _, v := range ok {
 		if !v {
 			return in, "invalid binary field"

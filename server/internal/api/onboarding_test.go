@@ -92,12 +92,13 @@ func (e *onbEnv) newActor(admin bool) *onbActor {
 	a.body = map[string]any{
 		"member_id": a.memberID, "display_name": "太郎", "personal_pk": rb64(32), "account_auth_pk": rb64(32),
 		"kdf_salt": rb64(16), "kdf_params": map[string]any{"alg": "argon2id13", "opslimit": 3, "memlimit": 268435456},
-		"e_wrap_personal_sk": rb64(72),
-		"device":             map[string]any{"id": a.deviceID, "sign_pk": base64.StdEncoding.EncodeToString(pub), "name": "iPhone"},
-		"personal_vault":     map[string]any{"id": uuidV4(e.t), "meta_blob": rb64(40), "wrapped_vk": rb64(80)},
+		"e_wrap_personal_sk": rb64(72), "recovery_wrap": rb64(72), "recovery_auth_pk": rb64(32),
+		"device":         map[string]any{"id": a.deviceID, "sign_pk": base64.StdEncoding.EncodeToString(pub), "name": "iPhone"},
+		"personal_vault": map[string]any{"id": uuidV4(e.t), "meta_blob": rb64(40), "wrapped_vk": rb64(80)},
 	}
 	if admin {
 		a.body["admin_sign_wrap"] = rb64(72)
+		a.body["recovery_wrap"] = rb64(104) // 個人秘密鍵 + 管理者署名鍵の種
 	}
 	return a
 }
@@ -218,7 +219,8 @@ func TestRedeemAdminRegistersEncryptedBundle(t *testing.T) {
 	b := func(k string) []byte { x, _ := base64.StdEncoding.DecodeString(a.body[k].(string)); return x }
 	if !bytes.Equal(m.PersonalPK, b("personal_pk")) || !bytes.Equal(m.AccountAuthPK, b("account_auth_pk")) ||
 		!bytes.Equal(m.KDFSalt, b("kdf_salt")) || !bytes.Equal(m.EWrapPersonalSK, b("e_wrap_personal_sk")) ||
-		!bytes.Equal(m.AdminSignWrap, b("admin_sign_wrap")) || m.Role != "admin" || m.Status != "active" ||
+		!bytes.Equal(m.AdminSignWrap, b("admin_sign_wrap")) ||
+		!bytes.Equal(m.RecoveryWrap, b("recovery_wrap")) || !bytes.Equal(m.RecoveryAuthPK, b("recovery_auth_pk")) || m.Role != "admin" || m.Status != "active" ||
 		m.ApprovalSig != nil || m.DisplayName != "太郎" || m.CreatedAt != e.clock.Now().Unix() {
 		t.Fatalf("member: %+v", m)
 	}
@@ -387,6 +389,7 @@ func TestRedeemAdminSignWrapRules(t *testing.T) {
 	// admin 招待 + admin_sign_wrap なし → 400(招待は消費されない)。
 	adminTok, _, _ := ops.IssueBootstrapInvite(ctx, e.st, e.clock.Now(), ops.NewRand())
 	noWrap := e.newActor(false)
+	noWrap.body["recovery_wrap"] = rb64(104) // recovery_wrap の長さは admin 向けにそろえ、admin_sign_wrap の欠落だけを確かめる
 	wantStatus(t, e.redeem(noWrap, adminTok, onbReq{}), 400, "bad_request")
 	inv, _ := e.st.R.GetInvite(ctx, ops.HashInviteToken(adminTok))
 	if inv.UsedAt != nil {
@@ -397,6 +400,7 @@ func TestRedeemAdminSignWrapRules(t *testing.T) {
 	// member 招待 + admin_sign_wrap あり → 400。
 	memTok := e.memberInvite(admin)
 	withWrap := e.newActor(true)
+	withWrap.body["recovery_wrap"] = rb64(72) // member 向けの長さにそろえ、admin_sign_wrap の混入だけを確かめる
 	wantStatus(t, e.redeem(withWrap, memTok, onbReq{}), 400, "bad_request")
 	wantStatus(t, e.redeem(e.newActor(false), memTok, onbReq{}), 201, "")
 }
@@ -415,12 +419,17 @@ func TestRedeemValidation(t *testing.T) {
 		"memlimit が小さい": func(b map[string]any) {
 			b["kdf_params"] = map[string]any{"alg": "argon2id13", "opslimit": 3, "memlimit": 1}
 		},
-		"display_name 空":      func(b map[string]any) { b["display_name"] = "" },
-		"display_name 101 文字": func(b map[string]any) { b["display_name"] = strings.Repeat("あ", 101) },
-		"wrapped_vk が 80 でない": func(b map[string]any) { b["personal_vault"].(map[string]any)["wrapped_vk"] = rb64(79) },
-		"e_wrap が空":           func(b map[string]any) { b["e_wrap_personal_sk"] = "" },
-		"Base64 が壊れている":       func(b map[string]any) { b["account_auth_pk"] = "!!!" },
-		"device が欠落":          func(b map[string]any) { delete(b, "device") },
+		"display_name 空":       func(b map[string]any) { b["display_name"] = "" },
+		"display_name 101 文字":  func(b map[string]any) { b["display_name"] = strings.Repeat("あ", 101) },
+		"wrapped_vk が 80 でない":  func(b map[string]any) { b["personal_vault"].(map[string]any)["wrapped_vk"] = rb64(79) },
+		"e_wrap が空":            func(b map[string]any) { b["e_wrap_personal_sk"] = "" },
+		"recovery_wrap が欠落":    func(b map[string]any) { delete(b, "recovery_wrap") },
+		"recovery_wrap が空":     func(b map[string]any) { b["recovery_wrap"] = "" },
+		"recovery_wrap の長さ違反":  func(b map[string]any) { b["recovery_wrap"] = rb64(104) }, // member は 72 バイト
+		"recovery_auth_pk が短い": func(b map[string]any) { b["recovery_auth_pk"] = rb64(31) },
+		"recovery_auth_pk が欠落": func(b map[string]any) { delete(b, "recovery_auth_pk") },
+		"Base64 が壊れている":        func(b map[string]any) { b["account_auth_pk"] = "!!!" },
+		"device が欠落":           func(b map[string]any) { delete(b, "device") },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -6,7 +6,8 @@
 --  - 全テーブル STRICT(SQLite 3.37 以降。modernc.org/sqlite v1.63.0 は 3.54.1)。blob 列に BLOB 以外は入らない。
 --  - 外部キーは接続ごとに PRAGMA foreign_keys = ON が必要(DSN の _pragma=foreign_keys(1))。
 --  - 時刻はすべて Unix 秒の INTEGER。ID は小文字 UUID の TEXT、鍵・署名・暗号文は BLOB(Base64 は API 層だけ)。
---  - M2 用の recovery_* は作らない(M2 のマイグレーションで追加する)。
+--  - M2 の家族リカバリー用の recovery_* テーブルは作らない(M2 のマイグレーションで追加する)。
+--    member.recovery_wrap / recovery_auth_pk は FR-009 の復旧コード(RC)用の列で、M1 から持つ(ARCH 付録 A.2a、2026-11-28 改訂)。
 
 -- サーバー自身の情報。1 行だけ(id = 1)。行は初回起動時にアプリが INSERT する(server_id は実行時に生成)。
 -- schema_version は PRAGMA user_version と同じ値をアプリが保つ(診断用)。
@@ -29,6 +30,8 @@ CREATE TABLE member (
   e_wrap_personal_sk  BLOB NOT NULL,        -- AK 由来の鍵で暗号化した個人秘密鍵(nonce ‖ ct ‖ tag)
   approval_sig        BLOB,                 -- 管理者の署名。未承認は NULL
   admin_sign_wrap     BLOB,                 -- 管理者署名鍵(Ed25519 の種)を wrapKey で包んだ封筒(nonce ‖ ct ‖ tag、AD は "GKX-ADMINSIGN-v1" ‖ accountId)。管理者だけが値を持つ
+  recovery_wrap       BLOB NOT NULL,        -- 個人秘密鍵(管理者は管理者署名鍵の種も続けて)を復旧コード由来の K_rc_wrap で包んだ封筒(nonce ‖ ct ‖ tag、AD は "GKX-RECOVERY-v1" ‖ accountId。member 72B / admin 104B)。導入時に必ず作る
+  recovery_auth_pk    BLOB NOT NULL,        -- 復旧用 Ed25519 公開鍵 32B(K_rc_auth の種から)。復旧コードと SK 以外から導けない
   created_at          INTEGER NOT NULL,
   status              TEXT NOT NULL CHECK (status IN ('pending', 'active', 'disabled')),
   CHECK (role = 'admin' OR admin_sign_wrap IS NULL)

@@ -96,12 +96,13 @@ func (a *actor) redeem(token string, admin bool) (int, []byte) {
 		"member_id": a.memberID, "display_name": "テスト",
 		"personal_pk": randB64(a.t, 32), "account_auth_pk": randB64(a.t, 32), "kdf_salt": randB64(a.t, 16),
 		"kdf_params":         map[string]any{"alg": "argon2id13", "opslimit": 2, "memlimit": 67108864},
-		"e_wrap_personal_sk": randB64(a.t, 72),
-		"device":             map[string]any{"id": a.deviceID, "sign_pk": base64.StdEncoding.EncodeToString(a.pub), "name": "端末"},
-		"personal_vault":     map[string]any{"id": a.vID, "meta_blob": randB64(a.t, 40), "wrapped_vk": randB64(a.t, 80)},
+		"e_wrap_personal_sk": randB64(a.t, 72), "recovery_wrap": randB64(a.t, 72), "recovery_auth_pk": randB64(a.t, 32),
+		"device":         map[string]any{"id": a.deviceID, "sign_pk": base64.StdEncoding.EncodeToString(a.pub), "name": "端末"},
+		"personal_vault": map[string]any{"id": a.vID, "meta_blob": randB64(a.t, 40), "wrapped_vk": randB64(a.t, 80)},
 	}
 	if admin {
 		req["admin_sign_wrap"] = randB64(a.t, 72)
+		req["recovery_wrap"] = randB64(a.t, 104)
 	}
 	body, _ := json.Marshal(req)
 	return a.do("POST", "/v1/invites/"+token+"/redeem", body)

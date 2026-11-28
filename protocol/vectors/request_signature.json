@@ -157,6 +157,30 @@
       }
     },
     {
+      "id": "req-put-credentials",
+      "description": "通常のパスワード変更 PUT /v1/me/credentials(端末署名。本文は資格情報の置き換え)",
+      "source": "ARCH 付録 B.1(canonical = method ‖ \\n ‖ path+query ‖ \\n ‖ sha256(body) hex ‖ \\n ‖ ts ‖ \\n ‖ nonce ‖ \\n ‖ proto)。署名は libsodium crypto_sign_detached(Ed25519)",
+      "input": {
+        "method": "PUT",
+        "path_and_query": "/v1/me/credentials",
+        "body_hex": "7b2263726564656e7469616c73223a7b226b64665f73616c74223a226d4b6c7235424e38425955544450666b4931364742413d3d222c22655f777261705f706572736f6e616c5f736b223a224650483846432f475452394432696662634734554b31496a316f5341344d675446486b68396876646f766951765061364e756d71594851453371363673654c5a63414b554d534f357074594530743166366f3971416b4661567a6b43732b7a79227d7d",
+        "ts": 1796000600,
+        "nonce_b64": "c4TvLcUjK2PbT7a/qF+TCg==",
+        "proto": 1,
+        "device_id": "bae18a62-ac9b-43d9-b683-ed68cb003e8f",
+        "device_seed_hex": "5244ce0fb727aa1c18096d18cd64d9e08bde89ed5d03e3bc7893c8aa9d7281ea"
+      },
+      "expected": {
+        "body_sha256_hex": "777cc7e95e429ff7b43f02e13cd89f6bfce3a76705d8e68485690b06d89aa0f7",
+        "canonical_utf8": "PUT\n/v1/me/credentials\n777cc7e95e429ff7b43f02e13cd89f6bfce3a76705d8e68485690b06d89aa0f7\n1796000600\nc4TvLcUjK2PbT7a/qF+TCg==\n1",
+        "canonical_hex": "5055540a2f76312f6d652f63726564656e7469616c730a373737636337653935653432396666376234336630326531336364383966366266636533613736373035643865363834383536393062303664383961613066370a313739363030303630300a633454764c63556a4b3250625437612f71462b5443673d3d0a31",
+        "device_pk_hex": "d9cc3eb46bb491d0c8c8d718a8dd1fd2f85a3b6e65be80667ec4e80aab20ee8c",
+        "signature_hex": "d64456cc5100f38dc9176753bfd5b365fa60b043dc411aae2560de4185ebfc710186496f86d68b04a7bac6bf6a0778f44ca10c9b123a2034cd5e061a5365e80a",
+        "signature_b64": "1kRWzFEA843JF2dTv9WzZfpgsEPcQRquJWDeQYXr/HEBhklvhtaLBKe6xr9qB3j0TKEMmxI6IDTNXgYaU2XoCg==",
+        "signature_verifies": true
+      }
+    },
+    {
       "id": "neg-req-body-changed",
       "description": "本文を変えた(署名は元の本文のもの)。signature_hex は変更前の入力に対する正しい署名で、変更後の canonical では検証に失敗する",
       "source": "ARCH 付録 B.1。負例(署名検証は false でなければならない)",

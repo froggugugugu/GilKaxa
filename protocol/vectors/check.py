@@ -200,6 +200,54 @@ for v in docs["admin_sign_wrap"]["vectors"]:
         if aead_open(env[24:], ad, env[:24], H(i["wrap_key_hex"])) is not None:
             fail(f"{v['id']}: 負例が開いてしまった")
 
+# recovery_wrap(復旧コード RC。付録 A.2a)
+AD_RECOVERY = b"GKX-RECOVERY-v1"
+RC_ADS = {"recovery": AD_RECOVERY, "ewrap": AD_EWRAP, "admin_sign": AD_ADMIN}
+
+
+def rc_keys(rc, account_id):
+    rcm = gh(b"GKX-RC-v1" + account_id.encode(), 32, rc)
+    return rcm, kdf(rcm, 1, "GKXrcwr1", 32), kdf(rcm, 2, "GKXrcau1", 32)
+
+
+for v in docs["recovery_wrap"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "derive_and_wrap":
+        rcm, kw, ka = rc_keys(H(i["recovery_code_hex"]), i["account_id"])
+        env = H(e["recovery_wrap_hex"])
+        ad = AD_RECOVERY + i["account_id"].encode()
+        _, psk = box_kp(H(i["personal_seed_hex"]))
+        pt = psk + (H(i["admin_sign_seed_hex"]) if "admin_sign_seed_hex" in i else b"")
+        got = dict(rc_master_hex=rcm.hex(), k_rc_wrap_hex=kw.hex(), k_rc_auth_seed_hex=ka.hex(), recovery_auth_pk_hex=ed_pk(ka).hex(),
+                   personal_pk_hex=box_kp(H(i["personal_seed_hex"]))[0].hex(), plaintext_hex=pt.hex(), ad_hex=ad.hex())
+        for k, x in got.items():
+            if x != e[k]:
+                fail(f"{v['id']}: {k} 不一致")
+        if aead_open(env[24:], ad, env[:24], kw) != pt or env[:24].hex() != i["wrap_nonce_hex"] or len(env) != e["recovery_wrap_length"]:
+            fail(f"{v['id']}: recovery_wrap を開けない / 長さ")
+        if kw == ka or base64.b64encode(env).decode() != e["recovery_wrap_b64"]:
+            fail(f"{v['id']}: 鍵の分離 / b64")
+    else:
+        env = H(i["envelope_hex"])
+        if aead_open(env[24:], RC_ADS[i["open_with_ad"]] + i["account_id"].encode(), env[:24], H(i["wrap_key_hex"])) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+
+# recover_signature(新しい資格情報を束縛する署名)
+for v in docs["recover_signature"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    c = i["credentials"]
+    cc = "\n".join([c["kdf_salt_b64"], f"{c['kdf_params']['alg']}:{c['kdf_params']['opslimit']}:{c['kdf_params']['memlimit']}",
+                    c["account_auth_pk_b64"], c["e_wrap_personal_sk_b64"], c["admin_sign_wrap_b64"] or ""])
+    sha = hashlib.sha256(cc.encode()).hexdigest()
+    msg = f"GKX-RECOVER-v1\n{i['member_id']}\n{i['challenge_b64']}\n{i['device_id']}\n{i['device_sign_pk_b64']}\n{sha}".encode()
+    pk = ed_pk(rc_keys(H(i["recovery_code_hex"]), i["member_id"])[2])
+    if cc != e["credentials_canonical_utf8"] or sha != e["credentials_sha256_hex"] or msg.hex() != e["message_hex"] or pk.hex() != e["recovery_auth_pk_hex"]:
+        fail(f"{v['id']}: recover の署名対象")
+    if sign_verify(H(e["signature_hex"]), msg, pk) != e["signature_verifies"]:
+        fail(f"{v['id']}: recover 署名検証の結果が期待と違う")
+    if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+        fail(f"{v['id']}: signature_b64")
+
 # auth_challenge(偽ソルト)
 for v in docs["auth_challenge"]["vectors"]:
     i, e = v["input"], v["expected"]

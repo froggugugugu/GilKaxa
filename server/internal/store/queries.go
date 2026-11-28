@@ -78,25 +78,28 @@ type Member struct {
 	EWrapPersonalSK []byte
 	ApprovalSig     []byte // nil = 未承認
 	AdminSignWrap   []byte // 管理者だけ
+	RecoveryWrap    []byte // 復旧コード由来の鍵で包んだ個人秘密鍵(管理者は署名鍵の種も)。NOT NULL
+	RecoveryAuthPK  []byte // 復旧用 Ed25519 公開鍵 32B。NOT NULL
 	CreatedAt       int64
 	Status          string // pending / active / disabled
 }
 
 const memberCols = `id, display_name, role, personal_pk, account_auth_pk, kdf_salt, kdf_params,
-	e_wrap_personal_sk, approval_sig, admin_sign_wrap, created_at, status`
+	e_wrap_personal_sk, approval_sig, admin_sign_wrap, recovery_wrap, recovery_auth_pk, created_at, status`
 
 func scanMember(s interface{ Scan(...any) error }) (Member, error) {
 	var m Member
 	err := s.Scan(&m.ID, &m.DisplayName, &m.Role, &m.PersonalPK, &m.AccountAuthPK, &m.KDFSalt, &m.KDFParams,
-		&m.EWrapPersonalSK, &m.ApprovalSig, &m.AdminSignWrap, &m.CreatedAt, &m.Status)
+		&m.EWrapPersonalSK, &m.ApprovalSig, &m.AdminSignWrap, &m.RecoveryWrap, &m.RecoveryAuthPK, &m.CreatedAt, &m.Status)
 	return m, err
 }
 
 // InsertMember は member を追加する。2 人目の admin は ErrAdminExists。
+// RecoveryWrap / RecoveryAuthPK が nil のときは空 blob を入れる(NOT NULL を満たすため。値の検査はサービス層が受け持つ)。
 func (q *Queries) InsertMember(ctx context.Context, m Member) error {
-	_, err := q.x.ExecContext(ctx, `INSERT INTO member (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := q.x.ExecContext(ctx, `INSERT INTO member (`+memberCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,COALESCE(?, x''),COALESCE(?, x''),?,?)`,
 		m.ID, m.DisplayName, m.Role, m.PersonalPK, m.AccountAuthPK, m.KDFSalt, m.KDFParams,
-		m.EWrapPersonalSK, m.ApprovalSig, m.AdminSignWrap, m.CreatedAt, m.Status)
+		m.EWrapPersonalSK, m.ApprovalSig, m.AdminSignWrap, m.RecoveryWrap, m.RecoveryAuthPK, m.CreatedAt, m.Status)
 	return mapErr(err)
 }
 

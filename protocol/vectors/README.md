@@ -11,6 +11,8 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `enroll_signature.json` | `enroll-device` の account_auth 署名の署名対象 | Go: 検証 / Kotlin: 署名 |
 | `e_wrap.json` | パスワード → k1 → SKx → AK → wrapKey / authSeed → `E_wrap(personal_sk)`(正例 3 + 負例 3) | Kotlin |
 | `admin_sign_wrap.json` | 管理者署名鍵の AK 包み `member.admin_sign_wrap`(E_wrap と同じ封筒で AD だけが違う。正例 1 + 負例 4) | Kotlin |
+| `recovery_wrap.json` | 復旧コード RC → `RCm` → `K_rc_wrap` / `K_rc_auth` → `member.recovery_wrap`(member 72B / admin 104B。正例 2 + 負例 7。AD の取り違えを含む) | Kotlin |
+| `recover_signature.json` | `POST /v1/auth/recover` の署名対象(新しい資格情報のハッシュを束縛。正例 2 + 負例 8) | Go: 検証 / Kotlin: 署名 |
 | `auth_challenge.json` | 未知メンバーに返す偽ソルト(正例 2) | Go |
 | `item_aead.json` | アイテム AEAD の AD 結合とパディング(正例 5 + 負例 6) | Kotlin |
 | `seal.json` | `crypto_box_seal` の入出力(正例 2 + 負例 3) | Kotlin(開く側) |
@@ -37,6 +39,8 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 - **request_signature**: `input` から canonical(`method\npath_and_query\nsha256hex(body)\nts\nnonce_b64\nproto`、末尾改行なし)を組み立てて `expected.canonical_utf8` と一致すること。`device_seed_hex` から `crypto_sign_seed_keypair` した鍵で署名して `signature_hex` と一致すること(Ed25519 は決定論)。`signature_verifies` どおりに `crypto_sign_verify_detached` が true / false になること。
 - **e_wrap(`derive_and_wrap`)**: パスワードを NFC 正規化 → 前後の空白(SPACE / TAB / LF / CR)除去 → UTF-8 → `crypto_pwhash`(Argon2id13、`kdf_params`)で k1。以降は付録 A.2 のとおり。`wrap_nonce_hex` を使って AEAD し、`e_wrap_hex`(nonce ‖ ct ‖ tag)と一致すること。`ewrap-a2-target` は ops 3 / 256 MiB で重いので、遅い環境では省略してよい(1 回は通す)。
 - **admin_sign_wrap(`wrap`)**: `wrap_key_hex` と `wrap_nonce_hex` で `admin_sign_seed_hex` を AEAD し、AD は `"GKX-ADMINSIGN-v1" ‖ account_id(ASCII)`。結果が `admin_sign_wrap_hex`(nonce ‖ ct ‖ tag、72 バイト)と一致すること。同じ入力を E_wrap の AD(`ewrap_ad_hex`)で包むと `envelope_under_ewrap_ad_hex` になり、上とは異なること。`open_fails` は `open_with_ad`(`admin_sign` / `ewrap`)の AD で開こうとして失敗すること(封筒の取り違え防止)。
+- **recovery_wrap(`derive_and_wrap`)**: `RCm = BLAKE2b-256(key = RC(16B), msg = "GKX-RC-v1" ‖ accountId(ASCII))`、`K_rc_wrap = crypto_kdf_derive_from_key(RCm, 1, "GKXrcwr1")`、`K_rc_auth = …(RCm, 2, "GKXrcau1")`(これは Ed25519 の種。公開鍵が `recovery_auth_pk`)。`wrap_nonce_hex` で `pt`(個人秘密鍵 32B。管理者は続けて管理者署名鍵の種 32B)を AEAD し、AD は `"GKX-RECOVERY-v1" ‖ accountId(ASCII)`。結果(nonce ‖ ct ‖ tag)が `recovery_wrap_hex`(member 72B / admin 104B)と一致すること。`open_fails` は `open_with_ad`(`recovery` / `ewrap` / `admin_sign`)の AD と `wrap_key_hex` で開けないこと(E_wrap・admin_sign_wrap との取り違え、別アカウント、別の RC、改ざん)。
+- **recover_signature**: `credentials` の canonical(`kdf_salt_b64`・`alg:opslimit:memlimit`・`account_auth_pk_b64`・`e_wrap_personal_sk_b64`・`admin_sign_wrap_b64` または空を LF で連結)の SHA-256 hex を、`"GKX-RECOVER-v1\n" ‖ member_id ‖ "\n" ‖ challenge_b64 ‖ "\n" ‖ device_id ‖ "\n" ‖ device_sign_pk_b64 ‖ "\n" ‖ sha256hex` の末尾に入れて UTF-8 にする。署名鍵は RC と member_id から導く K_rc_auth の Ed25519 で、`signature_verifies` どおりに検証が通ること(負例は入力を 1 か所変えるか、別の RC の鍵・enroll の署名対象で署名したもの)。
 - **auth_challenge**: `kdf_salt = BLAKE2b-128(key = server_secret, msg = "GKX-FAKESALT-v1" ‖ member_id(ASCII))`(`crypto_generichash`、出力 16 バイト)が `kdf_salt_hex` と一致すること。
 - **item_aead(`encrypt`)**: AD を作り、`sodium_pad`(ブロック 32)した平文を `nonce_hex` で暗号化して `blob_hex`(nonce ‖ ct ‖ tag)と一致すること。その blob を開くと `padded_plaintext_hex` になり、`sodium_unpad` で `plaintext_utf8` に戻ること。
 - **seal**: `recipient_seed_hex` から `crypto_box_seed_keypair` で受信者の鍵を作り、`sealed_hex` を `crypto_box_seal_open` で開くと `message_hex` に戻ること。
@@ -53,6 +57,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 5. **admin_sign_wrap**: `nonce(24) ‖ XChaCha20-Poly1305(key=wrapKey, ad="GKX-ADMINSIGN-v1" ‖ accountId(ASCII), pt=管理者署名鍵の Ed25519 種 32B)`。
 5b. **偽ソルト**: 上の `auth_challenge`。
 5c. **アイテム AD**: `vault_id(16B) ‖ item_id(16B) ‖ version(u64 ビッグエンディアン) ‖ schema_ver(u32 ビッグエンディアン)`(44 バイト)。固定幅なので連結に曖昧さがない。
+5d. **復旧コード RC**(ARCH 付録 A.2a): 上の `recovery_wrap` と `recover_signature`。RC は 16 バイトの生値(表記用の Base32 とチェック記号は含めない)。
 6. **enroll-device の署名対象**: `"GKX-ENROLL-v1\n" ‖ member_id ‖ "\n" ‖ challenge_b64 ‖ "\n" ‖ device_id ‖ "\n" ‖ device_sign_pk_b64`(UTF-8)。
 7. **canonical の `nonce`** はヘッダの Base64 文字列そのまま(デコードしない)。`ts` / `proto` は 10 進整数の文字列。
 8. **tombstone** は `deleted=true` かつ空の blob。
