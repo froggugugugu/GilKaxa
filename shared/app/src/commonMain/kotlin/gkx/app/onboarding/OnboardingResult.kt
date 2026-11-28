@@ -1,0 +1,65 @@
+package gkx.app.onboarding
+
+import gkx.sync.ApiError
+import gkx.sync.ProtocolNegotiator
+
+/** 導入・新端末登録・パスワード再設定の失敗の種別。UI はこれで文言を選ぶ。 */
+sealed interface OnboardingError {
+    data class InvalidInvite(val reason: InviteQrError) : OnboardingError
+    data class InvalidInput(val field: String) : OnboardingError
+
+    /** SK の表記が不正(形式・チェック記号の不一致)。 */
+    data object InvalidSecretKey : OnboardingError
+    data object EmptyPassword : OnboardingError
+
+    /** 証明書の指紋が QR / キットの値と違う(FR-002)。 */
+    data object TlsPinMismatch : OnboardingError
+    data class Network(val message: String) : OnboardingError
+
+    /** 自分が古すぎる(アプリの更新が必要)。 */
+    data class AppUpdateRequired(val serverProto: Int, val minProto: Int) : OnboardingError
+
+    /** 自分が新しすぎる(サーバーの更新が必要。FR-013)。 */
+    data class ServerUpdateRequired(val serverProto: Int, val minProto: Int) : OnboardingError
+
+    /** `/v1/hello` の server_id が QR / キットの `sid` と違う。 */
+    data class ServerIdMismatch(val expected: String, val actual: String) : OnboardingError
+
+    /** 招待が無効(未知・使用済み・期限切れ)。 */
+    data object InviteRejected : OnboardingError
+
+    /** 管理者がすでに居る(A-01)。 */
+    data object AdminExists : OnboardingError
+
+    /** メンバー ID / 端末 ID の衝突など(409)。 */
+    data class Conflict(val code: String) : OnboardingError
+
+    /** パスワードか SK が違う(enroll-device の 401 / 復号失敗)。どちらが違うかは区別しない。 */
+    data object WrongCredentials : OnboardingError
+    data object MemberDisabled : OnboardingError
+    data class RateLimited(val retryAfterSeconds: Long?) : OnboardingError
+
+    /** サーバー応答の鍵が復号できない・公開鍵が一致しないなど(サーバーの不正・データ破損)。 */
+    data class CorruptedKeys(val detail: String) : OnboardingError
+    data class Api(val error: ApiError) : OnboardingError
+}
+
+sealed interface OnboardingResult<out T> {
+    data class Ok<T>(val value: T) : OnboardingResult<T>
+    data class Err(val error: OnboardingError) : OnboardingResult<Nothing>
+}
+
+internal fun fail(e: OnboardingError): OnboardingResult.Err = OnboardingResult.Err(e)
+
+/** 共通の API エラー → [OnboardingError]。個別の意味を持つ 401 / 403 / 409 は呼び出し側で先に処理する。 */
+internal fun ApiError.toOnboarding(clientProto: Int): OnboardingError = when (this) {
+    ApiError.TlsPinMismatch -> OnboardingError.TlsPinMismatch
+    is ApiError.Network -> OnboardingError.Network(message)
+    is ApiError.RateLimited -> OnboardingError.RateLimited(retryAfterSeconds)
+    is ApiError.ProtoUnsupported -> when (val d = ProtocolNegotiator.fromError(clientProto, this)) {
+        is ProtocolNegotiator.Decision.AppUpdateRequired -> OnboardingError.AppUpdateRequired(d.serverProto, d.minProto)
+        is ProtocolNegotiator.Decision.ServerUpdateRequired -> OnboardingError.ServerUpdateRequired(d.serverProto, d.minProto)
+        else -> OnboardingError.Api(this)
+    }
+    else -> OnboardingError.Api(this)
+}

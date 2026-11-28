@@ -11,6 +11,9 @@ data class KdfParams(val opsLimit: ULong, val memLimitBytes: Long) {
     }
 
     companion object {
+        /** 規約(`kdf_params.alg`)上のアルゴリズム名。crypto 以外がプリミティブ名を直書きしないための定数。 */
+        const val WIRE_ALG = "argon2id13"
+
         val DEFAULT = KdfParams(opsLimit = 3UL, memLimitBytes = 256L * 1024 * 1024)
     }
 }

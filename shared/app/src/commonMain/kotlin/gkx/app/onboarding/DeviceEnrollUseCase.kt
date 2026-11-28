@@ -1,0 +1,145 @@
+package gkx.app.onboarding
+
+import gkx.app.device.DeviceKeyVault
+import gkx.crypto.Kdf
+import gkx.crypto.KeyEnvelope
+import gkx.crypto.PasswordNormalizer
+import gkx.crypto.RandomSource
+import gkx.crypto.SecretKeyCodec
+import gkx.crypto.SignedMessages
+import gkx.crypto.Signer
+import gkx.crypto.SystemRandom
+import gkx.crypto.Wipe
+import gkx.domain.KeyHierarchy
+import gkx.sync.ApiError
+import gkx.sync.ApiResult
+import gkx.sync.CLIENT_PROTO
+
+/**
+ * 新端末の登録(FR-014 / A.4 の「新端末の登録」/ A-01 の管理者の新端末)。
+ * 順序: 接続の固定(キットの URL・指紋) → 署名なしの challenge(ソルト・KDF パラメータを得る) → P と SK と返ったソルトで AK / authSeed 導出
+ * → account_auth の署名で enroll-device → 返った E_wrap を復号して個人鍵を復元(管理者は admin_sign_wrap から署名鍵も復元)。
+ */
+class DeviceEnrollUseCase(
+    private val connector: ServerConnector,
+    private val deviceKeys: DeviceKeyVault,
+    private val random: RandomSource = SystemRandom,
+) {
+    /**
+     * @param expectedAdminSignPk 管理者の署名公開鍵が既知なら渡す(復元した鍵の公開鍵と照合する。A.5)。
+     *   管理者本人の新端末では、復元した署名鍵の公開鍵を `trustedAdminSignPk` に入れて返す。
+     */
+    suspend fun enroll(
+        kit: KitConnectInfo,
+        secretKeyText: String,
+        masterPassword: String,
+        deviceName: String,
+        expectedAdminSignPk: ByteArray? = null,
+    ): OnboardingResult<EnrolledAccount> {
+        val sk = SecretKeyCodec.decode(secretKeyText) ?: return fail(OnboardingError.InvalidSecretKey)
+        val dev = deviceName.trim()
+        if (dev.isEmpty() || dev.length > 100) {
+            Wipe.wipe(sk)
+            return fail(OnboardingError.InvalidInput("device_name"))
+        }
+        val pw = PasswordNormalizer.toKeyBytes(masterPassword)
+        if (pw.isEmpty()) {
+            Wipe.wipe(sk)
+            return fail(OnboardingError.EmptyPassword)
+        }
+        try {
+            val conn = when (val r = establish(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
+                is OnboardingResult.Err -> return r
+                is OnboardingResult.Ok -> r.value
+            }
+            try {
+                return doEnroll(conn, kit, sk, pw, dev, expectedAdminSignPk)
+            } finally {
+                conn.close()
+            }
+        } finally {
+            Wipe.wipe(sk)
+            Wipe.wipe(pw)
+        }
+    }
+
+    private suspend fun doEnroll(
+        conn: ServerConnection,
+        kit: KitConnectInfo,
+        sk: ByteArray,
+        pw: ByteArray,
+        deviceName: String,
+        expectedAdminSignPk: ByteArray?,
+    ): OnboardingResult<EnrolledAccount> {
+        val ch = when (val r = conn.api.challenge(kit.memberId)) {
+            is ApiResult.Failure -> return fail(r.error.toOnboarding(CLIENT_PROTO))
+            is ApiResult.Ok -> r.value
+        }
+        val keys = Kdf.deriveAccountKeys(pw, sk, kit.memberId, ch.kdfSalt, ch.kdfParams)
+        var deviceId: String? = null
+        try {
+            val deviceIdValue = Uuids.random(random).also { deviceId = it }
+            val devicePk = deviceKeys.createKey(deviceIdValue)
+            val message = SignedMessages.enrollDevice(kit.memberId, ch.challengeB64, deviceIdValue, b64(devicePk))
+            val sig = Signer.signWithSeed(message, keys.authSeed)
+
+            val res = when (val r = conn.api.enrollDevice(kit.memberId, ch.challengeB64, b64(sig), deviceIdValue, deviceName, devicePk)) {
+                is ApiResult.Failure -> return abort(deviceId, mapEnrollError(r.error))
+                is ApiResult.Ok -> r.value
+            }
+            if (res.deviceId != deviceIdValue || res.member.id != kit.memberId) {
+                return abort(deviceId, OnboardingError.Api(ApiError.MalformedResponse("enroll-device の応答の ID が一致しない")))
+            }
+            val personal = KeyHierarchy(random).unlockPersonalKeys(keys.wrapKey, kit.memberId, res.eWrapPersonalSk)
+                ?: return abort(deviceId, OnboardingError.CorruptedKeys("E_wrap を開けない"))
+            if (b64(personal.publicKey) != res.member.personalPkB64) {
+                personal.wipe()
+                return abort(deviceId, OnboardingError.CorruptedKeys("復元した個人鍵がメンバーの公開鍵と一致しない"))
+            }
+            var seed: ByteArray? = null
+            var adminPk: ByteArray? = expectedAdminSignPk
+            if (res.adminSignWrap != null) {
+                val s = KeyEnvelope.unwrapAdminSignSeed(keys.wrapKey, kit.memberId, res.adminSignWrap)
+                if (s == null) {
+                    personal.wipe()
+                    return abort(deviceId, OnboardingError.CorruptedKeys("admin_sign_wrap を開けない"))
+                }
+                val kp = Signer.keyPairFromSeed(s)
+                Wipe.wipe(kp.secretKey)
+                if (expectedAdminSignPk != null && !expectedAdminSignPk.contentEquals(kp.publicKey)) {
+                    Wipe.wipe(s)
+                    personal.wipe()
+                    return abort(deviceId, OnboardingError.CorruptedKeys("復元した管理者署名鍵が信頼する公開鍵と一致しない"))
+                }
+                seed = s
+                adminPk = kp.publicKey
+            }
+            val role = if (res.member.role == "admin") InviteRole.ADMIN else InviteRole.MEMBER
+            return OnboardingResult.Ok(
+                EnrolledAccount(
+                    memberId = kit.memberId, deviceId = deviceIdValue, role = role, status = res.member.status,
+                    personalPublicKey = personal.publicKey, personalSecretKey = personal.secretKey,
+                    adminSignSeed = seed, trustedAdminSignPk = adminPk, personalVaultId = null,
+                    serverUrl = kit.serverUrl, fingerprint = kit.fingerprint, serverId = kit.serverId,
+                ),
+            )
+        } catch (t: Throwable) {
+            deviceId?.let { deviceKeys.remove(it) }
+            throw t
+        } finally {
+            keys.wipe()
+        }
+    }
+
+    private fun abort(deviceId: String?, e: OnboardingError): OnboardingResult.Err {
+        deviceId?.let { deviceKeys.remove(it) }
+        return fail(e)
+    }
+
+    private fun mapEnrollError(e: ApiError): OnboardingError = when {
+        e is ApiError.Unauthorized -> OnboardingError.WrongCredentials
+        e is ApiError.Forbidden -> OnboardingError.MemberDisabled
+        e is ApiError.BadRequest && e.status == 409 -> OnboardingError.Conflict(e.code)
+        else -> e.toOnboarding(CLIENT_PROTO)
+    }
+}
