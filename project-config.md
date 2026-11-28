@@ -107,7 +107,8 @@ flowchart LR
 
 ```bash
 # 検査・テスト(Docker のみ)
-make check-layers                 # UI から暗号への直接 import の検査
+make check-layers                 # UI から暗号への import + サーバー(Go)の依存方向(go list -deps。CI=true で Docker が無ければ失敗)
+make shared-check-layers          # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
 make test-tools                   # tools/ のテスト(5 件)
 make server-test                  # go test ./...(リポジトリを読み取り専用で /repo にマウント)
 make server-vet                   # go vet + govulncheck

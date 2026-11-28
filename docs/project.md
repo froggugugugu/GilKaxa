@@ -14,7 +14,8 @@ GilKaxa は家族向けのパスワード保管庫。M1 は次の 2 つで構成
 転記元は `project-config.md` §3。詳細な引数は Makefile の変数を参照する。
 
 ```bash
-make check-layers        # UI から暗号への直接 import の検査
+make check-layers        # UI から暗号への import + サーバー(Go)の依存方向(Docker の go list -deps。CI=true で Docker が無ければ失敗)
+make shared-check-layers # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
 make test-tools          # tools/ のテスト
 make server-test         # go test ./...(Docker)
 make server-vet          # go vet + govulncheck(Docker)
@@ -28,7 +29,7 @@ make vectors-check       # ベクタの一致・スキーマ・別経路での�
 
 shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証・ビルド
 ./gradlew allTests                         # JVM と iOS シミュレータのテスト
-./gradlew checkLayers                      # shared/* の依存方向
+./gradlew checkLayers checkLayersSelfTest :shared:crypto:checkNoPrimitivesOutsideCrypto :shared:crypto:checkNoPrimitivesSelfTest :shared:app:checkUseCaseImports   # = make shared-check-layers
 ./gradlew :shared:<m>:dependencies --write-locks   # ロック更新
 ```
 
@@ -80,6 +81,8 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/0001_init.sql` |
 | 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キューを持つ。スキーマは `Storage.sq` |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。`members` はメモリのみ(再起動で消える。未解決) |
+
+サーバーの SQLite は 12 テーブル(`auth_challenge` を含む)。
 
 ## 制約事項
 

@@ -33,7 +33,7 @@ shared/
 ├── domain/                # L2 鍵階層・保管庫・アイテム・版・権限
 ├── storage/               # L3 ローカル DB(SQLDelight)
 ├── sync/                  # L3 同期エンジン、API クライアント
-├── app/                   # L4 ユースケース(導入・アイテム・管理・復旧)
+├── app/                   # L4。onboarding / vault / admin がユースケース。device / common はユースケースではない共有の土台
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
 protocol/                  # openapi.yaml、vectors/(契約の一次情報)
@@ -59,11 +59,12 @@ tools/                     # check-layers.sh など
 
 - `internal/*` に libsodium、AEAD の復号、パスワード関連の依存を入れない。サーバーは平文と鍵を扱わない(ARCH §3.2)。
 - 循環依存は禁止(Go のコンパイラが拒否する)。
-- 依存方向の検査は `go list -deps` で行う。M1 の自動検査は未実装。
+- 依存方向は `tools/check-layers.sh`(`make check-layers`)が Docker 上の `go list -deps` で検査する。`CI=true` で Docker が無ければ失敗。api → store の「型のみ」は import からは区別できず対象外(レビューで確認する)。
+- 起動時に age 公開鍵の形式を検査する。HTTP は `ReadTimeout` 30 秒 / `WriteTimeout` 60 秒、blob は 512 KiB 上限(413)。履歴の削除は「上書きされた時刻から 30 日」。バックアップが失敗したら 1 時間後に再試行し、起動時に `.tmp-*` を掃除する。compose の `/tmp` は tmpfs。
 
 ### 共通部(`shared/`)
 
-`build.gradle.kts` の `allowedProjectDeps` が正。`./gradlew checkLayers` で検査する。
+`build.gradle.kts` の `allowedProjectDeps` が正。`make shared-check-layers` が次の Gradle タスクをまとめて実行する: `checkLayers` / `checkLayersSelfTest`(依存方向とその自己テスト)、`:shared:crypto:checkNoPrimitivesOutsideCrypto` / `checkNoPrimitivesSelfTest`(暗号の置き場)、`:shared:app:checkUseCaseImports`(ユースケース間の直接 import 禁止)。
 
 | モジュール | 依存してよい project |
 | ---------- | -------------------- |
@@ -72,6 +73,7 @@ tools/                     # check-layers.sh など
 | `storage`、`sync` | `domain`、`platform` |
 | `app` | `domain`、`storage`、`sync`、`crypto`、`platform` |
 
+- `shared/app` の `onboarding` / `vault` / `admin` は互いに import しない。共有するものは `device` / `common`(ユースケースではない土台)か `shared/domain` に置く。`shared/sync` の `SignedCaller` と JSON は共通部品。
 - UI(`apps/`)から `sodium` や `shared.crypto` を直接 import しない。`tools/check-layers.sh` が検査する。
 - 暗号処理は `shared/crypto` の外に書かない。
 

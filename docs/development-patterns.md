@@ -90,7 +90,19 @@
 | JVM の `memzero` で鍵をゼロ化しきれない | JNA が配列を一時コピーすることがある(best-effort) | JVM は配列をゼロにするまでを保証範囲とする。iOS は `usePinned` で元の配列をゼロ化する |
 | `String` のパスワードを消せない | ionspin / JVM の `String` は不変でゼロ化できない | M1 では許容し、保持時間を最短にする。要件になったら ADR で扱う |
 | 逆行を検出できない | 端末時計で判定していた | `seq` を基準にする |
-| compose のコンテナに環境変数が渡らない | `environment:` に書いていない変数は渡らない(`.env` は置換にだけ使われる) | `server/compose.yaml` の `environment:` に追加する。`GILKAXA_AGE_RECIPIENT` と `GILKAXA_BACKUP_*` は未記載 |
+| compose のコンテナに環境変数が渡らない | `environment:` に書いていない変数は渡らない(`.env` は置換にだけ使われる) | `server/compose.yaml` の `environment:` に追加する。`server/internal/config/compose_env_test.go` が config の環境変数と照合する |
 | `make server-build` が `go` のバージョンで失敗する | `modernc.org/sqlite` v1.63.0 は Go 1.26 以上が必要 | `Makefile` の `GO_IMAGE` と `server/go.mod` の `go` 行を揃える |
 | 依存ロックが更新されない | ロックはモジュール単位 | `./gradlew :shared:<m>:dependencies --write-locks` をモジュールごとに実行する |
 | 同じ暗号処理が別の場所に書かれる | 暗号処理を `shared/crypto` の外に置いた | `checkNoPrimitivesOutsideCrypto` と `checkLayers` で検査する |
+| iOS のリンクで sqlite3 のシンボルが見つからない | SQLDelight のネイティブドライバは system の sqlite3 を使う | iOS の `binaries` に `linkerOpts("-lsqlite3")`(`shared/app/build.gradle.kts`) |
+| KDoc を書いただけでコンパイルエラーになる | KDoc の中に `/*` があると、Kotlin はコメントの入れ子を数えて閉じない(例: パスの `a/*`) | KDoc に `/*` を書かない(言い換えるか `*` の前に空白を入れる) |
+| アイテムの JSON の未知のキーが再保存で消える | `ItemContent` / `ItemSchema` は未知のキーを読み飛ばす(前方互換だが保持しない) | 新しいキーを足すときは古い端末が編集すると落ちることを前提にする(`shared/domain` の `ItemContent.kt`) |
+| iOS の指紋固定のテストが単体で失敗する | テストは Gradle がホスト側に立てる HTTPS サーバーに接続する | 必ず Gradle 経由で実行する(`./gradlew allTests`) |
+
+## 9. shared の規約(2026-11-28 レビュー反映)
+
+- UUID は小文字 16 進・8-4-4-4-12 だけを受理する(`gkx.domain.isCanonicalUuid`)。
+- ローカル DB は seq が別の版と衝突すると `SeqConflictException` を投げる(行を黙って消さない)。KDF パラメータは `KdfParams.isAcceptable` の上下限内だけ受理する。
+- 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
+- リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
+- libsodium の版(1.0.22)は読み込み時に照合する。

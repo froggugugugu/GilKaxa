@@ -1,7 +1,6 @@
-# GilKaxa 開発用 Makefile(雛形。ARCH §13.2)
+# GilKaxa 開発用 Makefile(ARCH §13.2)
 # Go はホストに導入せず Docker の golang イメージで動かす。
-# ソースが無いターゲットは「未実装」を出して非ゼロ終了する(空のまま緑になる誤認を防ぐ)。
-# 実装タスクで該当ターゲットの本体を埋めること。
+# server/go.mod が無い環境では server-* ターゲットは「未実装」を出して非ゼロ終了する(空のまま緑になる誤認を防ぐ)。
 
 # Go ツールチェーンの固定タグ(S-5 で確定。Dockerfile は同じイメージを digest 固定)
 GO_IMAGE   ?= golang:1.26.11-bookworm
@@ -16,19 +15,24 @@ FUZZ_PKG    ?= ./internal/auth
 FUZZ_TARGET ?= FuzzParseHeaders
 FUZZ_TIME   ?= 30s
 
-.PHONY: help check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz
+.PHONY: help check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz
 
 help:
-	@echo "ターゲット: check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz"
+	@echo "ターゲット: check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-up server-fuzz"
 
-# --- 動作するターゲット ---
+# --- 依存方向の検査 ---
+# check-layers: apps/ から暗号への import + サーバー(Go)の依存方向(Docker の go list -deps)
 check-layers:
 	@tools/check-layers.sh
+
+# shared-check-layers: shared/*(Kotlin)のモジュール依存・暗号プリミティブの置き場・ユースケース間の import(Gradle)
+shared-check-layers:
+	./gradlew checkLayers checkLayersSelfTest :shared:crypto:checkNoPrimitivesOutsideCrypto :shared:crypto:checkNoPrimitivesSelfTest :shared:app:checkUseCaseImports
 
 test-tools:
 	@tools/tests/check-layers_test.sh
 
-# --- 雛形(server/ が出来るまで未実装) ---
+# --- サーバー(server/go.mod が前提) ---
 define require_server
 	@if [ ! -f $(SERVER_DIR)/go.mod ]; then \
 	  echo "未実装: $(1) ($(SERVER_DIR)/go.mod がまだありません)" >&2; exit 1; \
@@ -46,7 +50,7 @@ server-vet:
 server-build:
 	$(call require_server,server-build)
 	@for arch in amd64 arm64; do \
-	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /repo/$(SERVER_DIR)/dist/gilkaxa-linux-$$arch ./cmd/gilkaxad" || exit 1; \
+	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /repo/$(SERVER_DIR)/dist/gilkaxad-linux-$$arch ./cmd/gilkaxad" || exit 1; \
 	done
 
 server-image:
