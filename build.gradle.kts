@@ -1,6 +1,7 @@
 // GilKaxa ルート。共通部は shared/* の KMP モジュール(ARCH §3 / §4)。
 plugins {
     alias(libs.plugins.kotlin.multiplatform) apply false
+    alias(libs.plugins.sqldelight) apply false
 }
 
 // 依存ロック(NFR-011)。更新: ./gradlew dependencies --write-locks
