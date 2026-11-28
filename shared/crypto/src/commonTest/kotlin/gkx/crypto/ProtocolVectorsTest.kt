@@ -204,7 +204,8 @@ class ProtocolVectorsTest {
                 neg++
             }
         }
-        assertEquals(6, pos)
+        // 件数は protocol/vectors/request_signature.json に合わせる(正例 7 = GET sync など 6 + PUT /v1/me/credentials)
+        assertEquals(7, pos)
         assertEquals(5, neg)
     }
 
