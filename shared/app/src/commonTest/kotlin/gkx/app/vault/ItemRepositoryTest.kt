@@ -135,6 +135,23 @@ class ItemRepositoryTest {
         assertTrue(d.session.isLocked)
     }
 
+    /** 同期のたびの一覧の読み直し(list / restoreMarkedItems)や鍵を開くだけの処理では期限を延ばさない(自動同期で解錠が続かない)。 */
+    @Test
+    fun backgroundReadsDoNotExtendAutoLock() {
+        val (d, _) = setup()
+        val id = d.repo.create(login)
+        val half = d.session.autoLockAfterMillis / 2
+        d.clock.advanceBy(half)
+        assertEquals(1, d.repo.list().size)
+        d.repo.restoreMarkedItems()
+        d.session.vaultKeyFrom(d.db, d.personalVault)
+        d.clock.advanceBy(d.session.autoLockAfterMillis - half)
+        assertTrue(d.session.isLocked, "利用者の操作が無ければ、読み直しがあっても期限で錠がかかる")
+        assertFailsWith<SessionLockedException> { d.repo.list() }
+        assertFailsWith<SessionLockedException> { d.repo.restoreMarkedItems() }
+        assertFailsWith<SessionLockedException> { d.repo.get(d.personalVault, id) }
+    }
+
     @Test
     fun otherMembersVaultKeyCannotBeOpened() {
         val server = MockServer()

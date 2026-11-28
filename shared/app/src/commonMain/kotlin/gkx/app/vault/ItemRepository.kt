@@ -142,11 +142,15 @@ class ItemRepository(
 
     // ---- 読み取り ----
 
-    /** 最新版が削除でないアイテム(復号して返す)。[vaultId] を省略すると全保管庫。 */
+    /**
+     * 最新版が削除でないアイテム(復号して返す)。[vaultId] を省略すると全保管庫。
+     * 画面は同期の状態が変わるたびに一覧を読み直すので、ここでは自動ロックの期限を延ばさない(自動同期で解錠が続かないように)。
+     */
     fun list(vaultId: String? = null): List<ItemView> {
+        session.ensureUnlocked()
         val vaults = if (vaultId != null) listOf(vaultId) else db.listVaults().map { it.id }
         return vaults.flatMap { v ->
-            db.latestItems(v).map { it.itemId }.sorted().mapNotNull { id -> get(v, id) }
+            db.latestItems(v).map { it.itemId }.sorted().mapNotNull { id -> latest(v, id) }
         }
     }
 
@@ -158,6 +162,11 @@ class ItemRepository(
      */
     fun get(vaultId: String, itemId: String): ItemView? {
         session.touch()
+        return latest(vaultId, itemId)
+    }
+
+    /** [get] の本体(期限は延ばさない)。 */
+    private fun latest(vaultId: String, itemId: String): ItemView? {
         val versions = effectiveVersions(vaultId, itemId)
         if (versions.isEmpty() || versions.last().deleted) return null
         val marked = isRestoreMarked(vaultId, itemId)
@@ -223,10 +232,10 @@ class ItemRepository(
 
     /** 印の付いたアイテム(復元前の版が残り、利用者の選択を待つもの)。現在の版が無い(削除済み・サーバーに無い)アイテムも含む。 */
     fun restoreMarkedItems(): List<RestoreMarkedItem> {
-        session.touch()
+        session.ensureUnlocked() // 一覧と一緒に同期のたびに読み直されるので、期限は延ばさない
         return db.restoreOrphans().filter { it.state == OrphanState.Marked }
             .groupBy { it.vaultId to it.itemId }
-            .map { (k, os) -> RestoreMarkedItem(k.first, k.second, get(k.first, k.second), os.size) }
+            .map { (k, os) -> RestoreMarkedItem(k.first, k.second, latest(k.first, k.second), os.size) }
             .sortedWith(compareBy({ it.vaultId }, { it.itemId }))
     }
 

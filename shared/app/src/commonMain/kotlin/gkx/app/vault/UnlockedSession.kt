@@ -61,9 +61,17 @@ class UnlockedSession(
 
     /** 操作があったことを記録して自動ロックの期限を延ばす。ロック済みなら [SessionLockedException]。 */
     fun touch() {
+        ensureUnlocked()
+        lastActivityMillis = clock.nowEpochMillis()
+    }
+
+    /**
+     * 解錠中であることだけを確かめる(期限は延ばさない)。ロック済み・期限切れなら [SessionLockedException]。
+     * 同期(409 の作り直し)や、同期のたびの一覧の読み直しのように、利用者の操作ではない処理はこちらを使う。
+     */
+    fun ensureUnlocked() {
         checkAutoLock()
         if (personal == null) throw SessionLockedException()
-        lastActivityMillis = clock.nowEpochMillis()
     }
 
     /** 個人秘密鍵と保管庫の鍵をゼロ化して破棄する。何度呼んでもよい。 */
@@ -81,7 +89,7 @@ class UnlockedSession(
      * 世代の大きい方から開く。開けなければ null(自分宛てでない = FR-004)。返した VK は [lock] でゼロ化される。
      */
     fun vaultKey(vaultId: String, wraps: List<KeyWrapRecord>): VaultKey? {
-        touch()
+        ensureUnlocked() // 鍵を開くだけでは期限を延ばさない(延ばすのは利用者の操作の入口)
         vaultKeys[vaultId]?.let { return it }
         val p = personal ?: throw SessionLockedException()
         for (w in wraps.sortedByDescending { it.keyGeneration }) {
