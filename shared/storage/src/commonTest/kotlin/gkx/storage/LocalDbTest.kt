@@ -1,0 +1,199 @@
+package gkx.storage
+
+import app.cash.sqldelight.db.AfterVersion
+import app.cash.sqldelight.db.QueryResult
+import app.cash.sqldelight.db.SqlDriver
+import app.cash.sqldelight.db.SqlSchema
+import gkx.storage.db.StorageDb
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LocalDbTest {
+    private val dbName = "gilkaxa.db"
+
+    private fun open(dir: String, schema: SqlSchema<QueryResult.Value<Unit>> = StorageDb.Schema): LocalDb =
+        LocalDb.open(createSqlDriver(dir, dbName), { v -> "$dir/pre-migration-v$v.db" }, schema)
+
+    private fun item(version: Long, blob: ByteArray, seq: Long? = null, deleted: Boolean = false) =
+        ItemVersionRecord("v1", "i1", version, seq, blob, deleted, "m1", 1000 + version)
+
+    private fun seedVault(db: LocalDb) =
+        db.putVault(VaultRecord("v1", VaultKind.Shared, byteArrayOf(9, 9), 500))
+
+    @Test
+    fun freshDbHasSchemaVersionAndEmptySyncState() {
+        val db = open(TestFiles.newTempDir())
+        assertEquals(StorageDb.Schema.version, db.schemaVersion)
+        assertEquals(SyncState(0, null, null), db.syncState())
+        assertEquals(0, db.outbox.size())
+        db.close()
+    }
+
+    @Test
+    fun persistsCiphertextVersionsCursorAndOutboxAcrossReopen() {
+        val dir = TestFiles.newTempDir()
+        val ct1 = byteArrayOf(1, 2, 3, 4)
+        val ct2 = byteArrayOf(5, 6, 7)
+        val db = open(dir)
+        seedVault(db)
+        db.putMembership(MembershipRecord("v1", "m1", MemberRole.Editor, 1))
+        db.putKeyWrap(KeyWrapRecord("v1", "m1", 1, byteArrayOf(8, 8)))
+        db.putItemVersion(item(1, ct1, seq = 10))
+        db.putItemVersion(item(2, ct2, seq = null))
+        db.updateCursor(10, 2000)
+        db.updateTermsVersion(3)
+        val id = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "i1", 1, ct2, 3000)
+        db.close()
+
+        val r = open(dir)
+        assertNull(r.migrationBackupPath)
+        assertContentEquals(byteArrayOf(9, 9), r.getVault("v1")!!.metaBlob)
+        assertEquals(listOf(MembershipRecord("v1", "m1", MemberRole.Editor, 1)), r.listMemberships("v1"))
+        assertContentEquals(byteArrayOf(8, 8), r.listKeyWraps("v1", "m1").single().wrappedVk)
+        val hist = r.itemHistory("v1", "i1")
+        assertEquals(listOf(1L, 2L), hist.map { it.version })
+        assertEquals(listOf<Long?>(10, null), hist.map { it.seq })
+        assertContentEquals(ct1, hist[0].blob)
+        assertContentEquals(ct2, r.latestItemVersion("v1", "i1")!!.blob)
+        assertEquals(SyncState(10, 2000, 3), r.syncState())
+        val e = r.outbox.peek()!!
+        assertEquals(id, e.id)
+        assertEquals(OutboxKind.ItemPut, e.kind)
+        assertContentEquals(ct2, e.payload)
+        r.close()
+    }
+
+    @Test
+    fun latestItemsAndTombstoneAndSeqConfirm() {
+        val db = open(TestFiles.newTempDir())
+        seedVault(db)
+        db.putItemVersion(item(1, byteArrayOf(1)))
+        db.putItemVersion(item(2, ByteArray(0), deleted = true))
+        db.putItemVersion(ItemVersionRecord("v1", "i2", 1, null, byteArrayOf(2), false, "m1", 1))
+        val latest = db.latestItems("v1")
+        assertEquals(listOf("i1", "i2"), latest.map { it.itemId })
+        assertTrue(latest[0].deleted)
+        assertEquals(2, latest[0].version)
+        db.confirmItemSeq("v1", "i2", 1, 42)
+        assertEquals(42L, db.latestItemVersion("v1", "i2")!!.seq)
+        db.close()
+    }
+
+    @Test
+    fun outboxIsFifoAckAndFailureKeepsEntry() {
+        val db = open(TestFiles.newTempDir())
+        val a = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "a", 1, byteArrayOf(1), 1)
+        val b = db.outbox.enqueue(OutboxKind.ItemDelete, "v1", "b", 2, ByteArray(0), 2)
+        assertEquals(listOf(a, b), db.outbox.all().map { it.id })
+        db.outbox.markFailed(a, "timeout")
+        val head = db.outbox.peek()!!
+        assertEquals(a, head.id)
+        assertEquals(1, head.attempts)
+        assertEquals("timeout", head.lastError)
+        db.outbox.ack(a)
+        assertEquals(b, db.outbox.peek()!!.id)
+        assertEquals(1, db.outbox.size())
+        db.close()
+    }
+
+    @Test
+    fun foreignKeysAreEnforced() {
+        val db = open(TestFiles.newTempDir())
+        assertFailsWith<Exception> {
+            db.putMembership(MembershipRecord("no-such-vault", "m1", MemberRole.Viewer, 1))
+        }
+        db.close()
+    }
+
+    /** v1 → v2 の最小の偽スキーマ(テスト用)。 */
+    private class V2Schema(private val failMigration: Boolean = false) : SqlSchema<QueryResult.Value<Unit>> {
+        override val version: Long = 2
+        override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
+            StorageDb.Schema.create(driver).value
+            driver.execute(null, "CREATE TABLE extra (k TEXT)", 0)
+            return QueryResult.Unit
+        }
+        override fun migrate(
+            driver: SqlDriver, oldVersion: Long, newVersion: Long, vararg callbacks: AfterVersion,
+        ): QueryResult.Value<Unit> {
+            driver.execute(null, "CREATE TABLE extra (k TEXT)", 0)
+            if (failMigration) error("boom")
+            return QueryResult.Unit
+        }
+    }
+
+    @Test
+    fun migrationMakesBackupFirstAndKeepsData() {
+        val dir = TestFiles.newTempDir()
+        val v1 = open(dir)
+        seedVault(v1)
+        v1.putItemVersion(item(1, byteArrayOf(1, 2, 3)))
+        v1.close()
+
+        val v2 = open(dir, V2Schema())
+        assertEquals(2, v2.schemaVersion)
+        val backup = assertNotNull(v2.migrationBackupPath)
+        assertTrue(TestFiles.exists(backup))
+        assertContentEquals(byteArrayOf(1, 2, 3), v2.latestItemVersion("v1", "i1")!!.blob)
+        v2.close()
+
+        // 複製は移行前の版(1)のまま開ける
+        val old = LocalDb.open(createSqlDriver(dir, "pre-migration-v1.db"), { error("no migration expected") })
+        assertEquals(1, old.schemaVersion)
+        assertContentEquals(byteArrayOf(1, 2, 3), old.latestItemVersion("v1", "i1")!!.blob)
+        old.close()
+    }
+
+    @Test
+    fun failedMigrationRollsBackAndBackupSurvives() {
+        val dir = TestFiles.newTempDir()
+        val v1 = open(dir)
+        seedVault(v1)
+        v1.close()
+        assertFailsWith<IllegalStateException> { open(dir, V2Schema(failMigration = true)) }
+        assertTrue(TestFiles.exists("$dir/pre-migration-v1.db"))
+        val again = open(dir)
+        assertEquals(1, again.schemaVersion)
+        assertNotNull(again.getVault("v1"))
+        again.close()
+    }
+
+    @Test
+    fun newerDbThanAppIsRejected() {
+        val dir = TestFiles.newTempDir()
+        open(dir, V2Schema()).close()
+        assertFailsWith<StorageException> { open(dir) }
+    }
+
+    @Test
+    fun noPlaintextInDbFiles() {
+        val dir = TestFiles.newTempDir()
+        val plaintext = "dummy-password-P@ssw0rd-Hunter2".encodeToByteArray()
+        // 「暗号文」: 平文を鍵ストリームで撹拌したもの(storage は暗号を知らない。上位層が渡す暗号文の代役)
+        val ciphertext = ByteArray(plaintext.size + 40) { i ->
+            if (i < plaintext.size) (plaintext[i].toInt() xor (0x5A + i * 31)).toByte() else (i * 7 + 3).toByte()
+        }
+        assertEquals(-1, ciphertext.indexOfSub(plaintext))
+        val db = open(dir)
+        seedVault(db)
+        db.putItemVersion(item(1, ciphertext, seq = 1))
+        db.outbox.enqueue(OutboxKind.ItemPut, "v1", "i1", 0, ciphertext, 1)
+        db.close()
+
+        val files = TestFiles.list(dir).filter { it.startsWith(dbName) }
+        assertTrue(files.isNotEmpty())
+        val all = files.map { TestFiles.readBytes("$dir/$it") }
+        // 陽性対照: 暗号文は DB ファイルに実在する(検査が空振りでない)
+        assertTrue(all.any { it.indexOfSub(ciphertext) >= 0 }, "ciphertext not found in files $files")
+        for ((i, bytes) in all.withIndex()) {
+            assertEquals(-1, bytes.indexOfSub(plaintext), "plaintext found in ${files[i]}")
+        }
+        assertFalse(files.isEmpty())
+    }
+}

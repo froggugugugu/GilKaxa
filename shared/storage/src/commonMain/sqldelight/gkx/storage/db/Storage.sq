@@ -1,0 +1,147 @@
+-- ローカル DB(ARCH §6.1 LocalDb / SyncState / OutboxQueue)。暗号文のまま保存し、平文の列は持たない。
+-- 列名・型はサーバー(server/migrations/0001_init.sql)に寄せる。時刻は Unix 秒、ID は小文字 UUID の TEXT。
+-- 【仮定】SQLDelight 既定の SQLite 方言は STRICT を解釈できないため STRICT は付けない。
+
+-- スキーマ版。1 行だけ(id = 1)。Storage のマイグレーションが管理する(PRAGMA user_version は使わない)。
+CREATE TABLE schema_version (
+  id      INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL
+);
+
+CREATE TABLE vault (
+  id         TEXT NOT NULL PRIMARY KEY,
+  kind       TEXT NOT NULL CHECK (kind IN ('personal', 'shared')),
+  meta_blob  BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE membership (
+  vault_id       TEXT NOT NULL REFERENCES vault (id),
+  member_id      TEXT NOT NULL,
+  role           TEXT NOT NULL CHECK (role IN ('editor', 'viewer')),
+  key_generation INTEGER NOT NULL CHECK (key_generation >= 1),
+  PRIMARY KEY (vault_id, member_id)
+);
+
+CREATE TABLE vault_key_wrap (
+  vault_id       TEXT NOT NULL REFERENCES vault (id),
+  member_id      TEXT NOT NULL,
+  key_generation INTEGER NOT NULL CHECK (key_generation >= 1),
+  wrapped_vk     BLOB NOT NULL,
+  PRIMARY KEY (vault_id, member_id, key_generation)
+);
+
+-- 全版を保持(履歴)。tombstone は deleted = 1 かつ blob が空。
+-- seq: サーバー採番値。端末で作って未送信の版は NULL(送信後に確定値で更新する)。
+CREATE TABLE item_version (
+  vault_id      TEXT    NOT NULL REFERENCES vault (id),
+  item_id       TEXT    NOT NULL,
+  version       INTEGER NOT NULL CHECK (version >= 1),
+  seq           INTEGER,
+  blob          BLOB    NOT NULL,
+  deleted       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+  author_member TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL,
+  PRIMARY KEY (vault_id, item_id, version)
+);
+CREATE UNIQUE INDEX item_version_seq ON item_version (seq);
+
+-- 同期状態。1 行だけ(id = 1)。cursor = 最後に適用した change_log.seq。
+CREATE TABLE sync_state (
+  id             INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  cursor         INTEGER NOT NULL DEFAULT 0,
+  last_synced_at INTEGER,
+  terms_version  INTEGER
+);
+
+-- 未送信の変更(オフライン編集)。id 昇順 = 送信順。
+CREATE TABLE outbox (
+  id           INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  kind         TEXT    NOT NULL CHECK (kind IN ('item_put', 'item_delete')),
+  vault_id     TEXT    NOT NULL,
+  item_id      TEXT    NOT NULL,
+  base_version INTEGER NOT NULL,
+  payload      BLOB    NOT NULL,
+  created_at   INTEGER NOT NULL,
+  attempts     INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT
+);
+
+selectSchemaVersion:
+SELECT version FROM schema_version WHERE id = 1;
+
+upsertSchemaVersion:
+INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?);
+
+upsertVault:
+INSERT OR REPLACE INTO vault (id, kind, meta_blob, created_at) VALUES (?, ?, ?, ?);
+
+selectVaults:
+SELECT * FROM vault ORDER BY created_at, id;
+
+selectVault:
+SELECT * FROM vault WHERE id = ?;
+
+upsertMembership:
+INSERT OR REPLACE INTO membership (vault_id, member_id, role, key_generation) VALUES (?, ?, ?, ?);
+
+selectMemberships:
+SELECT * FROM membership WHERE vault_id = ? ORDER BY member_id;
+
+upsertKeyWrap:
+INSERT OR REPLACE INTO vault_key_wrap (vault_id, member_id, key_generation, wrapped_vk) VALUES (?, ?, ?, ?);
+
+selectKeyWraps:
+SELECT * FROM vault_key_wrap WHERE vault_id = ? AND member_id = ? ORDER BY key_generation;
+
+insertItemVersion:
+INSERT OR REPLACE INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectItemVersions:
+SELECT * FROM item_version WHERE vault_id = ? AND item_id = ? ORDER BY version;
+
+selectLatestItemVersion:
+SELECT * FROM item_version WHERE vault_id = ? AND item_id = ? ORDER BY version DESC LIMIT 1;
+
+selectLatestVersionsInVault:
+SELECT v.* FROM item_version v
+WHERE v.vault_id = ?
+  AND v.version = (SELECT MAX(version) FROM item_version WHERE vault_id = v.vault_id AND item_id = v.item_id)
+ORDER BY v.item_id;
+
+confirmItemVersionSeq:
+UPDATE item_version SET seq = ? WHERE vault_id = ? AND item_id = ? AND version = ?;
+
+selectSyncState:
+SELECT cursor, last_synced_at, terms_version FROM sync_state WHERE id = 1;
+
+ensureSyncState:
+INSERT OR IGNORE INTO sync_state (id, cursor) VALUES (1, 0);
+
+updateSyncCursor:
+UPDATE sync_state SET cursor = ?, last_synced_at = ? WHERE id = 1;
+
+updateTermsVersion:
+UPDATE sync_state SET terms_version = ? WHERE id = 1;
+
+insertOutbox:
+INSERT INTO outbox (kind, vault_id, item_id, base_version, payload, created_at) VALUES (?, ?, ?, ?, ?, ?);
+
+selectOutbox:
+SELECT * FROM outbox ORDER BY id;
+
+selectOutboxHead:
+SELECT * FROM outbox ORDER BY id LIMIT 1;
+
+countOutbox:
+SELECT COUNT(*) FROM outbox;
+
+deleteOutbox:
+DELETE FROM outbox WHERE id = ?;
+
+markOutboxFailed:
+UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?;
+
+lastInsertRowId:
+SELECT last_insert_rowid();
