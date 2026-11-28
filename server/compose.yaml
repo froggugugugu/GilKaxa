@@ -1,0 +1,45 @@
+# GilKaxa サーバー: gilkaxad + tailscale サイドカー。ホストのポートは公開しない(ADR-007)。
+# 使い方: cp .env.example .env → 値を入れる → docker compose up -d
+services:
+  tailscale:
+    image: tailscale/tailscale:v1.92.5
+    hostname: ${TS_HOSTNAME:-gilkaxa}
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?.env に TS_AUTHKEY を設定してください}
+      TS_HOSTNAME: ${TS_HOSTNAME:-gilkaxa}
+      TS_EXTRA_ARGS: --advertise-tags=tag:gilkaxa-server
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+    volumes:
+      - ts-state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - net_admin
+    sysctls:
+      # nonroot の gilkaxad が 443 に bind できるようにする(名前空間はこのコンテナが持つ)
+      net.ipv4.ip_unprivileged_port_start: "0"
+    restart: unless-stopped
+
+  gilkaxad:
+    build: .
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    environment:
+      GILKAXA_PUBLIC_HOST: ${GILKAXA_PUBLIC_HOST:?.env に GILKAXA_PUBLIC_HOST(tailnet 上のサーバー名)を設定してください}
+      GILKAXA_LISTEN_ADDR: ":443"
+      GILKAXA_DATA_DIR: /data
+      GILKAXA_LOG_LEVEL: ${GILKAXA_LOG_LEVEL:-info}
+    volumes:
+      - gilkaxad-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  ts-state:
+  gilkaxad-data:

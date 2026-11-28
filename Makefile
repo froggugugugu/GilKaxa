@@ -3,8 +3,8 @@
 # ソースが無いターゲットは「未実装」を出して非ゼロ終了する(空のまま緑になる誤認を防ぐ)。
 # 実装タスクで該当ターゲットの本体を埋めること。
 
-# Go ツールチェーンの固定タグ(M1 着手時に確定。ここは暫定)
-GO_IMAGE   ?= golang:1.24-bookworm
+# Go ツールチェーンの固定タグ(S-5 で確定。Dockerfile は同じイメージを digest 固定)
+GO_IMAGE   ?= golang:1.26.11-bookworm
 SERVER_DIR := server
 DOCKER_GO  := docker run --rm -v "$(CURDIR)/$(SERVER_DIR)":/src -w /src $(GO_IMAGE)
 
@@ -38,7 +38,7 @@ server-vet:
 server-build:
 	$(call require_server,server-build)
 	@for arch in amd64 arm64; do \
-	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /src/dist/gilkaxa-linux-$$arch ./cmd/gilkaxa" || exit 1; \
+	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /src/dist/gilkaxa-linux-$$arch ./cmd/gilkaxad" || exit 1; \
 	done
 
 server-image:
