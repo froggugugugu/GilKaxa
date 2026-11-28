@@ -17,10 +17,15 @@ import (
 	"time"
 
 	"gilkaxa/server/internal/api"
+	"gilkaxa/server/internal/auth"
 	"gilkaxa/server/internal/config"
 	"gilkaxa/server/internal/ops"
+	"gilkaxa/server/internal/service"
 	"gilkaxa/server/internal/store"
 )
+
+// purgeInterval は削除ジョブの実行間隔(起動直後にも 1 回実行する)。
+const purgeInterval = time.Hour
 
 // 規約バージョン(付録 B.2)。M1 の現行版は 1(一つ前が無いので min も 1)。
 const (
@@ -41,6 +46,11 @@ func main() {
 // run は設定を読み、ctx が終わるまで待受し、正常に止まれば nil を返す。
 // 構造化ログは logw、初回の接続 QR(招待トークンを含む)は stdout にだけ書く。
 func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
+	return runWithClock(ctx, environ, logw, stdout, store.SystemClock)
+}
+
+// runWithClock は run の時計注入版(テストで差し替える。NFR-010)。
+func runWithClock(ctx context.Context, environ []string, logw, stdout io.Writer, clock store.Clock) error {
 	// 1. 設定の読み込み
 	cfg, err := config.Load(environ)
 	if err != nil {
@@ -50,7 +60,7 @@ func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
 	log.Info("設定を読み込みました", "config", cfg)
 
 	// 2. SQLite を開きマイグレーション適用(T11)、meta(server_id)の用意
-	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "gilkaxa.db"), store.Options{})
+	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "gilkaxa.db"), store.Options{Clock: clock})
 	if err != nil {
 		return fmt.Errorf("DB を開けません: %w", err)
 	}
@@ -61,7 +71,7 @@ func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
 	}
 
 	// 3. TLS 証明書の読み込み / 初回生成
-	cert, created, err := ops.LoadOrCreateCert(cfg.DataDir, cfg.PublicHost, time.Now())
+	cert, created, err := ops.LoadOrCreateCert(cfg.DataDir, cfg.PublicHost, clock.Now())
 	if err != nil {
 		return err
 	}
@@ -72,7 +82,7 @@ func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
 	log.Info("TLS 証明書を用意しました", "created", created, "spki_sha256_base64", fp)
 
 	// 4. 管理者が居なくて未使用の admin 招待も無い時だけ、初回の接続 QR を標準出力に表示
-	token, issued, err := ops.IssueBootstrapInvite(ctx, st, time.Now(), ops.NewRand())
+	token, issued, err := ops.IssueBootstrapInvite(ctx, st, clock.Now(), ops.NewRand())
 	if err != nil {
 		return err
 	}
@@ -90,12 +100,31 @@ func run(ctx context.Context, environ []string, logw, stdout io.Writer) error {
 		log.Info("初代管理者の招待を発行し、接続 QR を標準出力に表示しました(再表示はできません)", "server_id", serverID)
 	}
 
-	// 5. 署名認証 → バージョン交換 → ルーター(T12 / T13)
+	// 5. 署名認証(全モジュールで 1 つを共用)→ バージョン交換 → ルーター(T12〜T17)
+	a := auth.New(auth.Config{Store: st, Clock: clock, Logger: log})
+	od := api.OnboardingDeps{
+		Members: service.NewMemberService(st, clock),
+		Invites: service.NewInviteService(st, clock, nil),
+		Auth:    a, Clock: clock,
+	}
 	handler := api.NewRouter(api.Deps{
 		Proto: protoCurrent, MinProto: protoMin,
 		ServerID: serverID, ServerVersion: serverVersion, Logger: log,
-	})
-	// 6. 定期ジョブ(後続タスク)
+	},
+		api.InvitesModule(od),
+		api.AdminMembersModule(od),
+		api.SyncModule(service.NewSyncService(st), a, log),
+		api.ItemsModule(service.NewItemService(st), a, log),
+	)
+
+	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと。ctx の終了で止める)。
+	// st.Close より先に止めるため、defer で完了を待つ。
+	purgeDone := make(chan struct{})
+	go func() {
+		defer close(purgeDone)
+		purgeLoop(ctx, st, clock, log, purgeInterval)
+	}()
+	defer func() { <-purgeDone }()
 
 	rawLn, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
@@ -145,4 +174,26 @@ func printConnectQR(w io.Writer, info ops.ConnectInfo) error {
 	}
 	fmt.Fprintf(w, "\nアプリでこの QR を読み取ってください。\n=====================================================\n\n")
 	return nil
+}
+
+// purgeLoop は削除ジョブを起動直後に 1 回、その後 interval ごとに実行し、ctx の終了で戻る。
+func purgeLoop(ctx context.Context, st *store.Store, clock store.Clock, log *slog.Logger, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		res, err := ops.RunPurge(ctx, st, clock, ops.PurgeConfig{})
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Error("削除ジョブに失敗", "err", err)
+		default:
+			log.Info("削除ジョブを実行しました", "item_versions", res.ItemVersions, "nonces", res.Nonces, "ops_events", res.OpsEvents)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

@@ -16,6 +16,9 @@ import (
 	"gilkaxa/server/internal/ops"
 )
 
+// runFn は start が使う run(時計注入のテストで差し替える)。
+var runFn = run
+
 type syncBuf struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -38,7 +41,7 @@ func start(t *testing.T, dataDir string, extra ...string) *instance {
 	in := &instance{log: &syncBuf{}, stdout: &syncBuf{}}
 	done := make(chan error, 1)
 	env := append([]string{"GILKAXA_PUBLIC_HOST=h.example", "GILKAXA_DATA_DIR=" + dataDir, "GILKAXA_LISTEN_ADDR=127.0.0.1:0"}, extra...)
-	go func() { done <- run(ctx, env, in.log, in.stdout) }()
+	go func() { done <- runFn(ctx, env, in.log, in.stdout) }()
 	in.stop = func() {
 		cancel()
 		select {
