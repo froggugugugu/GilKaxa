@@ -10,9 +10,30 @@ data class KdfParams(val opsLimit: ULong, val memLimitBytes: Long) {
         require(memLimitBytes >= 8192L) { "memLimit は 8192 バイト以上(libsodium の下限)" }
     }
 
+    /**
+     * 方針上の範囲([MIN_OPS_LIMIT]〜[MAX_OPS_LIMIT]、[MIN_MEM_LIMIT_BYTES]〜[MAX_MEM_LIMIT_BYTES])に入っているか。
+     * サーバーが返した `kdf_params` は、鍵導出の前に必ずこれで検査する: 下限は弱いパラメータへの格下げ、
+     * 上限は巨大な値で端末を止める攻撃を防ぐ。
+     */
+    fun isAcceptable(): Boolean = !isBelowPolicyMinimum() && !exceedsPolicyMaximum()
+
+    /** 方針上の下限より弱い(格下げ)。 */
+    fun isBelowPolicyMinimum(): Boolean = opsLimit < MIN_OPS_LIMIT || memLimitBytes < MIN_MEM_LIMIT_BYTES
+
+    /** 方針上の上限を超える(端末を止めうる)。[Kdf.stretch] はこの値を実行しない。 */
+    fun exceedsPolicyMaximum(): Boolean = opsLimit > MAX_OPS_LIMIT || memLimitBytes > MAX_MEM_LIMIT_BYTES
+
     companion object {
         /** 規約(`kdf_params.alg`)上のアルゴリズム名。crypto 以外がプリミティブ名を直書きしないための定数。 */
         const val WIRE_ALG = "argon2id13"
+
+        /** 方針上の下限(libsodium の INTERACTIVE 相当: ops 2 / 64 MiB)。 */
+        const val MIN_OPS_LIMIT: ULong = 2UL
+        const val MIN_MEM_LIMIT_BYTES: Long = 64L * 1024 * 1024
+
+        /** 方針上の上限(ops 10 / 1 GiB)。これを超える値は端末のメモリ・時間を使い切らせる。 */
+        const val MAX_OPS_LIMIT: ULong = 10UL
+        const val MAX_MEM_LIMIT_BYTES: Long = 1024L * 1024 * 1024
 
         val DEFAULT = KdfParams(opsLimit = 3UL, memLimitBytes = 256L * 1024 * 1024)
     }
@@ -57,9 +78,14 @@ object Kdf {
     private val CTX_WRAP = "GKXwrap1".encodeToByteArray()
     private val CTX_AUTH = "GKXauth1".encodeToByteArray()
 
-    /** 1. k1 = Argon2id(P, s, ops, mem) → 32B。重い(メインアプリでのみ実行)。 */
+    /**
+     * 1. k1 = Argon2id(P, s, ops, mem) → 32B。重い(メインアプリでのみ実行)。
+     * 方針上の上限([KdfParams.exceedsPolicyMaximum])を超える [params] は実行せず [IllegalArgumentException]
+     * (サーバーが返す異常な値で端末を止められないための最後の歯止め。下限の検査は呼び出し側が [KdfParams.isAcceptable] で行う)。
+     */
     fun stretch(normalizedPassword: ByteArray, salt: ByteArray, params: KdfParams): ByteArray {
         require(salt.size == SALT_BYTES) { "salt は 16 バイト" }
+        require(!params.exceedsPolicyMaximum()) { "kdf_params が方針上の上限を超える" }
         return Sodium.pwhashArgon2id(normalizedPassword, salt, params.opsLimit, params.memLimitBytes, KEY_BYTES)
             ?: error("Argon2id に失敗(メモリ不足の可能性)")
     }
@@ -77,6 +103,8 @@ object Kdf {
 
     /** 3. AK = BLAKE2b-256(key = SKx, "GKX-AK-v1" ‖ k1)。 */
     fun accountKey(skx: ByteArray, k1: ByteArray): ByteArray {
+        require(skx.size == KEY_BYTES) { "SKx は 32 バイト" } // 空の鍵は「鍵なし BLAKE2b」になるため必ず検査する
+        require(k1.size == KEY_BYTES) { "k1 は 32 バイト" }
         val msg = "GKX-AK-v1".encodeToByteArray() + k1
         try {
             return Sodium.genericHash(msg, KEY_BYTES, skx)
@@ -86,10 +114,15 @@ object Kdf {
     }
 
     /** 4. wrapKey = kdf(AK, id=1, "GKXwrap1")。 */
-    fun wrapKey(ak: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, WRAP_KEY_ID, CTX_WRAP, ak)
+    fun wrapKey(ak: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, WRAP_KEY_ID, CTX_WRAP, key32(ak, "AK"))
 
     /** 4. authSeed = kdf(AK, id=2, "GKXauth1")(account_auth Ed25519 の種)。 */
-    fun authSeed(ak: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, AUTH_SEED_ID, CTX_AUTH, ak)
+    fun authSeed(ak: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, AUTH_SEED_ID, CTX_AUTH, key32(ak, "AK"))
+
+    private fun key32(key: ByteArray, label: String): ByteArray {
+        require(key.size == KEY_BYTES) { "$label は 32 バイト" }
+        return key
+    }
 
     /** 1〜4 をまとめて実行する。中間値(k1 / SKx)はゼロ化する。 */
     fun deriveAccountKeys(
@@ -99,12 +132,28 @@ object Kdf {
         salt: ByteArray,
         params: KdfParams = KdfParams.DEFAULT,
     ): AccountKeys {
-        val k1 = stretch(normalizedPassword, salt, params)
-        val skx = secretKeyX(accountId, secretKey)
-        val ak = accountKey(skx, k1)
-        Wipe.wipe(k1)
-        Wipe.wipe(skx)
-        return AccountKeys(ak, wrapKey(ak), authSeed(ak))
+        var k1: ByteArray? = null
+        var skx: ByteArray? = null
+        var ak: ByteArray? = null
+        var wrap: ByteArray? = null
+        var done = false
+        try {
+            k1 = stretch(normalizedPassword, salt, params)
+            skx = secretKeyX(accountId, secretKey)
+            ak = accountKey(skx, k1)
+            wrap = wrapKey(ak)
+            val keys = AccountKeys(ak, wrap, authSeed(ak))
+            done = true
+            return keys
+        } finally {
+            // 中間値は成功・失敗にかかわらずゼロ化する。途中で失敗したら、できかけの鍵も残さない
+            k1?.let { Wipe.wipe(it) }
+            skx?.let { Wipe.wipe(it) }
+            if (!done) {
+                ak?.let { Wipe.wipe(it) }
+                wrap?.let { Wipe.wipe(it) }
+            }
+        }
     }
 
     // ---- A.2a 復旧コード RC からの導出(Argon2 を使わない。RC は 128 ビット乱数のため) ----
@@ -122,14 +171,26 @@ object Kdf {
     }
 
     /** 2. K_rc_wrap = kdf(RCm, id=1, "GKXrcwr1")。 */
-    fun recoveryWrapKey(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_WRAP_KEY_ID, CTX_RC_WRAP, rcMaster)
+    fun recoveryWrapKey(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_WRAP_KEY_ID, CTX_RC_WRAP, key32(rcMaster, "RCm"))
 
     /** 3. K_rc_auth(Ed25519 の種)= kdf(RCm, id=2, "GKXrcau1")。 */
-    fun recoveryAuthSeed(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_AUTH_SEED_ID, CTX_RC_AUTH, rcMaster)
+    fun recoveryAuthSeed(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_AUTH_SEED_ID, CTX_RC_AUTH, key32(rcMaster, "RCm"))
 
     /** 1〜3 をまとめて実行する。 */
     fun deriveRecoveryKeys(recoveryCode: ByteArray, accountId: String): RecoveryKeys {
         val rcm = recoveryMaster(recoveryCode, accountId)
-        return RecoveryKeys(rcm, recoveryWrapKey(rcm), recoveryAuthSeed(rcm))
+        var wrap: ByteArray? = null
+        var done = false
+        try {
+            wrap = recoveryWrapKey(rcm)
+            val keys = RecoveryKeys(rcm, wrap, recoveryAuthSeed(rcm))
+            done = true
+            return keys
+        } finally {
+            if (!done) {
+                Wipe.wipe(rcm)
+                wrap?.let { Wipe.wipe(it) }
+            }
+        }
     }
 }

@@ -13,7 +13,27 @@ internal data class JsonObject(val fields: Map<String, JsonValue>) : JsonValue
 internal class JsonException(message: String) : Exception(message)
 
 /**
+ * 文字列が整った UTF-16 か(孤立サロゲートが無いか)。孤立サロゲートは UTF-8 にできず、
+ * プラットフォームごとに別のバイト列(置換文字など)になりうるので、保存値にも受信値にも入れない。
+ */
+internal fun isWellFormedUtf16(s: String): Boolean {
+    var i = 0
+    while (i < s.length) {
+        val c = s[i]
+        if (c.isHighSurrogate()) {
+            if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) return false
+            i += 2
+        } else {
+            if (c.isLowSurrogate()) return false
+            i++
+        }
+    }
+    return true
+}
+
+/**
  * 厳密寄りの JSON パーサ / 直列化。信頼できない入力として扱う: 末尾の余分・制御文字・重複キー・深すぎる入れ子は拒否する。
+ * `\u` エスケープは ASCII の 16 進 4 桁だけを受け、結果の文字列に孤立サロゲートが残るものは拒否する(JVM と iOS で同じ結果にする)。
  * 直列化は決定論的(キーは与えた順、非 ASCII はそのまま出力)。
  */
 internal object Json {
@@ -163,7 +183,11 @@ internal object Json {
                 val c = peek()
                 i++
                 when {
-                    c == '"' -> return sb.toString()
+                    c == '"' -> {
+                        val out = sb.toString()
+                        if (!isWellFormedUtf16(out)) fail("孤立サロゲート")
+                        return out
+                    }
                     c.code < 0x20 -> fail("文字列内の制御文字")
                     c == '\\' -> {
                         when (val e = peek()) {
@@ -175,7 +199,17 @@ internal object Json {
                             'f' -> sb.append('\u000C')
                             'u' -> {
                                 if (i + 5 > s.length) fail("\\u が途中で終わった")
-                                val code = s.substring(i + 1, i + 5).toIntOrNull(16) ?: fail("不正な \\u")
+                                var code = 0
+                                for (k in 1..4) {
+                                    // toInt(16) / digitToInt は符号や全角数字も受けるので使わない
+                                    val d = when (val h = s[i + k]) {
+                                        in '0'..'9' -> h - '0'
+                                        in 'a'..'f' -> h - 'a' + 10
+                                        in 'A'..'F' -> h - 'A' + 10
+                                        else -> fail("不正な \\u")
+                                    }
+                                    code = (code shl 4) or d
+                                }
                                 sb.append(code.toChar())
                                 i += 4
                             }

@@ -48,8 +48,17 @@ object SealedBox {
 
 /** X25519(`crypto_scalarmult`)。RFC 7748 のベクタで検証済み。 */
 object X25519 {
-    fun scalarMultBase(secretKey: ByteArray): ByteArray = Sodium.scalarmultBase(secretKey)
+    const val KEY_BYTES = 32
+
+    fun scalarMultBase(secretKey: ByteArray): ByteArray {
+        require(secretKey.size == KEY_BYTES) { "secretKey は 32 バイト" } // 短い配列は libsodium が領域外を読む
+        return Sodium.scalarmultBase(secretKey)
+    }
 
     /** 低位数の点などで共有秘密が 0 になる場合は IllegalStateException。 */
-    fun scalarMult(secretKey: ByteArray, publicKey: ByteArray): ByteArray = Sodium.scalarmult(secretKey, publicKey)
+    fun scalarMult(secretKey: ByteArray, publicKey: ByteArray): ByteArray {
+        require(secretKey.size == KEY_BYTES) { "secretKey は 32 バイト" }
+        require(publicKey.size == KEY_BYTES) { "publicKey は 32 バイト" }
+        return Sodium.scalarmult(secretKey, publicKey)
+    }
 }

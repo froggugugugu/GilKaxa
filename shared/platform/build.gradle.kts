@@ -1,3 +1,15 @@
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
 }
@@ -45,4 +57,59 @@ val hostLib: String = (findProperty("gkx.sodium.path") as String?)
     }
 tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
+}
+
+// iOS の SPKI 固定を実 Darwin エンジンで検証する(PinnedTlsIosServerTest)。iOS のテストは同一プロセスに TLS サーバーを
+// 立てられないので、シミュレータのテストの直前にホスト側(この Gradle の JVM)で自己署名の HTTPS サーバーを起動し、
+// URL と SPKI 指紋を環境変数で渡す。シミュレータはホストのループバックを共有する。外部ネットワークは使わない。
+// 指紋の計算(SHA-256)はビルドスクリプト内だけ(製品コードではない。製品側は shared/crypto を使う)。
+var pinTestServer: HttpsServer? = null
+
+val stopPinTestServer = tasks.register("stopPinTestServer") {
+    doLast {
+        pinTestServer?.stop(0)
+        pinTestServer = null
+    }
+}
+
+tasks.withType<KotlinNativeSimulatorTest>().configureEach {
+    finalizedBy(stopPinTestServer) // テストが失敗しても止める
+    doFirst {
+        val dir = temporaryDir.also { it.deleteRecursively(); it.mkdirs() }
+        val ks = dir.resolve("server.p12")
+        val pass = "changeit" // テスト用の使い捨て鍵ストア(毎回作り直す)
+        val proc = ProcessBuilder(
+            File(System.getProperty("java.home"), "bin/keytool").absolutePath,
+            "-genkeypair", "-alias", "s", "-keyalg", "EC", "-groupname", "secp256r1",
+            "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+            "-validity", "2", "-storetype", "PKCS12", "-keystore", ks.absolutePath, "-storepass", pass,
+        ).redirectErrorStream(true).start()
+        val out = proc.inputStream.readBytes().decodeToString()
+        check(proc.waitFor(60, TimeUnit.SECONDS) && proc.exitValue() == 0) { "keytool failed: $out" }
+        val store = KeyStore.getInstance("PKCS12").apply { ks.inputStream().use { load(it, pass.toCharArray()) } }
+        val spki = store.getCertificate("s").publicKey.encoded
+        val fingerprint = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(spki))
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+            .apply { init(store, pass.toCharArray()) }
+        val ctx = SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
+        val server = HttpsServer.create(
+            InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0,
+        ).apply {
+            httpsConfigurator = HttpsConfigurator(ctx)
+            createContext("/ping") { ex ->
+                val body = "pong".toByteArray()
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        pinTestServer?.stop(0)
+        pinTestServer = server
+        // simctl は SIMCTL_CHILD_ を外して子プロセスへ渡す。プラグインが接頭辞を足す版でも届くよう両方の名前で渡す
+        // (テスト側は GKX_TLS_URL / SIMCTL_CHILD_GKX_TLS_URL のどちらでも読む)。
+        for (prefix in listOf("", "SIMCTL_CHILD_")) {
+            environment("${prefix}GKX_TLS_URL", "https://127.0.0.1:${server.address.port}/ping")
+            environment("${prefix}GKX_TLS_FP", fingerprint)
+        }
+    }
 }

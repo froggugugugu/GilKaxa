@@ -10,6 +10,7 @@ import com.sun.jna.Native
  */
 private interface LibSodium : Library {
     fun sodium_init(): Int
+    fun sodium_version_string(): String
     fun crypto_pwhash(out: ByteArray, outlen: Long, passwd: ByteArray, passwdlen: Long, salt: ByteArray, opslimit: Long, memlimit: Long, alg: Int): Int
     fun crypto_pwhash_str_verify(str: String, passwd: ByteArray, passwdlen: Long): Int
     fun crypto_pwhash_alg_argon2id13(): Int
@@ -35,20 +36,37 @@ private interface LibSodium : Library {
     fun sodium_unpad(unpaddedLenP: LongArray, buf: ByteArray, paddedLen: Long, blockSize: Long): Int
 }
 
+/**
+ * 読み込んだ libsodium の版の検査。明示のパス指定([explicitPath])が無いときはシステムの検索パスから読むので、
+ * 自前ビルドの版([EXPECTED_SODIUM_VERSION])と違うライブラリ(古い版・差し替えられたもの)なら失敗にする。
+ * 明示のパス指定があるときは、指定した側の責任として版の違いを許す。
+ */
+internal fun checkSodiumVersion(explicitPath: String?, actualVersion: String?) {
+    if (explicitPath != null) return
+    check(actualVersion == EXPECTED_SODIUM_VERSION) {
+        "システムの libsodium の版が期待と違う(期待 $EXPECTED_SODIUM_VERSION、実際 $actualVersion)。" +
+            "gkx.sodium.path か GKX_SODIUM_LIB で自前ビルドのライブラリを指定すること"
+    }
+}
+
 internal actual object Sodium {
     /**
      * ライブラリの場所: システムプロパティ `gkx.sodium.path`(絶対パス)> 環境変数 GKX_SODIUM_LIB > JNA の検索パスの "sodium"。
      * 本実装では JAR 内に同梱して一時ディレクトリへ展開した絶対パスを渡す形にする想定(S-1b.md 参照)。
+     * パス未指定でシステムのライブラリを読んだ場合は版を照合する([checkSodiumVersion])。
      */
     private val lib: LibSodium by lazy {
-        val path = System.getProperty("gkx.sodium.path") ?: System.getenv("GKX_SODIUM_LIB") ?: "sodium"
-        val l = Native.load(path, LibSodium::class.java)
+        val explicit = System.getProperty("gkx.sodium.path") ?: System.getenv("GKX_SODIUM_LIB")
+        val l = Native.load(explicit ?: "sodium", LibSodium::class.java)
+        checkSodiumVersion(explicit, l.sodium_version_string())
         check(l.sodium_init() >= 0) { "sodium_init 失敗" }
         l
     }
     private val ALG_ARGON2ID13 get() = lib.crypto_pwhash_alg_argon2id13()
 
     actual fun init() { lib }
+
+    actual fun versionString(): String = lib.sodium_version_string()
 
     actual fun pwhashArgon2id(password: ByteArray, salt: ByteArray, opsLimit: ULong, memLimit: Long, outLen: Int): ByteArray? {
         val out = ByteArray(outLen)
@@ -82,7 +100,9 @@ internal actual object Sodium {
         if (cipher.size < 16) return null
         val m = ByteArray(cipher.size - 16)
         val rc = lib.crypto_aead_xchacha20poly1305_ietf_decrypt(m, null, null, cipher, cipher.size.toLong(), ad, ad.size.toLong(), nonce, key)
-        return if (rc == 0) m else null
+        if (rc == 0) return m
+        memzero(m)
+        return null
     }
 
     actual fun boxKeypair(): SodiumKeyPair {
@@ -106,7 +126,9 @@ internal actual object Sodium {
     actual fun boxSealOpen(sealed: ByteArray, publicKey: ByteArray, secretKey: ByteArray): ByteArray? {
         if (sealed.size < 48) return null
         val m = ByteArray(sealed.size - 48)
-        return if (lib.crypto_box_seal_open(m, sealed, sealed.size.toLong(), publicKey, secretKey) == 0) m else null
+        if (lib.crypto_box_seal_open(m, sealed, sealed.size.toLong(), publicKey, secretKey) == 0) return m
+        memzero(m)
+        return null
     }
 
     actual fun scalarmult(n: ByteArray, p: ByteArray): ByteArray {
@@ -164,10 +186,14 @@ internal actual object Sodium {
 
     actual fun pad(data: ByteArray, blockSize: Int): ByteArray {
         val max = data.size + blockSize
-        val buf = data.copyOf(max)
-        val len = LongArray(1)
-        check(lib.sodium_pad(len, buf, data.size.toLong(), blockSize.toLong(), max.toLong()) == 0)
-        return buf.copyOf(len[0].toInt())
+        val buf = data.copyOf(max) // 平文の複製。成功・失敗にかかわらずゼロ化する
+        try {
+            val len = LongArray(1)
+            check(lib.sodium_pad(len, buf, data.size.toLong(), blockSize.toLong(), max.toLong()) == 0)
+            return buf.copyOf(len[0].toInt())
+        } finally {
+            memzero(buf)
+        }
     }
 
     actual fun unpad(padded: ByteArray, blockSize: Int): ByteArray? {

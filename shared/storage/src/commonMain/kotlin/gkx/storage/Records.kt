@@ -1,5 +1,7 @@
 package gkx.storage
 
+import gkx.domain.SeqOwner
+
 /**
  * storage 内の最小の値型。暗号文(BLOB)・版・ID だけを持ち、復号は上位層の責務。
  * T33 で `domain` の型(VaultId / ItemId / 暗号文ラッパー等)が決まったら、そちらに寄せる。
@@ -67,4 +69,11 @@ class OutboxEntry(
     val lastError: String?,
 )
 
-class StorageException(message: String) : Exception(message)
+open class StorageException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * 保存しようとした版の seq を、別の (保管庫, アイテム, 版) がすでに使っている。
+ * seq はサーバー全体で一意なので、サーバーが履歴を作り替えた疑いがある(ロールバック警告として扱う)。既存の行は変更しない。
+ */
+class SeqConflictException(val seq: Long, val existing: SeqOwner) :
+    StorageException("seq $seq は別の版がすでに使っている")

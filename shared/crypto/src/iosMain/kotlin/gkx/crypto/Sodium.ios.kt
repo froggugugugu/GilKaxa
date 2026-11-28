@@ -42,6 +42,8 @@ import libsodium.sodium_init
 import libsodium.sodium_memzero
 import libsodium.sodium_pad
 import libsodium.sodium_unpad
+import libsodium.sodium_version_string
+import kotlinx.cinterop.toKString
 
 /** ByteArray を固定してポインタを渡す。空配列は 1 バイトのダミー領域を渡す(addressOf(0) の範囲外を避ける)。 */
 private inline fun <R> ByteArray.ptr(block: (CPointer<UByteVar>) -> R): R =
@@ -51,9 +53,16 @@ private inline fun <R> ByteArray.ptr(block: (CPointer<UByteVar>) -> R): R =
 private fun ByteArray.u(): ULong = size.toULong()
 
 internal actual object Sodium {
-    private val ready by lazy { check(sodium_init() >= 0) { "sodium_init 失敗" } }
+    private val ready by lazy {
+        // 静的リンクなので版は固定のはず。ビルド物の取り違えを検出する
+        val v = sodium_version_string()?.toKString()
+        check(v == EXPECTED_SODIUM_VERSION) { "libsodium の版が期待と違う(期待 $EXPECTED_SODIUM_VERSION、実際 $v)" }
+        check(sodium_init() >= 0) { "sodium_init 失敗" }
+    }
 
     actual fun init() { ready }
+
+    actual fun versionString(): String = sodium_version_string()?.toKString() ?: ""
 
     actual fun pwhashArgon2id(password: ByteArray, salt: ByteArray, opsLimit: ULong, memLimit: Long, outLen: Int): ByteArray? {
         ready
@@ -111,7 +120,9 @@ internal actual object Sodium {
         val rc = m.ptr { mp -> cipher.ptr { c -> ad.ptr { a -> nonce.ptr { n -> key.ptr { k ->
             crypto_aead_xchacha20poly1305_ietf_decrypt(mp, null, null, c, cipher.u(), a, ad.u(), n, k)
         } } } } }
-        return if (rc == 0) m else null
+        if (rc == 0) return m
+        memzero(m)
+        return null
     }
 
     actual fun boxKeypair(): SodiumKeyPair {
@@ -142,7 +153,9 @@ internal actual object Sodium {
         val rc = m.ptr { mp -> sealed.ptr { c -> publicKey.ptr { pk -> secretKey.ptr { sk ->
             crypto_box_seal_open(mp, c, sealed.u(), pk, sk)
         } } } }
-        return if (rc == 0) m else null
+        if (rc == 0) return m
+        memzero(m)
+        return null
     }
 
     actual fun scalarmult(n: ByteArray, p: ByteArray): ByteArray {
@@ -216,13 +229,17 @@ internal actual object Sodium {
     actual fun pad(data: ByteArray, blockSize: Int): ByteArray {
         ready
         val max = data.size + blockSize
-        val buf = data.copyOf(max)
-        val len = memScoped {
-            val l = alloc<ULongVar>()
-            check(buf.ptr { b -> sodium_pad(l.ptr.reinterpret(), b, data.u(), blockSize.convert(), max.convert()) } == 0)
-            l.value.toInt()
+        val buf = data.copyOf(max) // 平文の複製。成功・失敗にかかわらずゼロ化する
+        try {
+            val len = memScoped {
+                val l = alloc<ULongVar>()
+                check(buf.ptr { b -> sodium_pad(l.ptr.reinterpret(), b, data.u(), blockSize.convert(), max.convert()) } == 0)
+                l.value.toInt()
+            }
+            return buf.copyOf(len)
+        } finally {
+            memzero(buf)
         }
-        return buf.copyOf(len)
     }
 
     actual fun unpad(padded: ByteArray, blockSize: Int): ByteArray? {

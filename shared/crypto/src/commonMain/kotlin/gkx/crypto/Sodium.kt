@@ -5,11 +5,17 @@ package gkx.crypto
  * 実装は JVM = JNA(`libsodium.dylib` / `.so`)、iOS = cinterop(`libsodium.a` を静的リンク)。暗号処理は libsodium の呼び出しのみ。
  * 失敗の扱い: 検証・復号系は null / false、それ以外の想定外エラーは IllegalStateException。
  */
+/** 自前ビルドして同梱する libsodium の版(`native/build-libsodium.sh` の VERSION と同じ)。 */
+internal const val EXPECTED_SODIUM_VERSION = "1.0.22"
+
 internal class SodiumKeyPair(val publicKey: ByteArray, val secretKey: ByteArray)
 
 internal expect object Sodium {
     /** sodium_init。複数回呼んでよい。 */
     fun init()
+
+    /** sodium_version_string(読み込んだ libsodium の版)。 */
+    fun versionString(): String
 
     // crypto_pwhash(Argon2id 1.3)。出力 outLen は 16 以上、salt は 16B。
     fun pwhashArgon2id(password: ByteArray, salt: ByteArray, opsLimit: ULong, memLimit: Long, outLen: Int): ByteArray?

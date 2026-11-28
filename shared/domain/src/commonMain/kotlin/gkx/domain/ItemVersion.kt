@@ -17,9 +17,13 @@ class ItemVersion(
     /** 順序比較用の印。時刻が不明なら 0(seq だけで決まる)。 */
     val stamp: VersionStamp get() = VersionStamp(createdAt ?: 0L, seq)
 
+    /**
+     * 同一性は version / seq / deleted / blob だけで決める。[authorMember] と [createdAt] は経路によって欠ける
+     * (409 の latest やローカル保存からの復元)ので、含めると同じ版の再配信を「内容違い」と誤判定する。
+     */
     override fun equals(other: Any?): Boolean =
         other is ItemVersion && version == other.version && seq == other.seq && deleted == other.deleted &&
-            authorMember == other.authorMember && createdAt == other.createdAt && blob.contentEquals(other.blob)
+            blob.contentEquals(other.blob)
 
     override fun hashCode(): Int = (version.hashCode() * 31 + seq.hashCode()) * 31 + blob.contentHashCode()
 

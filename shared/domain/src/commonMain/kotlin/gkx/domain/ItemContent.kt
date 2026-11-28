@@ -8,7 +8,7 @@ enum class ItemType(val wire: String) {
 
 /**
  * アイテムの平文(暗号化の入力 / 復号の出力)。保存値そのもの。表示用の加工は [ItemDisplay] が別の値として作る(保存値は変えない)。
- * `toString` は秘密を出さない(ログ混入の防止)。
+ * `toString` は中身を一切出さない(アイテム名も伏せる。ログ混入の防止。ARCH §12.2)。
  */
 sealed interface ItemContent {
     val type: ItemType
@@ -23,7 +23,7 @@ data class LoginItem(
     val notes: String? = null,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.LOGIN
-    override fun toString(): String = "LoginItem(name=$name, <redacted>)"
+    override fun toString(): String = "LoginItem(<redacted>)"
 }
 
 data class SecureNoteItem(
@@ -31,7 +31,7 @@ data class SecureNoteItem(
     val body: String,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.SECURE_NOTE
-    override fun toString(): String = "SecureNoteItem(name=$name, <redacted>)"
+    override fun toString(): String = "SecureNoteItem(<redacted>)"
 }
 
 /** 復号結果。失敗は例外にせず理由で返す(入れ替え・改ざんを呼び出し側が警告に使う)。 */
@@ -76,6 +76,8 @@ object ItemSchema {
         val errors = mutableListOf<String>()
         fun limit(label: String, v: String?, max: Int) {
             if (v != null && v.length > max) errors += "$label が長すぎる(最大 $max)"
+            // 孤立サロゲートは UTF-8 にできない(置換されて別の平文になる)ので保存させない
+            if (v != null && !isWellFormedUtf16(v)) errors += "$label に不正な文字(孤立サロゲート)"
         }
         if (content.name.isBlank()) errors += "name が空"
         limit("name", content.name, MAX_NAME)

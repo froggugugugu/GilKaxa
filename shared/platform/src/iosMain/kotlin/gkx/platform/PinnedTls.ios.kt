@@ -16,6 +16,8 @@ import kotlinx.cinterop.get
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.CoreFoundation.CFDataRef
+import platform.CoreFoundation.CFRelease
+import platform.Security.SecTrustRef
 import platform.Foundation.NSData
 import platform.Foundation.serverTrust
 import platform.Foundation.NSURLAuthenticationMethodServerTrust
@@ -52,8 +54,12 @@ private fun NSData.toByteArray(): ByteArray = if (length.toInt() == 0) ByteArray
  */
 internal fun spkiFingerprintOf(cert: SecCertificateRef, sha256: Sha256): String? {
     val key = SecCertificateCopyKey(cert) ?: return null
-    val rep: CFDataRef = SecKeyCopyExternalRepresentation(key, null) ?: return null
-    val raw = (CFBridgingRelease(rep) as NSData).toByteArray()
+    val rep: CFDataRef? = try {
+        SecKeyCopyExternalRepresentation(key, null)
+    } finally {
+        CFRelease(key) // Copy 規則: 呼び出し側が解放する
+    }
+    val raw = (CFBridgingRelease(rep ?: return null) as NSData).toByteArray()
     if (raw.size != 65 || raw[0] != 0x04.toByte()) return null
     return Base64.encode(sha256.digest(P256_SPKI_PREFIX + raw))
 }
@@ -71,23 +77,46 @@ fun spkiFingerprintFromCertificateDer(der: ByteArray, sha256: Sha256): String? {
     return fp
 }
 
-internal actual fun createPinnedHook(expectedFingerprint: String, sha256: Sha256, onMismatch: () -> Unit): TlsHook =
+/** サーバー認証チャレンジへの応答。 */
+internal enum class PinDecision {
+    /** 指紋が一致。システム CA の評価結果に関係なく受け入れる。 */
+    ACCEPT,
+
+    /** 指紋が不一致、または検証できない(証明書が取れない・P-256 でない)。接続を拒否する。 */
+    REJECT,
+
+    /** サーバー証明書の検証ではないチャレンジ(HTTP 認証など)。OS の既定の処理に任せる(資格情報は渡さない)。 */
+    NOT_SERVER_TRUST,
+}
+
+/**
+ * チャレンジの判定(純粋な関数。テストは `SecTrust` を証明書 DER から組み立てて直接検査する)。
+ * サーバー証明書の検証([NSURLAuthenticationMethodServerTrust])で [trust] が取れないときは [PinDecision.REJECT]:
+ * 既定の処理(システム CA での検証)に落とすと、固定した鍵以外のサーバーを受け入れてしまう。
+ */
+internal fun decidePin(authenticationMethod: String?, trust: SecTrustRef?, expectedFingerprint: String, sha256: Sha256): PinDecision {
+    if (authenticationMethod != NSURLAuthenticationMethodServerTrust) return PinDecision.NOT_SERVER_TRUST
+    if (trust == null) return PinDecision.REJECT
+    val leaf = SecTrustGetCertificateAtIndex(trust, 0)
+    val actual = leaf?.let { spkiFingerprintOf(it, sha256) }
+    return if (actual != null && actual == expectedFingerprint) PinDecision.ACCEPT else PinDecision.REJECT
+}
+
+internal actual fun createPinnedHook(expectedFingerprint: String, sha256: Sha256, onVerified: (matched: Boolean) -> Unit): TlsHook =
     DarwinEngineHook {
         handleChallenge { _, _, challenge, completionHandler ->
             val space = challenge.protectionSpace
             val trust = space.serverTrust
-            if (space.authenticationMethod != NSURLAuthenticationMethodServerTrust || trust == null) {
-                completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
-            } else {
-                val leaf = SecTrustGetCertificateAtIndex(trust, 0)
-                val actual = leaf?.let { spkiFingerprintOf(it, sha256) }
-                if (actual != null && actual == expectedFingerprint) {
-                    // 指紋が一致したら、システム CA の評価結果に関係なく受け入れる
+            when (decidePin(space.authenticationMethod, trust, expectedFingerprint, sha256)) {
+                PinDecision.ACCEPT -> {
+                    onVerified(true)
                     completionHandler(NSURLSessionAuthChallengeUseCredential, NSURLCredential.credentialForTrust(trust))
-                } else {
-                    onMismatch()
+                }
+                PinDecision.REJECT -> {
+                    onVerified(false)
                     completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, null)
                 }
+                PinDecision.NOT_SERVER_TRUST -> completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, null)
             }
         }
     }

@@ -3,6 +3,7 @@ package gkx.storage
 import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
+import gkx.domain.SeqOwner
 import gkx.storage.db.StorageDb
 
 /**
@@ -44,9 +45,31 @@ class LocalDb private constructor(
 
     // --- アイテムの版(履歴を全保持) ---
 
-    /** 同じ (vault, item, version) があれば置き換える。 */
-    fun putItemVersion(r: ItemVersionRecord) =
-        q.insertItemVersion(r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt)
+    /**
+     * 同じ (vault, item, version) があれば置き換える(同じ内容の再保存は冪等)。
+     * [ItemVersionRecord.seq] を別の (vault, item, version) がすでに使っていれば [SeqConflictException] で、
+     * 既存の行は消さない・変えない(トランザクション内なら全体が巻き戻る)。
+     */
+    fun putItemVersion(r: ItemVersionRecord): Unit = db.transaction {
+        r.seq?.let { requireSeqFree(it, r.vaultId, r.itemId, r.version) }
+        if (q.countItemVersion(r.vaultId, r.itemId, r.version).executeAsOne() > 0) {
+            q.updateItemVersion(r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.vaultId, r.itemId, r.version)
+        } else {
+            q.insertItemVersion(r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt)
+        }
+    }
+
+    /**
+     * その seq を持つローカルの版(無ければ null)。seq は保管庫をまたいで一意。
+     * 受信した版を適用する前に `RollbackDetector.checkSeqReuse` に渡して、seq の使い回しを検出する。
+     */
+    fun seqOwner(seq: Long): SeqOwner? =
+        q.selectItemVersionBySeq(seq) { v, i, ver -> SeqOwner(v, i, ver) }.executeAsOneOrNull()
+
+    private fun requireSeqFree(seq: Long, vaultId: String, itemId: String, version: Long) {
+        val owner = seqOwner(seq) ?: return
+        if (owner.vaultId != vaultId || owner.itemId != itemId || owner.version != version) throw SeqConflictException(seq, owner)
+    }
 
     fun itemHistory(vaultId: String, itemId: String): List<ItemVersionRecord> =
         q.selectItemVersions(vaultId, itemId, ::toItem).executeAsList()
@@ -58,9 +81,11 @@ class LocalDb private constructor(
     fun latestItems(vaultId: String): List<ItemVersionRecord> =
         q.selectLatestVersionsInVault(vaultId, ::toItem).executeAsList()
 
-    /** 送信が通ったローカル版にサーバー採番の seq を確定させる。 */
-    fun confirmItemSeq(vaultId: String, itemId: String, version: Long, seq: Long) =
+    /** 送信が通ったローカル版にサーバー採番の seq を確定させる。seq を別の版が使っていれば [SeqConflictException]。 */
+    fun confirmItemSeq(vaultId: String, itemId: String, version: Long, seq: Long): Unit = db.transaction {
+        requireSeqFree(seq, vaultId, itemId, version)
         q.confirmItemVersionSeq(seq, vaultId, itemId, version)
+    }
 
     // --- 同期状態 ---
 
@@ -85,7 +110,10 @@ class LocalDb private constructor(
     companion object {
         /**
          * DB を開く。新規ならスキーマを作り、古ければ前進マイグレーションする。
-         * マイグレーション前に `VACUUM INTO` で [backupPathFor] (旧版) のパスへ複製を作る(複製先は未存在であること)。
+         * マイグレーション前に `VACUUM INTO` で [backupPathFor] (旧版) のパスへ複製を作る。
+         * そのパスに作れないとき(前回の移行が失敗して複製が残っている場合など)は、`<パス>.1`、`<パス>.2` … と
+         * 空いている名前に作る(古い複製は上書きも再利用もしない: 失敗後に旧版で使い続けた分が入っていないため)。
+         * 実際に作った先は [migrationBackupPath]。[MAX_BACKUP_ATTEMPTS] 回とも作れなければ [StorageException] で、移行はしない。
          * DB の版が [schema] より新しい場合は [StorageException](ダウングレードはしない)。
          */
         fun open(
@@ -108,9 +136,7 @@ class LocalDb private constructor(
                     throw StorageException("DB の版($current)がアプリの対応版(${schema.version})より新しい")
                 }
                 if (current < schema.version) {
-                    val path = backupPathFor(current)
-                    driver.execute(null, "VACUUM INTO '${path.replace("'", "''")}'", 0).value
-                    backup = path
+                    backup = backupBeforeMigration(driver, backupPathFor(current))
                     db.transaction {
                         schema.migrate(driver, current, schema.version).value
                         q.upsertSchemaVersion(schema.version)
@@ -119,6 +145,24 @@ class LocalDb private constructor(
             }
             q.ensureSyncState()
             return LocalDb(driver, db, backup)
+        }
+
+        /** 移行前の複製を作る先を探す回数(基本のパス + 連番)。 */
+        const val MAX_BACKUP_ATTEMPTS = 16
+
+        private fun backupBeforeMigration(driver: SqlDriver, basePath: String): String {
+            var last: Exception? = null
+            for (n in 0 until MAX_BACKUP_ATTEMPTS) {
+                val path = if (n == 0) basePath else "$basePath.$n"
+                try {
+                    // VACUUM INTO は複製先が既存だと失敗する(上書きしない)
+                    driver.execute(null, "VACUUM INTO '${path.replace("'", "''")}'", 0).value
+                    return path
+                } catch (e: Exception) {
+                    last = e
+                }
+            }
+            throw StorageException("移行前の複製を作れない(移行は行っていない)", last)
         }
 
         private fun hasTable(driver: SqlDriver, name: String): Boolean =

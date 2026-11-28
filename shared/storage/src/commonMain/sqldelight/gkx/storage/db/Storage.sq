@@ -44,6 +44,7 @@ CREATE TABLE item_version (
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (vault_id, item_id, version)
 );
+-- seq はサーバー全体で一意。衝突は例外にする(INSERT OR REPLACE は使わない: 衝突した既存の行を黙って消すため)。
 CREATE UNIQUE INDEX item_version_seq ON item_version (seq);
 
 -- 同期状態。1 行だけ(id = 1)。cursor = 最後に適用した change_log.seq。
@@ -70,6 +71,7 @@ CREATE TABLE outbox (
 selectSchemaVersion:
 SELECT version FROM schema_version WHERE id = 1;
 
+-- 以下の OR REPLACE は、一意制約が主キーだけの表に限る(主キー以外の一意索引を足すときは OR REPLACE をやめること)。
 upsertSchemaVersion:
 INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?);
 
@@ -94,9 +96,21 @@ INSERT OR REPLACE INTO vault_key_wrap (vault_id, member_id, key_generation, wrap
 selectKeyWraps:
 SELECT * FROM vault_key_wrap WHERE vault_id = ? AND member_id = ? ORDER BY key_generation;
 
+-- 版の保存は LocalDb.putItemVersion が「seq の持ち主の確認 → 既存なら UPDATE、無ければ INSERT」を 1 トランザクションで行う。
+-- OR REPLACE は一意索引 item_version_seq の衝突でも既存の行(別アイテムの最新版など)を消すので使わない。
 insertItemVersion:
-INSERT OR REPLACE INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at)
+INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+updateItemVersion:
+UPDATE item_version SET seq = ?, blob = ?, deleted = ?, author_member = ?, created_at = ?
+WHERE vault_id = ? AND item_id = ? AND version = ?;
+
+countItemVersion:
+SELECT COUNT(*) FROM item_version WHERE vault_id = ? AND item_id = ? AND version = ?;
+
+selectItemVersionBySeq:
+SELECT vault_id, item_id, version FROM item_version WHERE seq = ?;
 
 selectItemVersions:
 SELECT * FROM item_version WHERE vault_id = ? AND item_id = ? ORDER BY version;

@@ -13,7 +13,9 @@ class PinMismatchException(message: String) : CertificateException(message), Pin
 fun spkiFingerprintBase64(cert: X509Certificate, sha256: Sha256): String =
     Base64.getEncoder().encodeToString(sha256.digest(cert.publicKey.encoded))
 
-internal actual fun createPinnedHook(expectedFingerprint: String, sha256: Sha256, onMismatch: () -> Unit): TlsHook {
+/** JVM は不一致を [PinMismatchException](原因連鎖)で伝えるので、[onVerified] は使わない(リクエスト単位で判別できる)。 */
+@Suppress("UNUSED_PARAMETER")
+internal actual fun createPinnedHook(expectedFingerprint: String, sha256: Sha256, onVerified: (matched: Boolean) -> Unit): TlsHook {
     val expected = expectedFingerprint
     val tm = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
@@ -23,7 +25,6 @@ internal actual fun createPinnedHook(expectedFingerprint: String, sha256: Sha256
             val leaf = chain.firstOrNull()
             val actual = leaf?.let { spkiFingerprintBase64(it, sha256) }
             if (actual == null || actual != expected) { // 指紋は公開値なので通常の比較でよい
-                onMismatch()
                 throw PinMismatchException("サーバー証明書の指紋が固定値と一致しない")
             }
         }

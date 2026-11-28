@@ -10,7 +10,24 @@ enum class SyncAction { APPLY, WARN_ROLLBACK }
 object RollbackDetector {
     fun check(knownItemVersion: Long, knownCursor: Long, receivedVersion: Long, receivedSeq: Long): SyncAction =
         if (receivedVersion < knownItemVersion || receivedSeq < knownCursor) SyncAction.WARN_ROLLBACK else SyncAction.APPLY
+
+    /**
+     * seq の使い回しの検査。seq はサーバー全体で一意(保管庫をまたぐ)なので、受信した版の seq を
+     * 別の (保管庫, アイテム, 版) がすでに使っていたら、サーバーが履歴を作り替えている。適用せず警告する。
+     *
+     * [ItemHistory] は 1 アイテム分しか見えないので、保管庫・アイテムをまたぐ重複は呼び出し側が
+     * ローカル DB から [owner](その seq を持つ既存の版。無ければ null)を引いて渡す。
+     * 戻り値が null なら使い回しではない(続けて [ItemHistory.offer] に渡す)。
+     */
+    fun checkSeqReuse(owner: SeqOwner?, vaultId: String, itemId: String, version: Long, seq: Long): ApplyOutcome.RollbackWarning? {
+        if (owner == null) return null
+        if (owner.vaultId == vaultId && owner.itemId == itemId && owner.version == version) return null
+        return ApplyOutcome.RollbackWarning("seq $seq は別の版がすでに使っている(受信 v$version、既存 v${owner.version})")
+    }
 }
+
+/** ある seq をすでに使っているローカルの版。 */
+data class SeqOwner(val vaultId: String, val itemId: String, val version: Long)
 
 sealed interface ApplyOutcome {
     /** 履歴に追加した。呼び出し側はカーソルを [ItemVersion.seq] へ進める。 */
@@ -19,7 +36,7 @@ sealed interface ApplyOutcome {
     /** 既に適用済みの同じ版(再配信)。何もしない。 */
     data object Duplicate : ApplyOutcome
 
-    /** 逆行・同じ版番号で内容違い。適用しない。警告を出す。 */
+    /** 逆行・同じ版番号で内容違い・seq の使い回し。適用しない。警告を出す。 */
     data class RollbackWarning(val reason: String) : ApplyOutcome
 }
 
@@ -46,6 +63,11 @@ class ItemHistory {
         if (same != null) {
             return if (same == received) ApplyOutcome.Duplicate
             else ApplyOutcome.RollbackWarning("版 ${received.version} が既知と異なる内容で再配信された")
+        }
+        // 同じアイテムの別の版が同じ seq を持つことはない(seq はサーバー全体で一意)。
+        // 別のアイテム・保管庫との重複は RollbackDetector.checkSeqReuse(呼び出し側が DB を引く)。
+        versions.firstOrNull { it.seq == received.seq }?.let {
+            return ApplyOutcome.RollbackWarning("seq ${received.seq} は版 ${it.version} がすでに使っている(受信 v${received.version})")
         }
         // 逆行の基準はサーバーの seq。自分より新しい seq で先に取り込んだ版(409 の最新など)は逆行の証拠にしない。
         return when (RollbackDetector.check(knownVersionBefore(received.seq), cursor, received.version, received.seq)) {
