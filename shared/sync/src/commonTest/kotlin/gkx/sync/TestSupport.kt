@@ -8,6 +8,14 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 
 const val VAULT = "de10f9a2-68dc-4998-8203-b3b80f5dbfb7"
 
+/** テスト用のアイテム ID(正規形の UUID)。 */
+fun item(n: Int): String = "00000000-0000-4000-8000-" + n.toString().padStart(12, '0')
+val I1 = item(1)
+val I2 = item(2)
+
+/** 端末名から決まるメンバー ID(模擬サーバーが `author_member` に入れる)。 */
+fun memberOf(device: String): String = "00000000-0000-4000-9000-" + (device.hashCode() and 0x7fffffff).toString(16).padStart(12, '0')
+
 fun hex(s: String): ByteArray = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 fun ByteArray.toHex(): String = joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
@@ -40,7 +48,17 @@ object FakeBlob {
     fun text(blob: ByteArray): String = blob.decodeToString().substringBeforeLast("@v")
 }
 
-val FakeRebaser = PayloadRebaser { change, newVersion -> FakeBlob.seal(FakeBlob.text(change.payload), newVersion) }
+val FakeRebaser = PayloadRebaser { change, newVersion -> RebaseResult.Rebased(FakeBlob.seal(FakeBlob.text(change.payload), newVersion)) }
+
+/** ロック中([locked] = true)は作り直せない rebaser。呼ばれた回数も数える。 */
+class LockableRebaser : PayloadRebaser {
+    var locked = false
+    var calls = 0
+    override fun rebase(change: PendingChange, newVersion: Long): RebaseResult {
+        calls++
+        return if (locked) RebaseResult.Locked else FakeRebaser.rebase(change, newVersion)
+    }
+}
 
 /** メモリ上の [SyncStore]。 */
 class MemoryStore : SyncStore {
@@ -60,11 +78,20 @@ class MemoryStore : SyncStore {
     private fun map(v: String, i: String) = versions.getOrPut(k(v, i)) { VersionMap() }
 
     override fun cursor() = cursorValue
-    override fun pendingChanges() = pending.toList()
+    override fun pendingChanges() = pending.filter { it.id !in failed }
+    override fun rejectedCount() = failed.size
     override fun ack(id: Long) { pending.removeAll { it.id == id } }
     override fun markFailed(id: Long, reason: String) { failed[id] = reason }
     override fun itemHistory(vaultId: String, itemId: String) = map(vaultId, itemId).values()
-    override fun putItemVersion(vaultId: String, itemId: String, version: ItemVersion) { map(vaultId, itemId).put(version) }
+    override fun putItemVersion(vaultId: String, itemId: String, version: ItemVersion): PutVersionResult {
+        for ((k, m) in versions) for (v in m.values()) {
+            if (v.seq == version.seq && (k != k(vaultId, itemId) || v.version != version.version)) {
+                return PutVersionResult.SeqCollision("${k.substringAfter('/')} v${v.version}")
+            }
+        }
+        map(vaultId, itemId).put(version)
+        return PutVersionResult.Stored
+    }
     override fun confirmLocalVersion(vaultId: String, itemId: String, version: Long, seq: Long, createdAt: Long) {
         confirmedLog += Triple(itemId, version, seq)
         val blob = pending.firstOrNull { it.vaultId == vaultId && it.itemId == itemId && it.baseVersion + 1 == version }?.payload ?: ByteArray(0)
@@ -128,6 +155,12 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
     val roles = HashMap<String, VaultRole>()
     var online = true
     var now = 1_800_000_000L
+
+    /** 端末ごとのメンバーの状態(`pending` / `disabled`)。無ければ active。書き込みは 403 `member_not_approved` / `member_disabled`。 */
+    val memberStatus = HashMap<String, String>()
+
+    /** true なら、次の PUT / DELETE を処理したあと応答を返さずに通信失敗にする(応答の喪失)。1 回で戻る。 */
+    var loseNextWriteResponse = false
     val requests = ArrayList<HttpRequestData>()
     /** PUT/DELETE を処理する直前に呼ばれる(別端末の割り込み書き込みを再現する)。 */
     var beforeWrite: ((HttpRequestData) -> Unit)? = null
@@ -138,7 +171,7 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
     /** 別端末が直接ライブラリ経由で書いた体にする(サーバー側の直接書き込み)。 */
     fun serverPut(device: String, itemId: String, base: Long, blob: ByteArray): VersionLedger.Outcome {
         val r = ledger.put(roles[device] ?: VaultRole.EDITOR, itemId, base, blob, now)
-        if (r is VersionLedger.Outcome.Ok) log += Logged(itemId, ItemVersion(r.version, r.seq, blob, false, device, now))
+        if (r is VersionLedger.Outcome.Ok) log += Logged(itemId, ItemVersion(r.version, r.seq, blob, false, memberOf(device), now))
         return r
     }
 
@@ -159,7 +192,13 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
         }
         val role = roles[device] ?: VaultRole.EDITOR
         val itemMatch = Regex("^/v1/vaults/([^/]+)/items/([^/]+)(/versions)?$").find(path)
-        return when {
+        if (itemMatch != null && request.method != "GET") {
+            when (memberStatus[device]) {
+                "pending" -> return json(403, """{"error":{"code":"member_not_approved","message":"x"}}""")
+                "disabled" -> return json(403, """{"error":{"code":"member_disabled","message":"x"}}""")
+            }
+        }
+        val res = when {
             path == "/v1/sync" -> {
                 val since = query["since"]?.toLong() ?: 0L
                 val limit = query["limit"]?.toInt() ?: 200
@@ -187,11 +226,16 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
             }
             else -> json(404, """{"error":{"code":"not_found","message":"x"}}""")
         }
+        if (loseNextWriteResponse && itemMatch != null && request.method != "GET") {
+            loseNextWriteResponse = false
+            throw RuntimeException("response lost")
+        }
+        return res
     }
 
     private fun outcome(id: String, o: VersionLedger.Outcome, blob: ByteArray, device: String, tombstone: Boolean = false): HttpResponseData = when (o) {
         is VersionLedger.Outcome.Ok -> {
-            log += Logged(id, ItemVersion(o.version, o.seq, blob, tombstone, device, now))
+            log += Logged(id, ItemVersion(o.version, o.seq, blob, tombstone, memberOf(device), now))
             json(200, """{"version":${o.version},"seq":${o.seq},"created_at":$now}""")
         }
         is VersionLedger.Outcome.Conflict -> json(409, """{"error":{"code":"version_conflict","message":"x"},"latest":${itemJson(id, o.latest)}}""")
@@ -200,7 +244,7 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
     }
 
     private fun itemJson(id: String, v: ItemVersion) =
-        """{"vault_id":"$VAULT","item_id":"$id","version":${v.version},"seq":${v.seq},"blob":"${Base64.encode(v.blob)}","deleted":${v.deleted},"author_member":"${v.authorMember ?: log.firstOrNull { it.itemId == id && it.v.version == v.version }?.v?.authorMember ?: "m"}","created_at":${v.createdAt ?: now}}"""
+        """{"vault_id":"$VAULT","item_id":"$id","version":${v.version},"seq":${v.seq},"blob":"${Base64.encode(v.blob)}","deleted":${v.deleted},"author_member":"${v.authorMember ?: log.firstOrNull { it.itemId == id && it.v.version == v.version }?.v?.authorMember ?: memberOf("m")}","created_at":${v.createdAt ?: now}}"""
 
     private fun json(status: Int, body: String) = HttpResponseData(status, mapOf("content-type" to "application/json"), body.encodeToByteArray())
 }

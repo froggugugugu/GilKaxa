@@ -29,6 +29,12 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 /** 模擬サーバー([MockServer])が扱う唯一の保管庫(共有)。 */
 const val SHARED = "de10f9a2-68dc-4998-8203-b3b80f5dbfb7"
 
+/** テスト用のメンバー ID(= 端末 ID。正規形の UUID)。 */
+const val M_A = "00000000-0000-4000-9000-00000000000a"
+const val M_B = "00000000-0000-4000-9000-00000000000b"
+const val M_BOB = "00000000-0000-4000-9000-0000000000b0"
+const val M_ADMIN = "00000000-0000-4000-9000-0000000000ad"
+
 /** 実際には中断しない suspend を同期で走らせる(app の commonTest に coroutines-test が無いため)。 */
 fun <T> runSync(block: suspend () -> T): T {
     val box = arrayOfNulls<Result<T>>(1)
@@ -64,7 +70,12 @@ class Device(
     val keys = KeyHierarchy()
     val clock = ManualClock(startMillis)
     val db: LocalDb
-    val personalKeys: gkx.domain.PersonalKeys = inheritKeysFrom?.personalKeys ?: keys.createPersonalKeys(ByteArray(32) { 7 }, memberId).first
+    val personalKeys: gkx.domain.PersonalKeys = inheritKeysFrom?.freshKeys() ?: keys.createPersonalKeys(ByteArray(32) { 7 }, memberId).first
+
+    // ロック(鍵のゼロ化)のあとでも「解除して開き直す」を再現できるよう、テスト用に写しを持つ
+    private val pkCopy = personalKeys.publicKey.copyOf()
+    private val skCopy = personalKeys.secretKey.copyOf()
+    private fun freshKeys() = gkx.domain.PersonalKeys(pkCopy.copyOf(), skCopy.copyOf())
     val session = UnlockedSession(memberId, personalKeys, clock, keys = keys)
     val personalVault = personalVaultId
     private var idCounter = 0
@@ -113,6 +124,9 @@ class MockServer : Transport {
     var online = true
     var now = 1_800_000_000L
 
+    /** 端末(= メンバー)ごとの状態(`pending` / `disabled`)。無ければ active。書き込みは 403。 */
+    val memberStatus = HashMap<String, String>()
+
     /** true の間、409 を一度返したあとの PUT は通信失敗になる(再投稿が届かないまま再起動する状況の再現用)。 */
     var failPutsAfterConflict = false
     private var sawConflict = false
@@ -132,6 +146,12 @@ class MockServer : Transport {
         val device = request.headers["X-GK-Device"] ?: return json(401, """{"error":{"code":"missing_auth_headers","message":"x"}}""")
         val role = roles[device] ?: VaultRole.EDITOR
         val itemMatch = Regex("^/v1/vaults/([^/]+)/items/([^/]+)$").find(path)
+        if (itemMatch != null) {
+            when (memberStatus[device]) {
+                "pending" -> return json(403, """{"error":{"code":"member_not_approved","message":"x"}}""")
+                "disabled" -> return json(403, """{"error":{"code":"member_disabled","message":"x"}}""")
+            }
+        }
         return when {
             path == "/v1/sync" -> {
                 val since = query["since"]?.toLong() ?: 0L
@@ -170,7 +190,7 @@ class MockServer : Transport {
     }
 
     private fun itemJson(id: String, v: ItemVersion): String {
-        val author = v.authorMember ?: log.firstOrNull { it.itemId == id && it.v.version == v.version }?.v?.authorMember ?: "m"
+        val author = v.authorMember ?: log.firstOrNull { it.itemId == id && it.v.version == v.version }?.v?.authorMember ?: M_A
         return """{"vault_id":"$SHARED","item_id":"$id","version":${v.version},"seq":${v.seq},"blob":"${Base64.encode(v.blob)}","deleted":${v.deleted},"author_member":"$author","created_at":${v.createdAt ?: now}}"""
     }
 

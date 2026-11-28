@@ -1,5 +1,8 @@
 package gkx.app.onboarding
 
+import gkx.sync.obj
+import gkx.sync.Json
+import gkx.app.common.b64
 import gkx.app.device.DeviceRequestSigner
 import gkx.app.device.MemoryDeviceKeyVault
 import gkx.crypto.Kdf
@@ -27,7 +30,7 @@ class CredentialChangeTest {
     private val oldPw = "old-password-1"
     private val newPw = "new-password-2 ✓"
 
-    private fun uc() = CredentialChangeUseCase(server, vault, kdfParams = FastKdf)
+    private fun uc() = testCredentialChange(server, vault)
     private fun <T> OnboardingResult<T>.ok(): T = (this as? OnboardingResult.Ok)?.value ?: error("失敗: $this")
     private fun <T> OnboardingResult<T>.err(): OnboardingError = (this as OnboardingResult.Err).error
     private fun puts() = server.requests.count { it.method == "PUT" }
@@ -48,7 +51,7 @@ class CredentialChangeTest {
 
         assertEquals(OnboardingResult.Ok(Unit), uc().changePassword(e.kit.connectInfo(), e.kit.secretKeyDisplay, e.account.deviceId, oldPw, newPw))
         assertEquals(1, puts())
-        val body = OJson.parse(server.requests.last { it.method == "PUT" }.body.decodeToString()).asObj("b")
+        val body = Json.parse(server.requests.last { it.method == "PUT" }.body.decodeToString()).obj("b")
         assertNotNull(body["current_auth_sig"], "旧パスワードの証明が本文に付く")
         assertNull(body["recovery"], "パスワード変更では recovery を触らない")
 
@@ -62,7 +65,7 @@ class CredentialChangeTest {
 
         // 新パスワードで新端末登録でき、旧パスワードは通らない。キットの RC は今も使える
         val dev2 = MemoryDeviceKeyVault()
-        val enroll = DeviceEnrollUseCase(server, dev2)
+        val enroll = testDeviceEnroll(server, dev2)
         assertEquals(OnboardingError.WrongCredentials, enroll.enroll(e.kit.connectInfo(), e.kit.secretKeyDisplay, oldPw, "d").err())
         assertContentEquals(e.account.personalSecretKey, enroll.enroll(e.kit.connectInfo(), e.kit.secretKeyDisplay, newPw, "d").ok().personalSecretKey)
         val rec = RecoverUseCase(server, MemoryDeviceKeyVault(), kdfParams = FastKdf)
@@ -152,7 +155,7 @@ class CredentialChangeTest {
         assertTrue(oldRc != newKit.recoveryCodeDisplay, "新しい RC")
         assertEquals(e.kit.secretKeyDisplay, newKit.secretKeyDisplay, "SK は同じ")
         assertEquals(e.kit.accountId, newKit.accountId)
-        val body = OJson.parse(server.requests.last { it.method == "PUT" }.body.decodeToString()).asObj("b")
+        val body = Json.parse(server.requests.last { it.method == "PUT" }.body.decodeToString()).obj("b")
         assertNull(body["credentials"], "RC の作り直しでは資格情報を触らない")
         assertNotNull(body["recovery"])
         assertNotNull(body["current_auth_sig"])

@@ -1,11 +1,14 @@
+/*
+ * gkx.app.device: ユースケースではない、ユースケース共有の土台(端末署名鍵の保管の口・リクエスト署名・nonce)。
+ * ARCH §3.2 は shared/app 内のユースケース(admin / onboarding / vault)間の直接依存を禁じるが、このパッケージは
+ * どのユースケースからも参照してよい(PJM の判断)。ここからユースケースのパッケージを参照しない
+ * (shared/app/build.gradle.kts の checkUseCaseImports が検査する)。
+ */
 package gkx.app.device
 
 import gkx.crypto.RandomSource
-import gkx.crypto.SignKeyPair
-import gkx.crypto.Signer
 import gkx.crypto.SignedMessages
 import gkx.crypto.SystemRandom
-import gkx.crypto.Wipe
 import gkx.sync.NonceSource
 import gkx.sync.RequestSigner
 import kotlin.io.encoding.Base64
@@ -26,29 +29,6 @@ interface DeviceKeyVault {
 
     /** 登録の失敗時の巻き戻しや端末の初期化で使う。無くてもよい。 */
     fun remove(deviceId: String)
-}
-
-/** テスト用のメモリ実装(再起動で消える。本番では使わない)。 */
-class MemoryDeviceKeyVault(private val random: RandomSource = SystemRandom) : DeviceKeyVault {
-    private val keys = HashMap<String, SignKeyPair>()
-
-    override fun createKey(deviceId: String): ByteArray {
-        check(deviceId !in keys) { "端末鍵が既にある: $deviceId" }
-        val kp = Signer.generate(random)
-        keys[deviceId] = kp
-        return kp.publicKey.copyOf()
-    }
-
-    override fun contains(deviceId: String): Boolean = deviceId in keys
-
-    override fun sign(deviceId: String, message: ByteArray): ByteArray {
-        val kp = checkNotNull(keys[deviceId]) { "端末鍵が無い: $deviceId" }
-        return Signer.sign(message, kp.secretKey)
-    }
-
-    override fun remove(deviceId: String) {
-        keys.remove(deviceId)?.let { Wipe.wipe(it.secretKey) }
-    }
 }
 
 /** 付録 B.1 のリクエスト署名: canonical を [SignedMessages.requestCanonical] で作り、[DeviceKeyVault] に署名させる。 */

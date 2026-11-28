@@ -1,7 +1,10 @@
 package gkx.app.onboarding
 
+import gkx.app.common.Uuids
+import gkx.app.common.b64
 import gkx.app.device.DeviceKeyVault
 import gkx.crypto.Kdf
+import gkx.crypto.KdfParams
 import gkx.crypto.KeyEnvelope
 import gkx.crypto.PasswordNormalizer
 import gkx.crypto.RandomSource
@@ -20,14 +23,20 @@ import gkx.sync.CLIENT_PROTO
  * 順序: 接続の固定(キットの URL・指紋) → 署名なしの challenge(ソルト・KDF パラメータを得る) → P と SK と返ったソルトで AK / authSeed 導出
  * → account_auth の署名で enroll-device → 返った E_wrap を復号して個人鍵を復元(管理者は admin_sign_wrap から署名鍵も復元)。
  */
-class DeviceEnrollUseCase(
+class DeviceEnrollUseCase internal constructor(
     private val connector: ServerConnector,
     private val deviceKeys: DeviceKeyVault,
-    private val random: RandomSource = SystemRandom,
+    private val random: RandomSource,
+    /** サーバーが返した `kdf_params` を受け入れるか。本番は `KdfParams.isAcceptable`(テストだけが軽い値を通すために差し替える)。 */
+    private val acceptKdf: (KdfParams) -> Boolean,
 ) {
+    constructor(connector: ServerConnector, deviceKeys: DeviceKeyVault, random: RandomSource = SystemRandom) :
+        this(connector, deviceKeys, random, KdfParams::isAcceptable)
+
     /**
-     * @param expectedAdminSignPk 管理者の署名公開鍵が既知なら渡す(復元した鍵の公開鍵と照合する。A.5)。
-     *   管理者本人の新端末では、復元した署名鍵の公開鍵を `trustedAdminSignPk` に入れて返す。
+     * 信頼の起点(管理者の署名公開鍵。A.5)はキットの `ak`([KitConnectInfo.adminSignPk])。`trustedAdminSignPk` に入れて返す。
+     * 管理者本人の新端末では、復元した署名鍵の公開鍵がキットの `ak` と一致することを確かめる。
+     * @param expectedAdminSignPk 別の経路で既知なら渡す(キットの `ak` と違えば失敗)。
      */
     suspend fun enroll(
         kit: KitConnectInfo,
@@ -75,6 +84,11 @@ class DeviceEnrollUseCase(
             is ApiResult.Failure -> return fail(r.error.toOnboarding(CLIENT_PROTO))
             is ApiResult.Ok -> r.value
         }
+        if (expectedAdminSignPk != null && !expectedAdminSignPk.contentEquals(kit.adminSignPk)) {
+            return fail(OnboardingError.CorruptedKeys("キットの管理者署名公開鍵が既知の値と一致しない"))
+        }
+        // 悪意のサーバーが巨大な値で端末を止める・弱い値へ格下げするのを、鍵導出の前に拒否する
+        if (!acceptKdf(ch.kdfParams)) return fail(OnboardingError.KdfParamsOutOfRange(ch.kdfParams.opsLimit.toLong(), ch.kdfParams.memLimitBytes))
         val keys = Kdf.deriveAccountKeys(pw, sk, kit.memberId, ch.kdfSalt, ch.kdfParams)
         var deviceId: String? = null
         try {
@@ -96,8 +110,15 @@ class DeviceEnrollUseCase(
                 personal.wipe()
                 return abort(deviceId, OnboardingError.CorruptedKeys("復元した個人鍵がメンバーの公開鍵と一致しない"))
             }
+            val isAdmin = res.member.role == "admin"
+            if (isAdmin != (res.adminSignWrap != null)) {
+                personal.wipe()
+                return abort(
+                    deviceId,
+                    OnboardingError.CorruptedKeys(if (isAdmin) "role=admin なのに admin_sign_wrap が無い" else "role=member なのに admin_sign_wrap がある"),
+                )
+            }
             var seed: ByteArray? = null
-            var adminPk: ByteArray? = expectedAdminSignPk
             if (res.adminSignWrap != null) {
                 val s = KeyEnvelope.unwrapAdminSignSeed(keys.wrapKey, kit.memberId, res.adminSignWrap)
                 if (s == null) {
@@ -106,14 +127,14 @@ class DeviceEnrollUseCase(
                 }
                 val kp = Signer.keyPairFromSeed(s)
                 Wipe.wipe(kp.secretKey)
-                if (expectedAdminSignPk != null && !expectedAdminSignPk.contentEquals(kp.publicKey)) {
+                if (!kit.adminSignPk.contentEquals(kp.publicKey)) {
                     Wipe.wipe(s)
                     personal.wipe()
                     return abort(deviceId, OnboardingError.CorruptedKeys("復元した管理者署名鍵が信頼する公開鍵と一致しない"))
                 }
                 seed = s
-                adminPk = kp.publicKey
             }
+            val adminPk = kit.adminSignPk.copyOf()
             val role = if (res.member.role == "admin") InviteRole.ADMIN else InviteRole.MEMBER
             return OnboardingResult.Ok(
                 EnrolledAccount(

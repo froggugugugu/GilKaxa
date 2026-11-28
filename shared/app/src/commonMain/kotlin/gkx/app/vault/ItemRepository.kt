@@ -1,5 +1,6 @@
 package gkx.app.vault
 
+import gkx.app.common.Uuids
 import gkx.crypto.SystemRandom
 import gkx.crypto.Wipe
 import gkx.domain.ItemContent
@@ -50,11 +51,20 @@ class ItemView(
     val authorMember: String,
     val updatedAt: Long,
     val isPending: Boolean,
+    /**
+     * true なら、これより新しい版が AEAD の検証に失敗したため採用しなかった(改ざん・すり替えの疑い。ARCH §7.2)。
+     * 表示しているのは検証に通った直近の版。UI は警告を出す。検証に通る版が 1 つも無いときは [content] が null で
+     * [failure] が [ItemReadFailure.AUTHENTICATION_FAILED]、このフラグも true。
+     */
+    val integrityWarning: Boolean = false,
 ) {
     override fun toString(): String = "ItemView($vaultId/$itemId v$version deleted=$deleted pending=$isPending)"
 }
 
-/** 恒久的に拒否されて(403 など)キューに残っている「送信できなかった変更」。UI は T53。 */
+/**
+ * 恒久的に拒否されて(`viewer_cannot_write` / `not_member` / `not_found` など)キューに残っている「送信できなかった変更」。UI は T53。
+ * 利用者が [ItemRepository.retryRejected](再送)か [ItemRepository.discardRejected](破棄)を選ぶ。
+ */
 class RejectedChange(
     val id: Long,
     val kind: PendingKind,
@@ -117,11 +127,24 @@ class ItemRepository(
         }
     }
 
-    /** 最新版(未送信を含む)。存在しない・削除済みは null。 */
+    /**
+     * 最新版(未送信を含む)。存在しない・削除済みは null。
+     *
+     * AEAD の検証に失敗した版は「最新」として採用しない(ARCH §7.2。同期は復号しないので、検証は閲覧時に行う):
+     * 検証に通る直近の版を返し、[ItemView.integrityWarning] を立てる。
+     */
     fun get(vaultId: String, itemId: String): ItemView? {
         session.touch()
-        val latest = effectiveVersions(vaultId, itemId).lastOrNull() ?: return null
-        return if (latest.deleted) null else view(latest)
+        val versions = effectiveVersions(vaultId, itemId)
+        if (versions.isEmpty() || versions.last().deleted) return null
+        var skipped = false
+        for (r in versions.asReversed()) {
+            if (r.deleted) return null // 検証に失敗した版の下は削除済み: 削除のまま扱う
+            val v = view(r, integrityWarning = skipped)
+            if (v.failure != ItemReadFailure.AUTHENTICATION_FAILED) return v
+            skipped = true
+        }
+        return view(versions.last(), integrityWarning = true)
     }
 
     /** 履歴(新しい版が先頭)。削除の版も含む。確定版と未送信のローカル版を含み、復号して返す。 */
@@ -139,6 +162,37 @@ class ItemRepository(
                 it.vaultId, it.itemId, it.baseVersion, it.lastError!!, it.attempts, it.createdAt,
             )
         }
+
+    /**
+     * 拒否された変更 [id] を送信待ちに戻す(次の同期で再送される)。権限が変わった・管理者が直したあとに使う。
+     * 拒否された変更でなければ false(何もしない)。
+     *
+     * キューの末尾に積み直す(【仮定】storage に「エラーを消す」口が無いため)。同じアイテムの後続の変更も順序を保って
+     * 積み直すので、アイテム内の送信順は変わらない。**変更の id は変わる**([rejectedChanges] を取り直すこと)。
+     */
+    fun retryRejected(id: Long): Boolean = db.transaction {
+        val all = db.outbox.all()
+        val target = all.firstOrNull { it.id == id && it.lastError != null } ?: return@transaction false
+        val chain = all.filter { it.id >= id && it.vaultId == target.vaultId && it.itemId == target.itemId }
+        for (e in chain) {
+            val newId = db.outbox.enqueue(e.kind, e.vaultId, e.itemId, e.baseVersion, e.payload, e.createdAt)
+            // 後続のうち、別に拒否されていたものは拒否のまま残す
+            if (e.id != id && e.lastError != null) db.outbox.markFailed(newId, e.lastError!!)
+            db.outbox.ack(e.id)
+        }
+        true
+    }
+
+    /**
+     * 拒否された変更 [id] を破棄する(利用者が明示的に選んだときだけ呼ぶ。元に戻せない)。
+     * キューから外し、対応する未送信のローカル版は表示されなくなる(確定済みの最新版の表示に戻る)。
+     * 拒否された変更でなければ false(送信待ちの変更は破棄しない)。
+     */
+    fun discardRejected(id: Long): Boolean = db.transaction {
+        val target = db.outbox.all().firstOrNull { it.id == id && it.lastError != null } ?: return@transaction false
+        db.outbox.ack(target.id)
+        true
+    }
 
     /** 個人保管庫の ID(自分がメンバーである個人保管庫)。無ければ [NoPersonalVaultException]。 */
     fun personalVaultId(): String =
@@ -159,13 +213,17 @@ class ItemRepository(
     }
 
     /**
-     * 確定版 + 「確定済みの最大の版より新しい」未送信のローカル版(版の昇順)。
-     * 同じ版番号を他端末に取られて置き換わった古い未送信行は、ここで見えなくなる。
+     * 確定版 + 「確定済みの最大の版より新しく、送信キューに対応する変更がある」未送信のローカル版(版の昇順)。
+     * - 同じ版番号を他端末に取られて置き換わった古い未送信行は、ここで見えなくなる。
+     * - キューに対応する変更が無い未送信行(409 の付け替えで版番号が変わったあとの旧版番号の行、破棄した変更の行)は
+     *   孤児なので見せない(最新として表示され続けない)。
      */
     private fun effectiveVersions(vaultId: String, itemId: String): List<ItemVersionRecord> {
         val all = db.itemHistory(vaultId, itemId)
         val maxConfirmed = all.filter { it.seq != null }.maxOfOrNull { it.version } ?: 0L
-        return all.filter { it.seq != null || it.version > maxConfirmed }.sortedBy { it.version }
+        if (all.all { it.seq != null }) return all.sortedBy { it.version }
+        val queued = db.outbox.all().filter { it.vaultId == vaultId && it.itemId == itemId }.map { it.baseVersion + 1 }.toSet()
+        return all.filter { it.seq != null || (it.version > maxConfirmed && it.version in queued) }.sortedBy { it.version }
     }
 
     private fun append(vaultId: String, itemId: String, version: Long, base: Long, kind: OutboxKind, content: ItemContent?) {
@@ -186,7 +244,7 @@ class ItemRepository(
         }
     }
 
-    private fun view(r: ItemVersionRecord): ItemView {
+    private fun view(r: ItemVersionRecord, integrityWarning: Boolean = false): ItemView {
         var content: ItemContent? = null
         var failure: ItemReadFailure? = null
         if (!r.deleted) {
@@ -204,15 +262,9 @@ class ItemRepository(
                 }
             }
         }
-        return ItemView(r.vaultId, r.itemId, r.version, content, failure, r.deleted, r.authorMember, r.createdAt, r.seq == null)
+        return ItemView(r.vaultId, r.itemId, r.version, content, failure, r.deleted, r.authorMember, r.createdAt, r.seq == null, integrityWarning)
     }
 }
 
 /** UUIDv4 の文字列(暗号用乱数)。アイテム ID は AD に 16 バイトで入るので UUID 形式にする。 */
-internal fun randomUuid(): String {
-    val b = SystemRandom.nextBytes(16)
-    b[6] = ((b[6].toInt() and 0x0f) or 0x40).toByte()
-    b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
-    val h = b.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
-    return "${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}"
-}
+internal fun randomUuid(): String = Uuids.random(SystemRandom)

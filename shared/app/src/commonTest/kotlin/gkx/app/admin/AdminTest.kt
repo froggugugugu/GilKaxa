@@ -1,5 +1,8 @@
 package gkx.app.admin
 
+import gkx.app.vault.M_ADMIN
+import gkx.app.vault.M_BOB
+import gkx.app.common.Percent
 import gkx.app.onboarding.InviteQrError
 import gkx.app.onboarding.InviteQrParser
 import gkx.app.onboarding.InviteQrResult
@@ -110,7 +113,7 @@ class AdminTest {
         // 署名の検証側(ApprovalMessage.verify)が元の鍵でしか通らないことを確かめる。
         val qr = member(FakeAdminServer()).inviteMember().ok().qr
         val fake = Signer.keyPairFromSeed(ByteArray(32) { 99.toByte() }).publicKey
-        val tampered = qr.substring(0, qr.indexOf("&ak=") + 4) + gkx.app.onboarding.Percent.encode(Base64.encode(fake))
+        val tampered = qr.substring(0, qr.indexOf("&ak=") + 4) + Percent.encode(Base64.encode(fake))
         val parsed = assertIs<InviteQrResult.Ok>(InviteQrParser.parse(tampered)).qr
         assertFalse(parsed.adminSignPk!!.contentEquals(Base64.decode(ADMIN_SIGN_PK_B64)))
         val sig = Base64.decode(REFERENCE_APPROVAL_SIG_B64)
@@ -246,11 +249,11 @@ class AdminTest {
     fun passwordReviewListsOnlyOwnPersonalLoginsWithoutPasswords() {
         val server = MockServer()
         val vk = KeyHierarchy().newVaultKey()
-        val bob = Device("m-bob", server, vk)
+        val bob = Device(M_BOB, server, vk)
         bob.repo.create(LoginItem("銀行", "bob", "secret-1", url = "https://bank.example"))
         bob.repo.create(SecureNoteItem("暗証", "1234"))
         bob.repo.create(LoginItem("共有 Netflix", "family", "secret-2"), gkx.app.vault.SHARED)
-        val review = PasswordChangeReview.forPersonalVault(bob.repo)
+        val review = gkx.app.vault.PasswordChangeReview.forPersonalVault(bob.repo)
         assertEquals(listOf("銀行"), review.map { it.name })
         assertEquals("bob", review.single().username)
         assertFalse(review.single().toString().contains("secret"))
@@ -260,22 +263,22 @@ class AdminTest {
     fun adminCannotDecryptAnotherMembersPersonalVault() {
         val server = MockServer()
         val vk = KeyHierarchy().newVaultKey()
-        val bob = Device("m-bob", server, vk)
-        val admin = Device("m-admin", server, vk)
+        val bob = Device(M_BOB, server, vk)
+        val admin = Device(M_ADMIN, server, vk)
         val itemId = bob.repo.create(LoginItem("銀行", "bob", "secret-1"))
         val pv = bob.personalVault
         assertNotEquals(pv, admin.personalVault)
-        val bobWrap = bob.db.listKeyWraps(pv, "m-bob").single()
+        val bobWrap = bob.db.listKeyWraps(pv, M_BOB).single()
         val record = bob.db.itemHistory(pv, itemId).single()
         assertEquals("secret-1", (bob.repo.get(pv, itemId)!!.content as LoginItem).password, "本人は開ける")
 
         // 鍵の包み(Bob の公開鍵宛て)・メンバーシップ・暗号文が管理者の端末に届いたと最悪の場合を仮定する
         admin.db.putVault(VaultRecord(pv, VaultKind.Personal, ByteArray(0), 1))
-        admin.db.putMembership(MembershipRecord(pv, "m-admin", StoredRole.Editor, 1))
-        admin.db.putKeyWrap(KeyWrapRecord(pv, "m-admin", 1, bobWrap.wrappedVk))
-        admin.db.putItemVersion(record)
+        admin.db.putMembership(MembershipRecord(pv, M_ADMIN, StoredRole.Editor, 1))
+        admin.db.putKeyWrap(KeyWrapRecord(pv, M_ADMIN, 1, bobWrap.wrappedVk))
+        admin.db.putItemVersion(gkx.storage.ItemVersionRecord(record.vaultId, record.itemId, record.version, 3, record.blob, record.deleted, record.authorMember, record.createdAt)) // サーバーから受け取った体(確定版)
 
-        assertNull(admin.session.vaultKey(pv, admin.db.listKeyWraps(pv, "m-admin")), "管理者のセッションでは鍵の包みが開かない")
+        assertNull(admin.session.vaultKey(pv, admin.db.listKeyWraps(pv, M_ADMIN)), "管理者のセッションでは鍵の包みが開かない")
         val view = assertNotNull(admin.repo.get(pv, itemId))
         assertNull(view.content)
         assertEquals(ItemReadFailure.NO_VAULT_KEY, view.failure)

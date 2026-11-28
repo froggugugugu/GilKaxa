@@ -1,5 +1,6 @@
 package gkx.app.onboarding
 
+import gkx.app.common.b64
 import gkx.app.device.MemoryDeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KeyEnvelope

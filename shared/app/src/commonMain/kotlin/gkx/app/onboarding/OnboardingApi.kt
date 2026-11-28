@@ -1,16 +1,23 @@
 package gkx.app.onboarding
 
+import gkx.sync.long
+import gkx.sync.str
+import gkx.sync.obj
+import gkx.sync.JsonException
+import gkx.sync.Json
+import gkx.app.common.unb64
+import gkx.app.common.b64
 import gkx.crypto.KdfParams
 import gkx.crypto.SignedMessages
 import gkx.platform.Clock
-import gkx.sync.ApiError
 import gkx.sync.ApiResult
 import gkx.sync.CLIENT_PROTO
 import gkx.sync.HelloInfo
-import gkx.sync.HttpRequestData
-import gkx.sync.HttpResponseData
 import gkx.sync.NonceSource
 import gkx.sync.RequestSigner
+import gkx.sync.SignedCaller
+import gkx.sync.enumStr
+import gkx.sync.uuid
 import gkx.sync.Transport
 
 /** `POST /v1/invites/{token}/redeem` の本文(`RedeemRequest`)。バイト列は送信時に Base64 にする。 */
@@ -70,51 +77,54 @@ class MeInfo(val member: MemberPublicInfo, val eWrapPersonalSk: ByteArray, val a
 
 /**
  * 導入系 API(redeem / challenge / enroll-device / me。契約は `protocol/openapi.yaml`)の署名付きクライアント。
- * `shared/sync` の [gkx.sync.ApiClient] には導入用の呼び出しがないため、同じ [Transport] / ヘッダ規約でここに持つ。
+ * 送受信・ヘッダ規約・JSON は `shared/sync` の [SignedCaller] / [Json](同期・管理のクライアントと共通)。
+ * サーバーから受け取る ID は正規形の UUID であることを確かめる(違えば `MalformedResponse`)。
  */
 class OnboardingApi(
-    private val transport: Transport,
-    private val nonces: NonceSource,
-    private val clock: Clock,
-    private val proto: Int = CLIENT_PROTO,
-    private val isPinFailure: (Throwable) -> Boolean = { false },
+    transport: Transport,
+    nonces: NonceSource,
+    clock: Clock,
+    proto: Int = CLIENT_PROTO,
+    isPinFailure: (Throwable) -> Boolean = { false },
 ) {
+    private val caller = SignedCaller(transport, nonces, clock, proto, isPinFailure)
+
     /** `GET /v1/hello`(認証・`X-GK-Proto` なし)。 */
     suspend fun hello(): ApiResult<HelloInfo> = call("GET", "/v1/hello", ByteArray(0), signer = null, sendProto = false) { o ->
-        HelloInfo(o.long("proto").toInt(), o.long("min_proto").toInt(), o.string("server_id"), o.string("server_version"))
+        HelloInfo(o.long("proto").toInt(), o.long("min_proto").toInt(), o.str("server_id"), o.str("server_version"))
     }
 
     /** 登録する端末の署名鍵で署名する([signer] はまだ未登録の端末の署名器)。 */
     suspend fun redeem(token: String, req: RedeemRequest, signer: RequestSigner): ApiResult<RedeemResult> {
         val body = buildString {
             append('{')
-            append("\"member_id\":").append(OJson.quote(req.memberId))
-            append(",\"display_name\":").append(OJson.quote(req.displayName))
-            append(",\"personal_pk\":").append(OJson.quote(b64(req.personalPk)))
-            append(",\"account_auth_pk\":").append(OJson.quote(b64(req.accountAuthPk)))
-            append(",\"kdf_salt\":").append(OJson.quote(b64(req.kdfSalt)))
+            append("\"member_id\":").append(Json.quote(req.memberId))
+            append(",\"display_name\":").append(Json.quote(req.displayName))
+            append(",\"personal_pk\":").append(Json.quote(b64(req.personalPk)))
+            append(",\"account_auth_pk\":").append(Json.quote(b64(req.accountAuthPk)))
+            append(",\"kdf_salt\":").append(Json.quote(b64(req.kdfSalt)))
             append(",\"kdf_params\":").append(kdfParamsJson(req.kdfParams))
-            append(",\"e_wrap_personal_sk\":").append(OJson.quote(b64(req.eWrapPersonalSk)))
-            req.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(OJson.quote(b64(it))) }
-            append(",\"recovery_wrap\":").append(OJson.quote(b64(req.recoveryWrap)))
-            append(",\"recovery_auth_pk\":").append(OJson.quote(b64(req.recoveryAuthPk)))
+            append(",\"e_wrap_personal_sk\":").append(Json.quote(b64(req.eWrapPersonalSk)))
+            req.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(Json.quote(b64(it))) }
+            append(",\"recovery_wrap\":").append(Json.quote(b64(req.recoveryWrap)))
+            append(",\"recovery_auth_pk\":").append(Json.quote(b64(req.recoveryAuthPk)))
             append(",\"device\":").append(deviceJson(req.deviceId, req.deviceSignPk, req.deviceName))
-            append(",\"personal_vault\":{\"id\":").append(OJson.quote(req.personalVaultId))
-            append(",\"meta_blob\":").append(OJson.quote(b64(req.vaultMetaBlob)))
-            append(",\"wrapped_vk\":").append(OJson.quote(b64(req.wrappedVk))).append('}')
+            append(",\"personal_vault\":{\"id\":").append(Json.quote(req.personalVaultId))
+            append(",\"meta_blob\":").append(Json.quote(b64(req.vaultMetaBlob)))
+            append(",\"wrapped_vk\":").append(Json.quote(b64(req.wrappedVk))).append('}')
             append('}')
         }.encodeToByteArray()
         return call("POST", "/v1/invites/$token/redeem", body, signer, sendProto = true) { o ->
-            RedeemResult(o.string("role"), o.string("member_id"), o.string("device_id"), o.string("personal_vault_id"), o.string("status"))
+            RedeemResult(o.enumStr("role", MEMBER_ROLES), o.uuid("member_id"), o.uuid("device_id"), o.uuid("personal_vault_id"), o.enumStr("status", MEMBER_STATUSES))
         }
     }
 
     /** 署名なし(付録 A.4。AK を導出する前なので署名できない)。 */
     suspend fun challenge(memberId: String): ApiResult<ChallengeInfo> {
-        val body = "{\"member_id\":${OJson.quote(memberId)}}".encodeToByteArray()
+        val body = "{\"member_id\":${Json.quote(memberId)}}".encodeToByteArray()
         return call("POST", "/v1/auth/challenge", body, signer = null, sendProto = true) { o ->
-            val challenge = o.string("challenge")
-            if (unb64(challenge)?.size != 32) throw JsonFormatException("challenge は 32 バイトの Base64")
+            val challenge = o.str("challenge")
+            if (unb64(challenge)?.size != 32) throw JsonException("challenge は 32 バイトの Base64")
             ChallengeInfo(challenge, o.long("expires_at"), salt(o), kdfParams(o["kdf_params"]))
         }
     }
@@ -128,10 +138,10 @@ class OnboardingApi(
         deviceName: String,
         deviceSignPk: ByteArray,
     ): ApiResult<EnrollResult> {
-        val body = ("{\"member_id\":${OJson.quote(memberId)},\"challenge\":${OJson.quote(challengeB64)}," +
-            "\"signature\":${OJson.quote(signatureB64)},\"device\":${deviceJson(deviceId, deviceSignPk, deviceName)}}").encodeToByteArray()
+        val body = ("{\"member_id\":${Json.quote(memberId)},\"challenge\":${Json.quote(challengeB64)}," +
+            "\"signature\":${Json.quote(signatureB64)},\"device\":${deviceJson(deviceId, deviceSignPk, deviceName)}}").encodeToByteArray()
         return call("POST", "/v1/auth/enroll-device", body, signer = null, sendProto = true) { o ->
-            EnrollResult(o.string("device_id"), bytes(o, "e_wrap_personal_sk"), optionalBytes(o, "admin_sign_wrap"), member(o["member"]))
+            EnrollResult(o.uuid("device_id"), bytes(o, "e_wrap_personal_sk"), optionalBytes(o, "admin_sign_wrap"), member(o["member"]))
         }
     }
 
@@ -140,10 +150,10 @@ class OnboardingApi(
      * 未知の `member_id` にも同じ形の応答が返る(サーバーが偽の値を作る)ので、ここでは区別できない。
      */
     suspend fun recoveryChallenge(memberId: String): ApiResult<RecoveryChallengeInfo> {
-        val body = "{\"member_id\":${OJson.quote(memberId)}}".encodeToByteArray()
+        val body = "{\"member_id\":${Json.quote(memberId)}}".encodeToByteArray()
         return call("POST", "/v1/auth/recovery-challenge", body, signer = null, sendProto = true) { o ->
-            val challenge = o.string("challenge")
-            if (unb64(challenge)?.size != 32) throw JsonFormatException("challenge は 32 バイトの Base64")
+            val challenge = o.str("challenge")
+            if (unb64(challenge)?.size != 32) throw JsonException("challenge は 32 バイトの Base64")
             RecoveryChallengeInfo(challenge, o.long("expires_at"), bytes(o, "recovery_wrap"))
         }
     }
@@ -158,11 +168,11 @@ class OnboardingApi(
         deviceSignPk: ByteArray,
         credentials: NewCredentials,
     ): ApiResult<RecoverResult> {
-        val body = ("{\"member_id\":${OJson.quote(memberId)},\"challenge\":${OJson.quote(challengeB64)}," +
-            "\"signature\":${OJson.quote(signatureB64)},\"device\":${deviceJson(deviceId, deviceSignPk, deviceName)}," +
+        val body = ("{\"member_id\":${Json.quote(memberId)},\"challenge\":${Json.quote(challengeB64)}," +
+            "\"signature\":${Json.quote(signatureB64)},\"device\":${deviceJson(deviceId, deviceSignPk, deviceName)}," +
             "\"credentials\":${credentialsJson(credentials)}}").encodeToByteArray()
         return call("POST", "/v1/auth/recover", body, signer = null, sendProto = true) { o ->
-            RecoverResult(o.string("device_id"), member(o["member"]))
+            RecoverResult(o.uuid("device_id"), member(o["member"]))
         }
     }
 
@@ -181,10 +191,10 @@ class OnboardingApi(
             append('{')
             credentials?.let { append("\"credentials\":").append(credentialsJson(it)).append(',') }
             recovery?.let {
-                append("\"recovery\":{\"recovery_wrap\":").append(OJson.quote(b64(it.recoveryWrap)))
-                append(",\"recovery_auth_pk\":").append(OJson.quote(b64(it.recoveryAuthPk))).append("},")
+                append("\"recovery\":{\"recovery_wrap\":").append(Json.quote(b64(it.recoveryWrap)))
+                append(",\"recovery_auth_pk\":").append(Json.quote(b64(it.recoveryAuthPk))).append("},")
             }
-            append("\"current_auth_sig\":").append(OJson.quote(currentAuthSigB64))
+            append("\"current_auth_sig\":").append(Json.quote(currentAuthSigB64))
             append('}')
         }.encodeToByteArray()
         return call("PUT", "/v1/me/credentials", body, signer, sendProto = true) { o -> member(o) }
@@ -197,39 +207,44 @@ class OnboardingApi(
 
     // ---- 内部 ----
 
+    private companion object {
+        val MEMBER_ROLES = setOf("admin", "member")
+        val MEMBER_STATUSES = setOf("pending", "active", "disabled")
+    }
+
     private fun deviceJson(id: String, pk: ByteArray, name: String) =
-        "{\"id\":${OJson.quote(id)},\"sign_pk\":${OJson.quote(b64(pk))},\"name\":${OJson.quote(name)}}"
+        "{\"id\":${Json.quote(id)},\"sign_pk\":${Json.quote(b64(pk))},\"name\":${Json.quote(name)}}"
 
     private fun credentialsJson(c: NewCredentials) = buildString {
-        append("{\"kdf_salt\":").append(OJson.quote(b64(c.kdfSalt)))
+        append("{\"kdf_salt\":").append(Json.quote(b64(c.kdfSalt)))
         append(",\"kdf_params\":").append(kdfParamsJson(c.kdfParams))
-        append(",\"account_auth_pk\":").append(OJson.quote(b64(c.accountAuthPk)))
-        append(",\"e_wrap_personal_sk\":").append(OJson.quote(b64(c.eWrapPersonalSk)))
-        c.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(OJson.quote(b64(it))) }
+        append(",\"account_auth_pk\":").append(Json.quote(b64(c.accountAuthPk)))
+        append(",\"e_wrap_personal_sk\":").append(Json.quote(b64(c.eWrapPersonalSk)))
+        c.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(Json.quote(b64(it))) }
         append('}')
     }
 
     private fun kdfParamsJson(p: KdfParams) = "{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${p.opsLimit},\"memlimit\":${p.memLimitBytes}}"
 
     private fun kdfParams(v: Any?): KdfParams {
-        val o = v.asObj("kdf_params")
-        if (o.string("alg") != KdfParams.WIRE_ALG) throw JsonFormatException("kdf_params.alg が未知")
+        val o = v.obj("kdf_params")
+        if (o.str("alg") != KdfParams.WIRE_ALG) throw JsonException("kdf_params.alg が未知")
         val ops = o.long("opslimit")
         val mem = o.long("memlimit")
-        if (ops < 1 || mem < 8192) throw JsonFormatException("kdf_params が範囲外")
+        if (ops < 1 || mem < 8192) throw JsonException("kdf_params が範囲外")
         return KdfParams(ops.toULong(), mem)
     }
 
     private fun salt(o: Map<String, Any?>): ByteArray =
-        unb64(o.string("kdf_salt"))?.takeIf { it.size == 16 } ?: throw JsonFormatException("kdf_salt は 16 バイトの Base64")
+        unb64(o.str("kdf_salt"))?.takeIf { it.size == 16 } ?: throw JsonException("kdf_salt は 16 バイトの Base64")
 
-    private fun bytes(o: Map<String, Any?>, k: String): ByteArray = unb64(o.string(k)) ?: throw JsonFormatException("$k: Base64 が不正")
+    private fun bytes(o: Map<String, Any?>, k: String): ByteArray = unb64(o.str(k)) ?: throw JsonException("$k: Base64 が不正")
 
     private fun optionalBytes(o: Map<String, Any?>, k: String): ByteArray? = if (o[k] == null) null else bytes(o, k)
 
     private fun member(v: Any?): MemberPublicInfo {
-        val m = v.asObj("member")
-        return MemberPublicInfo(m.string("id"), m.string("role"), m.string("personal_pk"), m.string("status"))
+        val m = v.obj("member")
+        return MemberPublicInfo(m.uuid("id"), m.enumStr("role", MEMBER_ROLES), m.str("personal_pk"), m.enumStr("status", MEMBER_STATUSES))
     }
 
     private suspend fun <T> call(
@@ -239,50 +254,5 @@ class OnboardingApi(
         signer: RequestSigner?,
         sendProto: Boolean,
         parse: (Map<String, Any?>) -> T,
-    ): ApiResult<T> {
-        val headers = LinkedHashMap<String, String>()
-        if (body.isNotEmpty()) headers["Content-Type"] = "application/json"
-        headers["Accept"] = "application/json"
-        if (sendProto || signer != null) headers["X-GK-Proto"] = proto.toString()
-        if (signer != null) {
-            val ts = clock.nowEpochMillis() / 1000
-            val nonce = nonces.newNonceB64()
-            val sig = signer.sign(method, path, body, ts, nonce, proto)
-            headers["X-GK-Device"] = signer.deviceId
-            headers["X-GK-Ts"] = ts.toString()
-            headers["X-GK-Nonce"] = nonce
-            headers["X-GK-Sig"] = b64(sig)
-        }
-        val res = try {
-            transport.send(HttpRequestData(method, path, headers, body))
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            return ApiResult.Failure(if (isPinFailure(t)) ApiError.TlsPinMismatch else ApiError.Network(t.message ?: t::class.simpleName ?: "error"))
-        }
-        return try {
-            interpret(res, parse)
-        } catch (e: JsonFormatException) {
-            ApiResult.Failure(ApiError.MalformedResponse(e.message ?: "JSON"))
-        }
-    }
-
-    private fun <T> interpret(res: HttpResponseData, parse: (Map<String, Any?>) -> T): ApiResult<T> {
-        val text = res.body.decodeToString()
-        val json = if (text.isBlank()) null else try { OJson.parse(text) } catch (e: JsonFormatException) { null }
-        val root = json as? Map<*, *>
-        val code = (root?.get("error") as? Map<*, *>)?.get("code") as? String ?: "unknown"
-        return when (res.status) {
-            in 200..299 -> ApiResult.Ok(parse(json.asObj("応答")))
-            401 -> ApiResult.Failure(ApiError.Unauthorized(code))
-            403 -> ApiResult.Failure(ApiError.Forbidden(code))
-            404 -> ApiResult.Failure(ApiError.NotFound)
-            426 -> {
-                val o = json.asObj("426 本文")
-                ApiResult.Failure(ApiError.ProtoUnsupported(code, o.long("proto").toInt(), o.long("min_proto").toInt()))
-            }
-            429 -> ApiResult.Failure(ApiError.RateLimited(res.headers["retry-after"]?.toLongOrNull()))
-            in 400..499 -> ApiResult.Failure(ApiError.BadRequest(res.status, code)) // 409(admin_exists など)もここ
-            else -> ApiResult.Failure(ApiError.Server(res.status, code))
-        }
-    }
+    ): ApiResult<T> = caller.call(method, path, body, signer, sendProto, parse = parse) // 409(admin_exists など)は BadRequest(409, code)
 }

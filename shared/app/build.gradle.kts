@@ -40,3 +40,44 @@ val hostLib: String = (findProperty("gkx.sodium.path") as String?)
 tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
 }
+
+// ARCH §3.2: shared/app 内のユースケース(admin / onboarding / vault)間の直接依存を禁止する。
+// 複数のユースケースで要る部品は gkx.app.device / gkx.app.common(ユースケースではない共有の土台)か shared/sync に置く。
+// 共有の土台からユースケースを参照するのも禁止。import だけでなく完全修飾名での参照(KDoc を含む)も検出する。
+val checkUseCaseImports = tasks.register("checkUseCaseImports") {
+    group = "verification"
+    description = "shared/app のユースケース間(admin / onboarding / vault)の直接依存が無いことを検査する"
+    val sources = fileTree("src") {
+        include("*Main/kotlin/gkx/app/**/*.kt")
+    }
+    val base = layout.projectDirectory.asFile
+    inputs.files(sources).withPropertyName("sources").withPathSensitivity(PathSensitivity.RELATIVE)
+    val marker = layout.buildDirectory.file("checks/useCaseImports.ok")
+    outputs.file(marker)
+    doLast {
+        val useCases = setOf("admin", "onboarding", "vault")
+        val shared = setOf("device", "common")
+        val ref = Regex("""\bgkx\.app\.([a-z]+)\b""")
+        val violations = ArrayList<String>()
+        for (f in sources.files.sortedBy { it.path }) {
+            val rel = f.relativeTo(base).invariantSeparatorsPath
+            val own = rel.substringAfter("/kotlin/gkx/app/", "").substringBefore('/', "")
+            if (own !in useCases && own !in shared) continue // gkx.app 直下(組み立て)は対象外
+            f.readLines().forEachIndexed { i, line ->
+                for (m in ref.findAll(line)) {
+                    val target = m.groupValues[1]
+                    if (target in useCases && target != own) violations += "$rel:${i + 1}: gkx.app.$own -> gkx.app.$target"
+                }
+            }
+        }
+        if (violations.isNotEmpty()) {
+            throw GradleException(
+                "shared/app のユースケース間の直接依存(ARCH §3.2 で禁止)。共有の部品は gkx.app.device / gkx.app.common / shared/sync へ:\n" +
+                    violations.joinToString("\n"),
+            )
+        }
+        marker.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") }
+    }
+}
+tasks.named("check") { dependsOn(checkUseCaseImports) }
+tasks.matching { it.name == "allTests" }.configureEach { dependsOn(checkUseCaseImports) }

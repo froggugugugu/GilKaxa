@@ -29,7 +29,7 @@ class DeviceEnrollTest {
     }
 
     private fun connectInfo(kit: RecoveryKit) = RecoveryKit.parseConnectQr(kit.connectQrPayload())!!
-    private fun use() = DeviceEnrollUseCase(server, vault2)
+    private fun use() = testDeviceEnroll(server, vault2)
 
     @Test
     fun adminNewDeviceRestoresPersonalAndAdminSigningKeys() = runSync<Unit> {

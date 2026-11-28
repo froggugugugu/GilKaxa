@@ -1,7 +1,7 @@
 package gkx.app.admin
 
-import gkx.app.onboarding.Percent
-import gkx.app.onboarding.b64
+import gkx.app.common.Percent
+import gkx.app.common.b64
 import gkx.crypto.Signer
 import gkx.crypto.Wipe
 import gkx.domain.MemberRole

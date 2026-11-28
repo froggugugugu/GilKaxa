@@ -1,7 +1,5 @@
 package gkx.app.admin
 
-import gkx.app.vault.ItemRepository
-import gkx.domain.LoginItem
 import gkx.domain.MemberRole
 import gkx.sync.ApiError
 import gkx.sync.ApiResult
@@ -11,7 +9,7 @@ class DeviceListing(val device: AdminDevice, val memberDisplayName: String?, val
 
 /**
  * 端末を無効化したときの案内(FR-011)。管理者は他人の個人保管庫を復号できないので、重要アイテムの一覧は出せない。
- * 一覧はメンバー本人の端末で [PasswordChangeReview] が作る。管理者側はメンバーに促す文言と、消せないことの案内を返す。
+ * 一覧はメンバー本人の端末で vault 側の `PasswordChangeReview` が作る。管理者側はメンバーに促す文言と、消せないことの案内を返す。
  */
 class RevocationGuidance(
     val device: AdminDevice,
@@ -73,18 +71,4 @@ class DeviceAdmin(private val api: AdminApi, private val selfRole: MemberRole) {
     }
 
     private fun guard(): AdminResult.Err? = if (selfRole == MemberRole.ADMIN) null else adminErr(AdminError.NotAdmin)
-}
-
-/** パスワード変更を促す一覧の 1 件。パスワード自体は含めない。 */
-class ReviewLogin(val itemId: String, val name: String, val username: String, val url: String?)
-
-/**
- * 「パスワード変更を促す一覧」。端末が紛失・無効化されたメンバー本人の端末で、**自分の個人保管庫**のログイン項目を出す
- * (M1 の対象は個人保管庫のログインのみ)。復号は本人のセッションでしかできないため、管理者の端末では作れない。
- */
-object PasswordChangeReview {
-    fun forPersonalVault(repo: ItemRepository): List<ReviewLogin> =
-        repo.list(repo.personalVaultId()).mapNotNull { v ->
-            (v.content as? LoginItem)?.let { ReviewLogin(v.itemId, it.name, it.username, it.url) }
-        }.sortedBy { it.name }
 }

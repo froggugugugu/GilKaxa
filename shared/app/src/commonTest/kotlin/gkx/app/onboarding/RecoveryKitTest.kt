@@ -12,7 +12,8 @@ import kotlin.test.assertTrue
 class RecoveryKitTest {
     private val sk = SecretKeyCodec.encode(ByteArray(16) { (it * 3 + 1).toByte() })
     private val rc = RecoveryCodeCodec.encode(ByteArray(16) { (it * 5 + 9).toByte() })
-    private val kit = RecoveryKit("https://gk.example.ts.net/", FP, "srv-1", "11111111-2222-4333-8444-555555555555", sk, rc)
+    private val ak = ByteArray(32) { (it + 40).toByte() }
+    private val kit = RecoveryKit("https://gk.example.ts.net/", FP, "srv-1", "11111111-2222-4333-8444-555555555555", sk, rc, ak)
 
     @Test
     fun kitHasConnectionInfoAndSecretKeyButQrOmitsSecretKey() {
@@ -31,8 +32,15 @@ class RecoveryKitTest {
     @Test
     fun connectQrRoundTripsAndRejectsGarbage() {
         val info = RecoveryKit.parseConnectQr(kit.connectQrPayload())
-        assertEquals(KitConnectInfo(kit.serverUrl, FP, "srv-1", kit.accountId), info)
-        assertNull(RecoveryKit.parseConnectQr("gkx://connect?v=1&u=http%3A%2F%2Fx&fp=$FP&sid=s&m=${kit.accountId}"))
+        assertEquals(KitConnectInfo(kit.serverUrl, FP, "srv-1", kit.accountId, ak), info)
+        assertTrue(info!!.adminSignPk.contentEquals(ak), "信頼の起点 ak が接続情報に載る")
+        assertTrue(kit.printableText().contains(gkx.app.common.b64(ak)), "印字面にも載る")
+        // ak の無い古い形式・壊れた ak・正規形でないアカウント ID は読めない
+        val noAk = kit.connectQrPayload().substringBefore("&ak=")
+        assertNull(RecoveryKit.parseConnectQr(noAk))
+        assertNull(RecoveryKit.parseConnectQr("$noAk&ak=AAAA"))
+        assertNull(RecoveryKit.parseConnectQr(kit.connectQrPayload().replace("11111111-2222", "1111111A-2222")))
+        assertNull(RecoveryKit.parseConnectQr("gkx://connect?v=1&u=http%3A%2F%2Fx&fp=$FP&sid=s&m=${kit.accountId}&ak=${urlEnc(gkx.app.common.b64(ak))}"))
         assertNull(RecoveryKit.parseConnectQr(kit.connectQrPayload().replace("v=1", "v=9")))
         assertNull(RecoveryKit.parseConnectQr(kit.connectQrPayload().replace("fp=", "xx=")))
         assertNull(RecoveryKit.parseConnectQr("nonsense"))

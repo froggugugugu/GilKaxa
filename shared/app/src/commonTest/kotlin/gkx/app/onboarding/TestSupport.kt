@@ -1,5 +1,13 @@
 package gkx.app.onboarding
 
+import gkx.sync.long
+import gkx.sync.strOrNull
+import gkx.sync.str
+import gkx.sync.obj
+import gkx.sync.Json
+import gkx.app.common.Percent
+import gkx.app.common.unb64
+import gkx.app.common.b64
 import gkx.crypto.KdfParams
 import gkx.crypto.SignedMessages
 import gkx.crypto.Signer
@@ -19,8 +27,17 @@ fun <T> runSync(block: suspend () -> T): T {
     return checkNotNull(result) { "中断した(模擬サーバーは中断しない想定)" }.getOrThrow()
 }
 
-/** 速いテスト用の KDF コスト(Argon2id の下限)。 */
+/** 速いテスト用の KDF コスト(Argon2id の下限)。方針上の下限より弱いので、本番の検査(`KdfParams.isAcceptable`)は通らない。 */
 val FastKdf = KdfParams(1UL, 8192L)
+
+/** テスト用: [FastKdf] を通す(上限の検査は残す)。 */
+val TestKdfPolicy: (KdfParams) -> Boolean = { !it.exceedsPolicyMaximum() }
+
+fun testDeviceEnroll(connector: ServerConnector, vault: gkx.app.device.DeviceKeyVault) =
+    DeviceEnrollUseCase(connector, vault, gkx.crypto.SystemRandom, TestKdfPolicy)
+
+fun testCredentialChange(connector: ServerConnector, vault: gkx.app.device.DeviceKeyVault) =
+    CredentialChangeUseCase(connector, vault, gkx.crypto.SystemRandom, FastKdf, TestKdfPolicy)
 
 class RecordedRequest(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray) {
     /** ヘッダの値・パス・本文を連結した「ネットワークに出たバイト列」。 */
@@ -64,6 +81,18 @@ class FakeServer(
     var closed = 0
     var disabledMembers = HashSet<String>()
 
+    /** true を返した要求は、処理する前に通信失敗にする(サーバーに届かない)。 */
+    var failBefore: ((RecordedRequest) -> Boolean)? = null
+
+    /** true を返した要求は、処理したあと応答を返さずに通信失敗にする(応答の喪失)。 */
+    var loseResponse: ((RecordedRequest) -> Boolean)? = null
+
+    /** 応答を書き換える(契約に反する応答の再現)。 */
+    var rewrite: ((RecordedRequest, HttpResponseData) -> HttpResponseData)? = null
+
+    /** true なら recover で role と admin_sign_wrap の対応を検査しない(不正なサーバーの再現)。 */
+    var lenientAdminWrap = false
+
     override fun connect(serverUrl: String, fingerprint: String): ServerConnection {
         connectedTo = serverUrl to fingerprint
         val a = OnboardingApi(this, gkx.app.device.RandomNonceSource(), gkx.platform.ManualClock(1_800_000_000_000))
@@ -92,6 +121,13 @@ class FakeServer(
 
     override suspend fun send(request: HttpRequestData): HttpResponseData {
         val r = RecordedRequest(request.method, request.pathAndQuery, request.headers, request.body)
+        if (failBefore?.invoke(r) == true) throw RuntimeException("connect failed: https://gk.example${r.path}")
+        val res = handle(request, r)
+        if (loseResponse?.invoke(r) == true) throw RuntimeException("timeout: https://gk.example${r.path}")
+        return rewrite?.invoke(r, res) ?: res
+    }
+
+    private fun handle(request: HttpRequestData, r: RecordedRequest): HttpResponseData {
         requests += r
         val p = request.pathAndQuery
         if (p != "/v1/hello") {
@@ -114,37 +150,37 @@ class FakeServer(
     private fun redeem(r: RecordedRequest): HttpResponseData {
         val token = r.path.removePrefix("/v1/invites/").removeSuffix("/redeem")
         val role = invites[token] ?: return err(403, "invite_invalid")
-        val o = OJson.parse(r.body.decodeToString()).asObj("body")
-        val dev = o["device"].asObj("device")
-        val signPk = unb64(dev.string("sign_pk"))!!
-        if (r.headers["X-GK-Device"] != dev.string("id") || !verifyRequestSig(r, signPk)) return err(401, "bad_signature")
-        val wrap = o.stringOrNull("admin_sign_wrap")
+        val o = Json.parse(r.body.decodeToString()).obj("body")
+        val dev = o["device"].obj("device")
+        val signPk = unb64(dev.str("sign_pk"))!!
+        if (r.headers["X-GK-Device"] != dev.str("id") || !verifyRequestSig(r, signPk)) return err(401, "bad_signature")
+        val wrap = o.strOrNull("admin_sign_wrap")
         if (role == "admin" && wrap == null) return err(400, "admin_sign_wrap_required")
         if (role == "member" && wrap != null) return err(400, "admin_sign_wrap_forbidden")
         if (role == "admin" && members.values.any { it.role == "admin" }) return err(409, "admin_exists")
-        val id = o.string("member_id")
-        if (id in members || dev.string("id") in devices) return err(409, "exists")
-        val rw = unb64(o.stringOrNull("recovery_wrap") ?: return err(400, "recovery_wrap_required"))!!
-        val rpk = unb64(o.stringOrNull("recovery_auth_pk") ?: return err(400, "recovery_auth_pk_required"))!!
+        val id = o.str("member_id")
+        if (id in members || dev.str("id") in devices) return err(409, "exists")
+        val rw = unb64(o.strOrNull("recovery_wrap") ?: return err(400, "recovery_wrap_required"))!!
+        val rpk = unb64(o.strOrNull("recovery_auth_pk") ?: return err(400, "recovery_auth_pk_required"))!!
         if (rw.size != (if (role == "admin") 104 else 72) || rpk.size != 32) return err(400, "bad_recovery")
-        val kp = o["kdf_params"].asObj("kdf_params")
+        val kp = o["kdf_params"].obj("kdf_params")
         members[id] = FakeMember(
-            id, role, unb64(o.string("account_auth_pk"))!!, unb64(o.string("kdf_salt"))!!,
+            id, role, unb64(o.str("account_auth_pk"))!!, unb64(o.str("kdf_salt"))!!,
             KdfParams(kp.long("opslimit").toULong(), kp.long("memlimit")),
-            unb64(o.string("e_wrap_personal_sk"))!!, wrap?.let { unb64(it) }, o.string("personal_pk"),
+            unb64(o.str("e_wrap_personal_sk"))!!, wrap?.let { unb64(it) }, o.str("personal_pk"),
             if (role == "admin") "active" else "pending", rw, rpk,
         )
-        devices[dev.string("id")] = FakeDevice(dev.string("id"), id, signPk)
+        devices[dev.str("id")] = FakeDevice(dev.str("id"), id, signPk)
         invites.remove(token)
-        val vault = o["personal_vault"].asObj("vault")
+        val vault = o["personal_vault"].obj("vault")
         return resp(
             201,
-            "{\"role\":\"$role\",\"member_id\":\"$id\",\"device_id\":\"${dev.string("id")}\",\"personal_vault_id\":\"${vault.string("id")}\",\"status\":\"${members[id]!!.status}\"}",
+            "{\"role\":\"$role\",\"member_id\":\"$id\",\"device_id\":\"${dev.str("id")}\",\"personal_vault_id\":\"${vault.str("id")}\",\"status\":\"${members[id]!!.status}\"}",
         )
     }
 
     private fun challenge(r: RecordedRequest): HttpResponseData {
-        val id = OJson.parse(r.body.decodeToString()).asObj("body").string("member_id")
+        val id = Json.parse(r.body.decodeToString()).obj("body").str("member_id")
         val m = members[id]
         val salt = m?.kdfSalt ?: ByteArray(16) { (id.hashCode() + it).toByte() } // 偽ソルト(列挙対策)
         val params = m?.kdfParams ?: FastKdf
@@ -154,20 +190,20 @@ class FakeServer(
     }
 
     private fun enroll(r: RecordedRequest): HttpResponseData {
-        val o = OJson.parse(r.body.decodeToString()).asObj("body")
-        val id = o.string("member_id")
-        val ch = o.string("challenge")
+        val o = Json.parse(r.body.decodeToString()).obj("body")
+        val id = o.str("member_id")
+        val ch = o.str("challenge")
         if (challenges.remove(ch) != id) return err(401, "bad_challenge")
         val m = members[id] ?: return err(401, "bad_signature")
-        val dev = o["device"].asObj("device")
-        val msg = SignedMessages.enrollDevice(id, ch, dev.string("id"), dev.string("sign_pk"))
-        val sig = unb64(o.string("signature")) ?: return err(400, "bad_request")
+        val dev = o["device"].obj("device")
+        val msg = SignedMessages.enrollDevice(id, ch, dev.str("id"), dev.str("sign_pk"))
+        val sig = unb64(o.str("signature")) ?: return err(400, "bad_request")
         if (!Signer.verify(sig, msg, m.accountAuthPk)) return err(401, "bad_signature")
         if (id in disabledMembers) return err(403, "member_disabled")
-        if (dev.string("id") in devices) return err(409, "exists")
-        devices[dev.string("id")] = FakeDevice(dev.string("id"), id, unb64(dev.string("sign_pk"))!!)
+        if (dev.str("id") in devices) return err(409, "exists")
+        devices[dev.str("id")] = FakeDevice(dev.str("id"), id, unb64(dev.str("sign_pk"))!!)
         val wrap = m.adminSignWrap?.let { "\"${b64(it)}\"" } ?: "null"
-        return resp(200, "{\"device_id\":\"${dev.string("id")}\",\"e_wrap_personal_sk\":\"${b64(m.eWrap)}\",\"admin_sign_wrap\":$wrap,\"member\":${memberJson(m)}}")
+        return resp(200, "{\"device_id\":\"${dev.str("id")}\",\"e_wrap_personal_sk\":\"${b64(m.eWrap)}\",\"admin_sign_wrap\":$wrap,\"member\":${memberJson(m)}}")
     }
 
     private fun me(r: RecordedRequest): HttpResponseData {
@@ -183,25 +219,25 @@ class FakeServer(
     }
 
     private fun canonicalOf(c: Map<String, Any?>): String {
-        val p = c["kdf_params"].asObj("kdf_params")
+        val p = c["kdf_params"].obj("kdf_params")
         return listOf(
-            c.string("kdf_salt"), "${p.string("alg")}:${p.long("opslimit")}:${p.long("memlimit")}", c.string("account_auth_pk"),
-            c.string("e_wrap_personal_sk"), c.stringOrNull("admin_sign_wrap") ?: "",
+            c.str("kdf_salt"), "${p.str("alg")}:${p.long("opslimit")}:${p.long("memlimit")}", c.str("account_auth_pk"),
+            c.str("e_wrap_personal_sk"), c.strOrNull("admin_sign_wrap") ?: "",
         ).joinToString("\n")
     }
 
     private fun applyCredentials(m: FakeMember, c: Map<String, Any?>) {
-        val kp = c["kdf_params"].asObj("kdf_params")
-        m.accountAuthPk = unb64(c.string("account_auth_pk"))!!
-        m.kdfSalt = unb64(c.string("kdf_salt"))!!
+        val kp = c["kdf_params"].obj("kdf_params")
+        m.accountAuthPk = unb64(c.str("account_auth_pk"))!!
+        m.kdfSalt = unb64(c.str("kdf_salt"))!!
         m.kdfParams = KdfParams(kp.long("opslimit").toULong(), kp.long("memlimit"))
-        m.eWrap = unb64(c.string("e_wrap_personal_sk"))!!
-        m.adminSignWrap = c.stringOrNull("admin_sign_wrap")?.let { unb64(it) }
+        m.eWrap = unb64(c.str("e_wrap_personal_sk"))!!
+        m.adminSignWrap = c.strOrNull("admin_sign_wrap")?.let { unb64(it) }
     }
 
     /** 未知のメンバーにも同じ形で応答する(チャレンジは保存しない。`recovery_wrap` は member_id から決定論的に作った偽の乱数)。 */
     private fun recoveryChallenge(r: RecordedRequest): HttpResponseData {
-        val id = OJson.parse(r.body.decodeToString()).asObj("body").string("member_id")
+        val id = Json.parse(r.body.decodeToString()).obj("body").str("member_id")
         val m = members[id]
         val n = recoveryChallengeCount++
         val ch = b64(ByteArray(32) { (n * 11 + 5 + it).toByte() })
@@ -212,22 +248,22 @@ class FakeServer(
 
     /** 失敗は理由によらず 401 `bad_signature`(存在と理由を区別させない)。 */
     private fun recover(r: RecordedRequest): HttpResponseData {
-        val o = OJson.parse(r.body.decodeToString()).asObj("body")
-        val id = o.string("member_id")
-        val ch = o.string("challenge")
+        val o = Json.parse(r.body.decodeToString()).obj("body")
+        val id = o.str("member_id")
+        val ch = o.str("challenge")
         val owner = recoveryChallenges.remove(ch)
         val m = members[id]
-        val dev = o["device"].asObj("device")
-        val c = o["credentials"].asObj("credentials")
-        val sig = unb64(o.string("signature"))
-        val msg = SignedMessages.recover(id, ch, dev.string("id"), dev.string("sign_pk"), canonicalOf(c))
+        val dev = o["device"].obj("device")
+        val c = o["credentials"].obj("credentials")
+        val sig = unb64(o.str("signature"))
+        val msg = SignedMessages.recover(id, ch, dev.str("id"), dev.str("sign_pk"), canonicalOf(c))
         if (m == null || owner != id || sig == null || !Signer.verify(sig, msg, m.recoveryAuthPk)) return err(401, "bad_signature")
         if (id in disabledMembers) return err(403, "member_disabled")
-        if ((m.role == "admin") != (c.stringOrNull("admin_sign_wrap") != null)) return err(400, "admin_sign_wrap")
-        if (dev.string("id") in devices) return err(409, "exists")
+        if (!lenientAdminWrap && (m.role == "admin") != (c.strOrNull("admin_sign_wrap") != null)) return err(400, "admin_sign_wrap")
+        if (dev.str("id") in devices) return err(409, "exists")
         applyCredentials(m, c)
-        devices[dev.string("id")] = FakeDevice(dev.string("id"), id, unb64(dev.string("sign_pk"))!!)
-        return resp(200, "{\"device_id\":\"${dev.string("id")}\",\"member\":${memberJson(m)}}")
+        devices[dev.str("id")] = FakeDevice(dev.str("id"), id, unb64(dev.str("sign_pk"))!!)
+        return resp(200, "{\"device_id\":\"${dev.str("id")}\",\"member\":${memberJson(m)}}")
     }
 
     /** 端末署名 + 本文の `current_auth_sig`(旧 account_auth 鍵による `credentialsChange` の署名)の両方を検証する。旧パスワードの証明の不正は 403 `current_auth_invalid`。 */
@@ -236,20 +272,20 @@ class FakeServer(
         if (!verifyRequestSig(r, d.signPk)) return err(401, "bad_signature")
         val m = members.getValue(d.memberId)
         if (m.id in disabledMembers) return err(403, "member_disabled")
-        val o = OJson.parse(r.body.decodeToString()).asObj("body")
-        val c = o["credentials"]?.asObj("credentials")
-        val rec = o["recovery"]?.asObj("recovery")
+        val o = Json.parse(r.body.decodeToString()).obj("body")
+        val c = o["credentials"]?.obj("credentials")
+        val rec = o["recovery"]?.obj("recovery")
         if (c == null && rec == null) return err(400, "bad_request")
-        val sig = unb64(o.stringOrNull("current_auth_sig") ?: return err(400, "bad_request"))
+        val sig = unb64(o.strOrNull("current_auth_sig") ?: return err(400, "bad_request"))
         val msg = SignedMessages.credentialsChange(
-            m.id, d.id, c?.let { canonicalOf(it) }, rec?.let { SignedMessages.recoveryCanonical(it.string("recovery_wrap"), it.string("recovery_auth_pk")) },
+            m.id, d.id, c?.let { canonicalOf(it) }, rec?.let { SignedMessages.recoveryCanonical(it.str("recovery_wrap"), it.str("recovery_auth_pk")) },
         )
         if (sig == null || !Signer.verify(sig, msg, m.accountAuthPk)) return err(403, "current_auth_invalid")
-        if (c != null && (m.role == "admin") != (c.stringOrNull("admin_sign_wrap") != null)) return err(400, "admin_sign_wrap")
+        if (c != null && (m.role == "admin") != (c.strOrNull("admin_sign_wrap") != null)) return err(400, "admin_sign_wrap")
         if (c != null) applyCredentials(m, c)
         if (rec != null) {
-            m.recoveryWrap = unb64(rec.string("recovery_wrap"))!!
-            m.recoveryAuthPk = unb64(rec.string("recovery_auth_pk"))!!
+            m.recoveryWrap = unb64(rec.str("recovery_wrap"))!!
+            m.recoveryAuthPk = unb64(rec.str("recovery_auth_pk"))!!
         }
         return resp(200, memberJson(m))
     }

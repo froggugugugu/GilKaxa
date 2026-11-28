@@ -1,21 +1,20 @@
-package gkx.app.onboarding
+/*
+ * gkx.app.common: ユースケース(admin / onboarding / vault)が共有する、ユースケースではない小さな土台。
+ * ARCH §3.2 は shared/app 内のユースケース間の直接依存を禁じる。複数のユースケースで要る部品は、
+ * ここ(符号化・ID)か gkx.app.device(端末鍵・リクエスト署名)か shared/sync(署名付き呼び出し・JSON)に置く。
+ * ここからユースケースのパッケージを参照しない(shared/app/build.gradle.kts の checkUseCaseImports が検査する)。
+ */
+package gkx.app.common
 
 import gkx.crypto.RandomSource
-import kotlin.io.encoding.Base64
-import kotlin.io.encoding.ExperimentalEncodingApi
+import gkx.sync.Wire
 
-@OptIn(ExperimentalEncodingApi::class)
-internal fun b64(bytes: ByteArray): String = Base64.encode(bytes)
+internal fun b64(bytes: ByteArray): String = Wire.b64(bytes)
 
 /** 標準 Base64(パディングあり)。不正は null。 */
-@OptIn(ExperimentalEncodingApi::class)
-internal fun unb64(text: String): ByteArray? = try {
-    Base64.decode(text)
-} catch (e: IllegalArgumentException) {
-    null
-}
+internal fun unb64(text: String): ByteArray? = Wire.unb64(text)
 
-/** UUID v4(小文字ハイフン区切り 36 文字)。乱数は注入。 */
+/** UUID v4(正規形: 小文字ハイフン区切り 36 文字)。乱数は注入。 */
 internal object Uuids {
     fun random(random: RandomSource): String {
         val b = random.nextBytes(16)

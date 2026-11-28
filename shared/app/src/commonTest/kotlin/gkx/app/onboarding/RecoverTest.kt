@@ -1,5 +1,9 @@
 package gkx.app.onboarding
 
+import gkx.sync.str
+import gkx.sync.obj
+import gkx.sync.Json
+import gkx.app.common.b64
 import gkx.app.device.MemoryDeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KeyEnvelope
@@ -24,7 +28,7 @@ class RecoverTest {
     private val ak = ByteArray(32) { 3 }
 
     private fun recoverUc(v: gkx.app.device.DeviceKeyVault) = RecoverUseCase(server, v, kdfParams = FastKdf)
-    private fun enrollUc(v: gkx.app.device.DeviceKeyVault) = DeviceEnrollUseCase(server, v)
+    private fun enrollUc(v: gkx.app.device.DeviceKeyVault) = testDeviceEnroll(server, v)
     private fun <T> OnboardingResult<T>.ok(): T = (this as? OnboardingResult.Ok)?.value ?: error("失敗: $this")
     private fun <T> OnboardingResult<T>.err(): OnboardingError = (this as OnboardingResult.Err).error
 
@@ -156,7 +160,7 @@ class RecoverTest {
         val vault = MemoryDeviceKeyVault()
         val rejected = recoverUc(vault).recover(e.kit.connectInfo(), e.kit.secretKeyDisplay, e.kit.recoveryCodeDisplay, newPw, "d")
         assertEquals(OnboardingError.RecoveryFailed, rejected.err(), "署名不正 401 も同じ 1 種類")
-        val devId = OJson.parse(server.requests.drop(before).last { it.path == "/v1/auth/recover" }.body.decodeToString()).asObj("b")["device"].asObj("d").string("id")
+        val devId = Json.parse(server.requests.drop(before).last { it.path == "/v1/auth/recover" }.body.decodeToString()).obj("b")["device"].obj("d").str("id")
         assertFalse(vault.contains(devId), "失敗した端末鍵は残さない")
         assertFalse(server.devices.containsKey(devId))
 

@@ -1,12 +1,18 @@
 package gkx.sync
 
+import gkx.domain.isCanonicalUuid
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
+/** 応答の形が契約と違う([SignedCaller] が [ApiError.MalformedResponse] に写す)。メッセージに秘密を入れないこと。 */
+class JsonException(message: String) : Exception(message)
+
 /**
  * サーバー応答(信頼できない入力)の最小 JSON パーサ。値は Map / List / String / Long / Double / Boolean / null。
- * 重複キー・深すぎる入れ子・末尾の余分は拒否する。外部ライブラリを足さないための実装。
+ * 重複キー・深すぎる入れ子・末尾の余分・先頭ゼロの数値・不正な `\u` は拒否する。外部ライブラリを足さないための実装。
+ * API クライアント(同期・導入・管理)はすべてこの 1 つを使う。
  */
-internal class JsonException(message: String) : Exception(message)
-
-internal object Json {
+object Json {
     private const val MAX_DEPTH = 32
 
     fun parse(text: String): Any? = Parser(text).document()
@@ -117,7 +123,10 @@ internal object Json {
                             'f' -> sb.append('\u000C')
                             'u' -> {
                                 if (i + 5 > s.length) fail("\\u が途中で終わった")
-                                sb.append((s.substring(i + 1, i + 5).toIntOrNull(16) ?: fail("不正な \\u")).toChar())
+                                val hex = s.substring(i + 1, i + 5)
+                                // toIntOrNull(16) は符号("+1ab")を受けるので、4 文字とも 16 進であることを先に確かめる
+                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) fail("不正な \\u")
+                                sb.append(hex.toInt(16).toChar())
                                 i += 4
                             }
                             else -> fail("不正なエスケープ")
@@ -133,7 +142,9 @@ internal object Json {
             val st = i
             if (peek() == '-') i++
             if (i >= s.length || s[i] !in '0'..'9') fail("不正な数値")
+            val firstDigit = i
             while (i < s.length && s[i] in '0'..'9') i++
+            if (s[firstDigit] == '0' && i - firstDigit > 1) fail("先頭ゼロの数値")
             var isInt = true
             if (i < s.length && s[i] == '.') {
                 isInt = false
@@ -157,12 +168,42 @@ internal object Json {
 // --- 型付きアクセサ(形が違えば JsonException) ---
 
 @Suppress("UNCHECKED_CAST")
-internal fun Any?.obj(what: String): Map<String, Any?> = this as? Map<String, Any?> ?: throw JsonException("$what: オブジェクトが必要")
+fun Any?.obj(what: String): Map<String, Any?> = this as? Map<String, Any?> ?: throw JsonException("$what: オブジェクトが必要")
 
 @Suppress("UNCHECKED_CAST")
-internal fun Any?.list(what: String): List<Any?> = this as? List<Any?> ?: throw JsonException("$what: 配列が必要")
+fun Any?.list(what: String): List<Any?> = this as? List<Any?> ?: throw JsonException("$what: 配列が必要")
 
-internal fun Map<String, Any?>.str(k: String): String = this[k] as? String ?: throw JsonException("$k: 文字列が必要")
-internal fun Map<String, Any?>.strOrNull(k: String): String? = this[k] as? String
-internal fun Map<String, Any?>.long(k: String): Long = this[k] as? Long ?: throw JsonException("$k: 整数が必要")
-internal fun Map<String, Any?>.bool(k: String): Boolean = this[k] as? Boolean ?: throw JsonException("$k: 真偽値が必要")
+fun Map<String, Any?>.str(k: String): String = this[k] as? String ?: throw JsonException("$k: 文字列が必要")
+fun Map<String, Any?>.strOrNull(k: String): String? = this[k] as? String
+fun Map<String, Any?>.long(k: String): Long = this[k] as? Long ?: throw JsonException("$k: 整数が必要")
+fun Map<String, Any?>.bool(k: String): Boolean = this[k] as? Boolean ?: throw JsonException("$k: 真偽値が必要")
+
+/**
+ * サーバーから受け取る ID(`vault_id` / `item_id` / `member_id` / `device_id`)。正規形の UUID(小文字 16 進、8-4-4-4-12)でなければ拒否する。
+ * ID は AEAD の AD に入る(付録 A.3)ので、大文字などの別表記を同じ ID として受けない。
+ */
+fun Map<String, Any?>.uuid(k: String): String = str(k).also { if (!isCanonicalUuid(it)) throw JsonException("$k: 正規形の UUID が必要") }
+
+/** 無い / null なら null。あれば正規形の UUID であること。 */
+fun Map<String, Any?>.uuidOrNull(k: String): String? = if (this[k] == null) null else uuid(k)
+
+/** 契約の enum。[allowed] に無い値は拒否する(未知の値を下の層の変換に渡して例外にしない)。 */
+fun Map<String, Any?>.enumStr(k: String, allowed: Set<String>): String =
+    str(k).also { if (it !in allowed) throw JsonException("$k: 未知の値") }
+
+/** 標準 Base64(パディングあり)。 */
+object Wire {
+    @OptIn(ExperimentalEncodingApi::class)
+    fun b64(bytes: ByteArray): String = Base64.encode(bytes)
+
+    /** 不正は null。 */
+    @OptIn(ExperimentalEncodingApi::class)
+    fun unb64(text: String): ByteArray? = try {
+        Base64.decode(text)
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+}
+
+/** Base64 の文字列フィールドをバイト列にする。不正は [JsonException]。 */
+fun Map<String, Any?>.bytes(k: String): ByteArray = Wire.unb64(str(k)) ?: throw JsonException("$k: Base64 が不正")

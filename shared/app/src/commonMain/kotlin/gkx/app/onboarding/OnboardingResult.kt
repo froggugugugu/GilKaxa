@@ -48,6 +48,33 @@ sealed interface OnboardingError {
     data object MemberDisabled : OnboardingError
     data class RateLimited(val retryAfterSeconds: Long?) : OnboardingError
 
+    /**
+     * サーバーが返した `kdf_params` が方針上の範囲(`KdfParams.isAcceptable`)の外。鍵の導出はしていない。
+     * 上限超えは端末を止める攻撃、下限割れは弱いパラメータへの格下げの疑い。
+     */
+    data class KdfParamsOutOfRange(val opsLimit: Long, val memLimitBytes: Long) : OnboardingError
+
+    /**
+     * 登録(redeem)の応答を失い、登録できたか確かめられていない。**鍵は保持している**(捨てると、サーバーに登録済みなのに
+     * 誰も鍵を持たない状態になりうる)。通信が戻ったら `EnrollUseCase.resume`(`OnboardingFlow.retryRegistration`)で確かめる。
+     */
+    data object RegistrationUnconfirmed : OnboardingError
+
+    /**
+     * パスワード変更の応答を失い、変更できたか確かめられていない。新旧どちらのパスワードが有効かは、
+     * もう一度パスワード変更(または解除)を試すと分かる(旧パスワードで [WrongCredentials] なら新しい方が有効)。
+     */
+    data object PasswordChangeUnconfirmed : OnboardingError
+
+    /**
+     * 復旧コードの作り直しの応答を失い、新旧どちらの復旧コードが有効か確かめられていない。
+     * [candidate] は新しい復旧コードを載せたキット。**捨てずに保持**し、`CredentialChangeUseCase.confirmRecoveryCode` で確かめる
+     * (有効ならこのキットの保存確認へ進む。古いキットは、新しい方が有効と確かめるまで捨てない)。
+     */
+    class RecoveryCodeChangeUnconfirmed(val candidate: RecoveryKit) : OnboardingError {
+        override fun toString(): String = "RecoveryCodeChangeUnconfirmed(candidate=<redacted>)"
+    }
+
     /** サーバー応答の鍵が復号できない・公開鍵が一致しないなど(サーバーの不正・データ破損)。 */
     data class CorruptedKeys(val detail: String) : OnboardingError
     data class Api(val error: ApiError) : OnboardingError

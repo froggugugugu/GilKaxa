@@ -1,5 +1,7 @@
 package gkx.app.onboarding
 
+import gkx.app.common.Uuids
+import gkx.app.common.b64
 import gkx.app.device.DeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KdfParams
@@ -39,7 +41,9 @@ class RecoverUseCase(
     private val kdfParams: KdfParams = KdfParams.DEFAULT,
 ) {
     /**
-     * @param expectedAdminSignPk 管理者の署名公開鍵が既知なら渡す(復元した鍵の公開鍵と照合。A.5)。
+     * 信頼の起点(管理者の署名公開鍵。A.5)はキットの `ak`([KitConnectInfo.adminSignPk])。`trustedAdminSignPk` に入れて返す。
+     * 管理者本人の復旧では、復元した署名鍵の公開鍵がキットの `ak` と一致することを確かめる。
+     * @param expectedAdminSignPk 別の経路で既知なら渡す(キットの `ak` と違えば失敗)。
      * 成功すると [EnrolledAccount](新端末として登録済み)を返す。受け取った側が保管して `wipe()` する。
      */
     suspend fun recover(
@@ -100,14 +104,16 @@ class RecoverUseCase(
             payload = opened
             val personalSk = opened.personalSecretKey
             val adminSeed = opened.adminSignSeed
-            var adminPk: ByteArray? = expectedAdminSignPk
+            if (expectedAdminSignPk != null && !expectedAdminSignPk.contentEquals(kit.adminSignPk)) {
+                return fail(OnboardingError.CorruptedKeys("キットの管理者署名公開鍵が既知の値と一致しない"))
+            }
+            val adminPk = kit.adminSignPk.copyOf()
             if (adminSeed != null) {
                 val kp = Signer.keyPairFromSeed(adminSeed)
                 Wipe.wipe(kp.secretKey)
-                if (expectedAdminSignPk != null && !expectedAdminSignPk.contentEquals(kp.publicKey)) {
+                if (!adminPk.contentEquals(kp.publicKey)) {
                     return fail(OnboardingError.CorruptedKeys("復元した管理者署名鍵が信頼する公開鍵と一致しない"))
                 }
-                adminPk = kp.publicKey
             }
 
             val salt = random.nextBytes(Kdf.SALT_BYTES)
@@ -142,8 +148,15 @@ class RecoverUseCase(
             if (b64(personalPk) != res.member.personalPkB64) {
                 return abort(deviceId, OnboardingError.CorruptedKeys("復元した個人鍵がメンバーの公開鍵と一致しない"))
             }
+            val isAdmin = res.member.role == "admin"
+            if (isAdmin != (adminSeed != null)) {
+                return abort(
+                    deviceId,
+                    OnboardingError.CorruptedKeys(if (isAdmin) "role=admin なのに管理者署名鍵が復元できない" else "role=member なのに管理者署名鍵がある"),
+                )
+            }
             handedOver = true
-            val role = if (res.member.role == "admin") InviteRole.ADMIN else InviteRole.MEMBER
+            val role = if (isAdmin) InviteRole.ADMIN else InviteRole.MEMBER
             return OnboardingResult.Ok(
                 EnrolledAccount(
                     memberId = kit.memberId, deviceId = did, role = role, status = res.member.status,

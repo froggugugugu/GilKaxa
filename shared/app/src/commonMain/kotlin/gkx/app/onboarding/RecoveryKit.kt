@@ -1,15 +1,44 @@
 package gkx.app.onboarding
 
+import gkx.app.common.Percent
 import gkx.crypto.RecoveryCodeCodec
 import gkx.crypto.SecretKeyCodec
-
-/** 接続情報 QR(`gkx://connect?...`)の中身。新端末登録・パスワード再設定の入口(A.4)。 */
-data class KitConnectInfo(val serverUrl: String, val fingerprint: String, val serverId: String, val memberId: String)
+import gkx.crypto.Wipe
+import gkx.domain.isCanonicalUuid
+import gkx.app.common.b64
+import gkx.app.common.unb64
 
 /**
- * リカバリーキットの内容(A.4 手順 6 / FR-009): サーバー URL、SPKI 指紋、アカウント ID、SK と復旧コード RC の表示形式。
+ * 接続情報 QR(`gkx://connect?...`)の中身。新端末登録・復旧の入口(A.4)。
+ * [adminSignPk] は管理者の署名公開鍵(信頼の起点 `ak`。A.5): 導入時に招待 QR から得た値(初代管理者は自分の公開鍵)。
+ * 新端末登録・復旧では、これ以外に信頼の起点を得る手段が無い。
+ */
+class KitConnectInfo(val serverUrl: String, val fingerprint: String, val serverId: String, val memberId: String, val adminSignPk: ByteArray) {
+    init {
+        require(adminSignPk.size == 32) { "adminSignPk は 32 バイト" }
+    }
+
+    fun copy(
+        serverUrl: String = this.serverUrl,
+        fingerprint: String = this.fingerprint,
+        serverId: String = this.serverId,
+        memberId: String = this.memberId,
+        adminSignPk: ByteArray = this.adminSignPk,
+    ) = KitConnectInfo(serverUrl, fingerprint, serverId, memberId, adminSignPk)
+
+    override fun equals(other: Any?): Boolean = other is KitConnectInfo && serverUrl == other.serverUrl && fingerprint == other.fingerprint &&
+        serverId == other.serverId && memberId == other.memberId && adminSignPk.contentEquals(other.adminSignPk)
+
+    override fun hashCode(): Int = listOf(serverUrl, fingerprint, serverId, memberId).hashCode() * 31 + adminSignPk.contentHashCode()
+
+    override fun toString(): String = "KitConnectInfo(serverUrl=$serverUrl, serverId=$serverId, memberId=$memberId)"
+}
+
+/**
+ * リカバリーキットの内容(A.4 手順 6 / FR-009): サーバー URL、SPKI 指紋、アカウント ID、管理者の署名公開鍵 `ak`、SK と復旧コード RC の表示形式。
  * SK / RC は表示形式(`SecretKeyCodec` / `RecoveryCodeCodec`。形式は同じ)の文字列としてここにだけ持ち、サーバーへは送らない
  * (サーバーへ行くのは RC から導いた `recovery_wrap` と `recovery_auth_pk` だけ)。RC は端末にも保存しない(キットにだけ印字する)。
+ * [adminSignPk] は信頼の起点(A.5)。秘密ではないが、すり替えられると偽の管理者を信頼させられるので、キットと一緒に守る。
  * [unrecoverableIfBothLost] は常に true: 「キットとマスターパスワードの両方をなくすと復旧できない」旨を UI に必ず出すための印。
  * キットを手にした者はパスワードなしで復旧できる(T-13)ので、印字面に厳重保管の注意を載せる。
  */
@@ -20,12 +49,22 @@ class RecoveryKit(
     val accountId: String,
     val secretKeyDisplay: String,
     val recoveryCodeDisplay: String,
+    /** 管理者の署名公開鍵(32 バイト)。メンバーは招待 QR の `ak`、管理者は自分の公開鍵。 */
+    val adminSignPk: ByteArray,
 ) {
+    init {
+        require(adminSignPk.size == 32) { "adminSignPk は 32 バイト" }
+    }
+
     val unrecoverableIfBothLost: Boolean = true
 
-    /** 接続 QR の文字列。SK は含めない(QR は撮影・共有されうる。SK は別の欄に印字する)。 */
+    /**
+     * 接続 QR の文字列: `gkx://connect?v=1&u=&fp=&sid=&m=&ak=`。SK・RC は含めない(QR は撮影・共有されうる。別の欄に印字する)。
+     * `ak` は必須(`ak` の無い古い形式は読めない)。
+     */
     fun connectQrPayload(): String =
-        "gkx://connect?v=1&u=${Percent.encode(serverUrl)}&fp=${Percent.encode(spkiFingerprint)}&sid=${Percent.encode(serverId)}&m=${Percent.encode(accountId)}"
+        "gkx://connect?v=1&u=${Percent.encode(serverUrl)}&fp=${Percent.encode(spkiFingerprint)}&sid=${Percent.encode(serverId)}" +
+            "&m=${Percent.encode(accountId)}&ak=${Percent.encode(b64(adminSignPk))}"
 
     /** 印刷・保存用の文面。 */
     fun printableText(): String = buildString {
@@ -33,6 +72,7 @@ class RecoveryKit(
         appendLine("サーバー: $serverUrl")
         appendLine("証明書の指紋(SPKI SHA-256): $spkiFingerprint")
         appendLine("アカウント ID: $accountId")
+        appendLine("管理者の署名公開鍵: ${b64(adminSignPk)}")
         appendLine("シークレットキー: $secretKeyDisplay")
         appendLine("復旧コード: $recoveryCodeDisplay")
         appendLine("※ このキット(シークレットキーと復旧コード)とマスターパスワードの両方をなくすと、データは復旧できません。")
@@ -42,7 +82,7 @@ class RecoveryKit(
     override fun toString(): String = "RecoveryKit(serverUrl=$serverUrl, accountId=$accountId, secretKey=<redacted>, recoveryCode=<redacted>)"
 
     companion object {
-        /** `gkx://connect?...` を解析する。不正(版・URL・指紋・ID)は null。 */
+        /** `gkx://connect?...` を解析する。不正(版・URL・指紋・ID・`ak`)は null。`ak` の無い古い形式も null。 */
         fun parseConnectQr(text: String): KitConnectInfo? {
             val t = text.trim()
             val prefix = "gkx://connect?"
@@ -52,8 +92,9 @@ class RecoveryKit(
             val url = p["u"]?.takeIf { isHttpsUrl(it) } ?: return null
             val fp = p["fp"]?.takeIf { isFingerprint(it) } ?: return null
             val sid = p["sid"]?.takeIf { it.isNotEmpty() } ?: return null
-            val m = p["m"]?.takeIf { it.length == 36 } ?: return null
-            return KitConnectInfo(url, fp, sid, m)
+            val m = p["m"]?.takeIf { isCanonicalUuid(it) } ?: return null
+            val ak = p["ak"]?.let { unb64(it) }?.takeIf { it.size == 32 } ?: return null
+            return KitConnectInfo(url, fp, sid, m, ak)
         }
     }
 }
@@ -123,7 +164,13 @@ class KitSaveFlow(kit: RecoveryKit) {
         state = if (skOk && rcOk) KitSaveState.Confirmed(s.kit, s.method) else s.copy(secretKeyMismatch = !skOk, recoveryCodeMismatch = !rcOk)
     }
 
-    private fun matches(expected: ByteArray?, got: ByteArray?): Boolean = expected != null && got != null && expected.contentEquals(got)
+    /** 比較したら、復号した SK / RC のバイト列をゼロ化する(一致・不一致・例外のどれでも)。 */
+    private fun matches(expected: ByteArray?, got: ByteArray?): Boolean = try {
+        expected != null && got != null && expected.contentEquals(got)
+    } finally {
+        expected?.let { Wipe.wipe(it) }
+        got?.let { Wipe.wipe(it) }
+    }
 
     fun back() {
         state = when (val s = state) {

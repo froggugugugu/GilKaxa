@@ -128,21 +128,113 @@ class ApiClientTest {
     }
 
     @Test
-    fun conflictBodyCarriesLatestVersionWithCiphertext() {
-        val e = failWith(409, """{"error":{"code":"version_conflict","message":"m"},"latest":{"version":2,"seq":2,"blob":"3q2+7w==","deleted":false}}""")
-        val latest = (e as ApiError.Conflict).latest
+    fun conflictBodyCarriesLatestVersionWithCiphertext() = runTest {
+        // latest は vault_id / item_id を省略してもよい(要求した側が知っている)
+        val body = """{"error":{"code":"version_conflict","message":"m"},"latest":{"version":2,"seq":2,"blob":"3q2+7w==","deleted":false}}"""
+        val api = ApiClient(Transport { HttpResponseData(409, emptyMap(), body.encodeToByteArray()) }, RecordingSigner("d"), CountingNonces(), ManualClock(0))
+        val latest = ((api.putItem(VAULT, I1, 1, byteArrayOf(1)) as ApiResult.Failure).error as ApiError.Conflict).latest
         assertEquals(2, latest.version)
         assertContentEquals(byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte()), latest.blob)
+        // 409 を返すはずのない呼び出し(同期)の 409 は競合として解釈しない
+        assertEquals(ApiError.BadRequest(409, "version_conflict"), (api.sync(0) as ApiResult.Failure).error)
     }
 
     @Test
     fun transportFailureIsNetworkAndPinFailureIsDistinguished() = runTest {
         val boom = Transport { throw RuntimeException("connection refused") }
         val api = ApiClient(boom, RecordingSigner("d"), CountingNonces(), ManualClock(0))
-        assertEquals(ApiError.Network("connection refused"), (api.sync(0) as ApiResult.Failure).error)
+        assertEquals(ApiError.Network(SignedCaller.NETWORK_ERROR), (api.sync(0) as ApiResult.Failure).error)
 
         class PinEx : Exception("pin")
         val pinned = ApiClient(Transport { throw PinEx() }, RecordingSigner("d"), CountingNonces(), ManualClock(0), isPinFailure = { it is PinEx })
         assertEquals(ApiError.TlsPinMismatch, (pinned.hello() as ApiResult.Failure).error)
+    }
+
+    @Test
+    fun transportFailureMessageNeverLeaksUrlOrToken() = runTest {
+        // Ktor などの例外の文面には URL(招待トークン入りのパス)が入りうる。エラーには写さない
+        val secret = "tok_SECRETSECRETSECRET"
+        val boom = Transport { throw RuntimeException("Failed to connect to https://gk.example/v1/invites/$secret/redeem") }
+        val api = ApiClient(boom, RecordingSigner("d"), CountingNonces(), ManualClock(0))
+        val r = api.sync(0)
+        assertTrue(secret !in r.toString() && "gk.example" !in r.toString(), "トークン・URL がエラーに出ない: $r")
+        val clock = ManualClock(0)
+        val rep = SyncEngine(api, MemoryStore(), clock, FakeRebaser).syncOnce()
+        assertTrue(secret !in rep.status.toString(), "同期の状態にも出ない")
+        assertEquals(SyncStatus.Offline(SignedCaller.NETWORK_ERROR), rep.status)
+    }
+
+    private val member = memberOf("m")
+    private fun itemChange(vault: String = VAULT, item: String = I1, author: String = member) =
+        """{"changes":[{"seq":1,"kind":"item","vault_id":"$VAULT","item":{"vault_id":"$vault","item_id":"$item","version":1,"seq":1,"blob":"3q2+7w==","deleted":false,"author_member":"$author","created_at":1}}],"cursor":1,"has_more":false,"head_seq":1,"members":[]}"""
+
+    private fun okWith(body: String): ApiResult<SyncPage> {
+        val api = ApiClient(Transport { HttpResponseData(200, emptyMap(), body.encodeToByteArray()) }, RecordingSigner("d"), CountingNonces(), ManualClock(0))
+        return runTestResult { api.sync(0) }
+    }
+
+    @Test
+    fun receivedIdsMustBeCanonicalUuids() {
+        assertIs<ApiResult.Ok<SyncPage>>(okWith(itemChange()), "正規形は通る")
+        val upper = I1.replace("00000000", "0000000A")
+        val bad = listOf(
+            itemChange(item = upper), // 大文字
+            itemChange(item = "i1"),
+            itemChange(vault = VAULT.uppercase()),
+            itemChange(author = member.replace('-', '_')),
+            itemChange(item = I1.replace('0', '\uFF10')), // 全角の数字
+        )
+        for (b in bad) assertIs<ApiError.MalformedResponse>((okWith(b) as ApiResult.Failure).error, b)
+        fun page(change: String, members: String = "") =
+            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"members":[$members]}"""
+        val badOthers = listOf(
+            page("""{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"V1","kind":"shared","meta_blob":"","created_at":1}}"""),
+            page("""{"seq":1,"kind":"membership","vault_id":"$VAULT","membership":{"vault_id":"$VAULT","member_id":"me","role":"editor","key_generation":1}}"""),
+            page("""{"seq":1,"kind":"key_wrap","vault_id":"$VAULT","key_wrap":{"vault_id":"$VAULT","member_id":"${member.uppercase()}","key_generation":1,"wrapped_vk":""}}"""),
+            page("", """{"id":"m1","display_name":"a","role":"member","personal_pk":"","account_auth_pk":"","status":"active","created_at":1}"""),
+        )
+        for (b in badOthers) assertIs<ApiError.MalformedResponse>((okWith(b) as ApiResult.Failure).error, b)
+    }
+
+    @Test
+    fun unknownEnumValuesFromServerAreMalformedNotExceptions() {
+        fun page(change: String, members: String = "") =
+            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"members":[$members]}"""
+        val bad = listOf(
+            page("""{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"$VAULT","kind":"team","meta_blob":"","created_at":1}}"""),
+            page("""{"seq":1,"kind":"membership","vault_id":"$VAULT","membership":{"vault_id":"$VAULT","member_id":"$member","role":"owner","key_generation":1}}"""),
+            page("", """{"id":"$member","display_name":"a","role":"root","personal_pk":"","account_auth_pk":"","status":"active","created_at":1}"""),
+            page("", """{"id":"$member","display_name":"a","role":"member","personal_pk":"","account_auth_pk":"","status":"zombie","created_at":1}"""),
+        )
+        for (b in bad) assertIs<ApiError.MalformedResponse>((okWith(b) as ApiResult.Failure).error, b)
+        val good = page(
+            """{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"$VAULT","kind":"shared","meta_blob":"","created_at":1}}""",
+            """{"id":"$member","display_name":"a","role":"member","personal_pk":"","account_auth_pk":"","status":"pending","created_at":1}""",
+        )
+        assertIs<ApiResult.Ok<SyncPage>>(okWith(good))
+    }
+
+    @Test
+    fun conflictLatestForAnotherItemIsRejected() = runTest {
+        val body = """{"error":{"code":"version_conflict","message":"m"},"latest":{"vault_id":"$VAULT","item_id":"$I2","version":2,"seq":2,"blob":"3q2+7w==","deleted":false}}"""
+        val api = ApiClient(Transport { HttpResponseData(409, emptyMap(), body.encodeToByteArray()) }, RecordingSigner("d"), CountingNonces(), ManualClock(0))
+        assertIs<ApiError.MalformedResponse>((api.putItem(VAULT, I1, 1, byteArrayOf(1)) as ApiResult.Failure).error, "要求と違うアイテムの latest は受けない")
+        val same = body.replace(I2, I1)
+        val api2 = ApiClient(Transport { HttpResponseData(409, emptyMap(), same.encodeToByteArray()) }, RecordingSigner("d"), CountingNonces(), ManualClock(0))
+        assertIs<ApiError.Conflict>((api2.putItem(VAULT, I1, 1, byteArrayOf(1)) as ApiResult.Failure).error)
+    }
+
+    @Test
+    fun jsonParserIsStrict() {
+        fun rejects(text: String) = assertTrue(runCatching { Json.parse(text) }.exceptionOrNull() is JsonException, text)
+        rejects("""{"a":1,"a":2}""") // 重複キー
+        rejects("""{"a":01}""") // 先頭ゼロ
+        rejects("""{"a":-012}""")
+        rejects("""{"a":"\u+1ab"}""") // 符号付きの \u
+        rejects("""{"a":"\u12g4"}""")
+        rejects("""{"a":"\u12"}""")
+        rejects("""{"a":1} x""") // 末尾の余分
+        rejects("""{"a":1.}""")
+        assertEquals(mapOf<String, Any?>("a" to 0L, "b" to -10L, "c" to "\u00e9A", "d" to 0.5), Json.parse("""{"a":0,"b":-10,"c":"\u00e9\u0041","d":0.5}"""))
     }
 }

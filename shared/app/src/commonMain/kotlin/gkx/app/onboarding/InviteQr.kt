@@ -1,5 +1,7 @@
 package gkx.app.onboarding
 
+import gkx.app.common.Percent
+import gkx.app.common.unb64
 /** 招待の role(QR の `r`)。 */
 enum class InviteRole { ADMIN, MEMBER }
 

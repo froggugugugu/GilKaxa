@@ -1,5 +1,6 @@
 package gkx.app.onboarding
 
+import gkx.app.common.Percent
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

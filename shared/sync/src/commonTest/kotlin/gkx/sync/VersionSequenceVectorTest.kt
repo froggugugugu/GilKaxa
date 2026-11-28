@@ -17,6 +17,9 @@ class VersionSequenceVectorTest {
         assertEquals(5, scenarios.size)
         for (sc in scenarios) {
             val id = sc.str("id")
+            // ベクタのアイテム名はラベル。API は正規形の UUID しか受けないので対応付ける
+            val ids = HashMap<String, String>()
+            fun idOf(label: String) = ids.getOrPut(label) { item(ids.size + 1) }
             val server = MockServer()
             server.roles["editor"] = VaultRole.EDITOR
             server.roles["viewer"] = VaultRole.VIEWER
@@ -25,7 +28,7 @@ class VersionSequenceVectorTest {
             }
             for ((n, st) in sc["input"].obj("input")["steps"].list("steps").map { it.obj("step") }.withIndex()) {
                 val api = clients.getValue(st.str("actor_role"))
-                val item = st.str("item")
+                val item = idOf(st.str("item"))
                 val exp = st["expected"].obj("expected")
                 val where = "$id step ${n + 1}"
                 val base = st.long("base_version")
@@ -53,7 +56,7 @@ class VersionSequenceVectorTest {
             assertEquals(expected.long("final_seq"), server.ledger.seq, id)
             val editor = clients.getValue("editor")
             for ((item, hist) in expected["histories"].obj("histories")) {
-                val got = (editor.itemVersions(VAULT, item) as ApiResult.Ok).value.map { it.version }
+                val got = (editor.itemVersions(VAULT, idOf(item)) as ApiResult.Ok).value.map { it.version }
                 val want = hist.list("h").map { it.obj("e") }
                 assertEquals(want.map { it.long("version") }, got.map { it.version }, "$id $item versions")
                 assertEquals(want.map { it.long("seq") }, got.map { it.seq }, "$id $item seqs")
