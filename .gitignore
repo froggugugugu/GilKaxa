@@ -1,0 +1,25 @@
+# コーディングエージェントのローカル状態(AI生成の生データ・個人設定)
+testreport/
+.agents/skills/*-workspace/
+.claude/settings.local.json
+.claude/worktrees/
+.claude/agent-memory-local/
+.claude/skills/*-workspace/
+
+# --- シークレット(server/.env に TS_AUTHKEY 等が入る。絶対にコミットしない) ---
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# --- ビルド生成物・IDE・OS ---
+.gradle/
+build/
+spikes/**/build/
+dist/
+DerivedData/
+xcuserdata/
+*.xcuserdata
+.DS_Store
+.idea/
+local.properties
