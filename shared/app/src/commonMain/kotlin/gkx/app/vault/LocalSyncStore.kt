@@ -9,6 +9,7 @@ import gkx.storage.LocalDb
 import gkx.storage.MemberRole
 import gkx.storage.MembershipRecord
 import gkx.storage.OutboxKind
+import gkx.storage.ResyncPhase as StoragePhase
 import gkx.storage.VaultKind
 import gkx.storage.VaultRecord
 import gkx.sync.KeyWrapInfo
@@ -17,6 +18,9 @@ import gkx.sync.MembershipInfo
 import gkx.sync.PendingChange
 import gkx.sync.PendingKind
 import gkx.sync.PutVersionResult
+import gkx.sync.RestoreRewind
+import gkx.sync.RestoreSyncState
+import gkx.sync.ResyncPhase
 import gkx.sync.SyncStore
 import gkx.sync.VaultInfo
 
@@ -136,4 +140,39 @@ class LocalSyncStore(
     }
 
     override fun <T> transaction(body: () -> T): T = db.transaction(body)
+
+    // --- サーバー復元後の再同期(付録 B.3a)。storage の口へそのまま繋ぐ ---
+
+    override fun restoreState(): RestoreSyncState {
+        val s = db.restoreState()
+        return RestoreSyncState(s.restoreId, s.restoreHeadSeq, s.declaredAtFloor, s.declaredRestoreId, s.phase.toSync())
+    }
+
+    override fun setRestoreLineage(restoreId: String, restoreHeadSeq: Long, declaredAtFloor: Long, declarationRecordedFor: String?) {
+        db.setRestoreLineage(restoreId, restoreHeadSeq, declaredAtFloor, declarationRecordedFor)
+    }
+
+    override fun rewindForRestore(r: RestoreRewind): Int =
+        db.rewindForRestore(r.newRestoreId, r.cutSeq, r.newCursor, r.newRestoreHeadSeq, r.newDeclaredAtFloor, clock.nowEpochMillis() / 1000)
+
+    override fun reclaimOrphan(vaultId: String, itemId: String, version: ItemVersion): Boolean =
+        db.reclaimRestoreOrphan(vaultId, itemId, version.version, version.blob, version.deleted) > 0
+
+    override fun orphanCount(): Int = db.restoreOrphanCount().toInt()
+
+    override fun setResyncPhase(phase: ResyncPhase) {
+        db.setResyncPhase(
+            when (phase) {
+                ResyncPhase.NONE -> StoragePhase.None
+                ResyncPhase.PULLING -> StoragePhase.Pulling
+                ResyncPhase.REPLAN -> StoragePhase.Replan
+            },
+        )
+    }
+
+    private fun StoragePhase.toSync(): ResyncPhase = when (this) {
+        StoragePhase.None -> ResyncPhase.NONE
+        StoragePhase.Pulling -> ResyncPhase.PULLING
+        StoragePhase.Replan -> ResyncPhase.REPLAN
+    }
 }

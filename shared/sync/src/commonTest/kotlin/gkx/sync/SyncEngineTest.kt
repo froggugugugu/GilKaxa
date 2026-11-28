@@ -21,10 +21,11 @@ class SyncEngineTest {
         rebaser: PayloadRebaser = FakeRebaser,
         maxConflictRetries: Int = 5,
         val store: MemoryStore = MemoryStore(),
+        restore: RestoreGuard = TestGuard,
     ) {
         val clock = ManualClock(1_800_000_000_000)
         val api = ApiClient(server, RecordingSigner(device), CountingNonces(), clock, proto = proto)
-        val engine = SyncEngine(api, store, clock, rebaser, maxConflictRetries = maxConflictRetries, pageLimit = pageLimit, clientProto = proto)
+        val engine = SyncEngine(api, store, clock, rebaser, restore, maxConflictRetries = maxConflictRetries, pageLimit = pageLimit, clientProto = proto)
         suspend fun sync() = engine.syncOnce()
     }
 
@@ -269,7 +270,7 @@ class SyncEngineTest {
         b.sync()
         assertEquals(listOf("x", "y"), b.store.historyTexts(item(1)))
         val clock = ManualClock(0)
-        val engine = SyncEngine(ApiClient(tampered, RecordingSigner("dev-b"), CountingNonces(), clock), b.store, clock, FakeRebaser)
+        val engine = SyncEngine(ApiClient(tampered, RecordingSigner("dev-b"), CountingNonces(), clock), b.store, clock, FakeRebaser, TestGuard)
         b.store.cursorValue = 0
         val r = engine.syncOnce()
         assertEquals(1, r.warnings.size, "内容違いの再配信は警告")
@@ -305,7 +306,7 @@ class SyncEngineTest {
             override fun cursor(): Long = throw IllegalStateException("db is broken: secret-detail")
         }
         val clock = ManualClock(0)
-        val engine = SyncEngine(ApiClient(server, RecordingSigner("d"), CountingNonces(), clock), store, clock, FakeRebaser)
+        val engine = SyncEngine(ApiClient(server, RecordingSigner("d"), CountingNonces(), clock), store, clock, FakeRebaser, TestGuard)
         val r = engine.syncOnce()
         assertEquals(SyncStatus.Failed("internal_error:IllegalStateException"), r.status, "例外は投げずに状態へ写す(文面は写さない)")
         assertEquals(r.status, engine.status.value)
@@ -545,7 +546,7 @@ class SyncEngineTest {
         c.store.cursorValue = 1
         val stale = SyncEngine(
             ApiClient(rewritingSync(server) { it.replace("{\"seq\":2,", "{\"seq\":1,").replace("\"version\":2,\"seq\":2", "\"version\":2,\"seq\":1") }, RecordingSigner("dev-c"), CountingNonces(), c.clock),
-            c.store, c.clock, FakeRebaser,
+            c.store, c.clock, FakeRebaser, TestGuard,
         )
         assertIs<SyncStatus.Failed>(stale.syncOnce().status)
         assertEquals(1L, c.store.cursor())

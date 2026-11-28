@@ -39,7 +39,20 @@ sealed interface ApiError {
     data class MalformedResponse(val message: String) : ApiError
 }
 
-data class HelloInfo(val proto: Int, val minProto: Int, val serverId: String, val serverVersion: String)
+/**
+ * `GET /v1/hello` の応答。`restore_*` は系統の識別子(付録 B.3a)。[ApiClient.hello] は契約どおり必須として読み、
+ * `server_id` / `restore_id` が正規形(小文字 16 進 32 文字)でなければ [ApiError.MalformedResponse] にする。
+ * 既定値は、`restore_*` を読まない他のクライアント(導入の hello)のためのもの。
+ */
+data class HelloInfo(
+    val proto: Int,
+    val minProto: Int,
+    val serverId: String,
+    val serverVersion: String,
+    val restoreEpoch: Long = 0,
+    val restoreId: String? = null,
+    val restoreDeclared: Boolean = false,
+)
 
 class ItemRef(val vaultId: String, val itemId: String, val version: ItemVersion)
 
@@ -51,7 +64,33 @@ sealed interface SyncChange {
     class Item(override val seq: Long, val item: ItemRef) : SyncChange
 }
 
-class SyncPage(val changes: List<SyncChange>, val cursor: Long, val hasMore: Boolean, val headSeq: Long, val members: List<MemberInfo>)
+/** `GET /v1/sync` の 1 ページ。[restoreId] / [restoreDeclared] は付録 B.3a(保存値と違えば、このページは適用しない)。 */
+class SyncPage(
+    val changes: List<SyncChange>,
+    val cursor: Long,
+    val hasMore: Boolean,
+    val headSeq: Long,
+    val members: List<MemberInfo>,
+    val restoreEpoch: Long,
+    val restoreId: String,
+    val restoreDeclared: Boolean,
+)
+
+/**
+ * `GET /v1/restore-declaration` の応答(管理者の「復元の宣言」。付録 B.3a)。サーバーは署名を検証せずに返すので、
+ * 端末が [RestoreDeclarationVerifier] で検証する。ID は正規形(16 進 32 文字)、[sig] は 64 バイト。
+ */
+class RestoreDeclaration(
+    val serverId: String,
+    val restoreId: String,
+    val baseRestoreId: String,
+    val headSeq: Long,
+    val declaredAt: Long,
+    val sig: ByteArray,
+) {
+    override fun toString(): String =
+        "RestoreDeclaration(serverId=$serverId, restoreId=$restoreId, baseRestoreId=$baseRestoreId, headSeq=$headSeq, declaredAt=$declaredAt)"
+}
 
 data class PutResult(val version: Long, val seq: Long, val createdAt: Long)
 
@@ -75,8 +114,27 @@ class ApiClient(
     /** `GET /v1/hello`。認証・`X-GK-Proto` なし。 */
     suspend fun hello(): ApiResult<HelloInfo> =
         caller.call("GET", "/v1/hello", ByteArray(0), signer = null, sendProto = false) { o ->
-            HelloInfo(o.long("proto").toInt(), o.long("min_proto").toInt(), o.str("server_id"), o.str("server_version"))
+            HelloInfo(
+                o.long("proto").toInt(), o.long("min_proto").toInt(), o.restoreHex("server_id"), o.str("server_version"),
+                o.nonNegative("restore_epoch"), o.restoreHex("restore_id"), o.bool("restore_declared"),
+            )
         }
+
+    /**
+     * `GET /v1/restore-declaration`(付録 B.3a)。宣言が無ければ(404)`Ok(null)`。
+     * 形の検査だけを行い、署名は検証しない(同期エンジンが [RestoreDeclarationVerifier] で検証する)。
+     */
+    suspend fun getRestoreDeclaration(): ApiResult<RestoreDeclaration?> {
+        val r = caller.call("GET", "/v1/restore-declaration", ByteArray(0), signer) { o ->
+            val sig = o.bytes("sig")
+            if (sig.size != 64) throw JsonException("sig: 64 バイトが必要")
+            RestoreDeclaration(
+                o.restoreHex("server_id"), o.restoreHex("restore_id"), o.restoreHex("base_restore_id"),
+                o.nonNegative("head_seq"), o.nonNegative("declared_at"), sig,
+            )
+        }
+        return if (r is ApiResult.Failure && r.error == ApiError.NotFound) ApiResult.Ok(null) else r
+    }
 
     suspend fun sync(since: Long, limit: Int = 200): ApiResult<SyncPage> =
         caller.call("GET", "/v1/sync?since=$since&limit=$limit", ByteArray(0), signer, parse = ::parseSyncPage)
@@ -159,7 +217,10 @@ class ApiClient(
                 m.strOrNull("approval_sig"), m.enumStr("status", MEMBER_STATUSES), m.long("created_at"),
             )
         }
-        return SyncPage(changes, o.long("cursor"), o.bool("has_more"), o.long("head_seq"), members)
+        return SyncPage(
+            changes, o.long("cursor"), o.bool("has_more"), o.long("head_seq"), members,
+            o.nonNegative("restore_epoch"), o.restoreHex("restore_id"), o.bool("restore_declared"),
+        )
     }
 
     private companion object {

@@ -8,6 +8,26 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 
 const val VAULT = "de10f9a2-68dc-4998-8203-b3b80f5dbfb7"
 
+// 復元(付録 B.3a)の ID はベクタ restore_acceptance.json と同じ値
+const val SERVER_ID = "f64490f05c6453fac7cc2d8e76b77683"
+const val RID0 = "02a042af0c45928a2d88232371451b7d"
+const val RID1 = "d98eb576359ef23b8c956ecc2dec0822"
+const val RID2 = "d02603ed9d6af6e75fe32e0db5185cd3"
+const val OTHER_SERVER_ID = "f1ddb90a1cce44917d558e2634f55e5f"
+
+/** 偽の署名検証: [GOOD_SIG] だけを正しい署名とみなす(本物の検証は app 層。jvmTest で crypto の実体と突き合わせる)。 */
+val GOOD_SIG = ByteArray(64) { 1 }
+
+class FakeVerifier : RestoreDeclarationVerifier {
+    val calls = ArrayList<RestoreDeclaration>()
+    override fun verify(declaration: RestoreDeclaration): Boolean {
+        calls += declaration
+        return declaration.sig.contentEquals(GOOD_SIG)
+    }
+}
+
+val TestGuard = RestoreGuard(SERVER_ID, FakeVerifier())
+
 /** テスト用のアイテム ID(正規形の UUID)。 */
 fun item(n: Int): String = "00000000-0000-4000-8000-" + n.toString().padStart(12, '0')
 val I1 = item(1)
@@ -73,6 +93,11 @@ class MemoryStore : SyncStore {
     val keyWraps = ArrayList<KeyWrapInfo>()
     var members: List<MemberInfo> = emptyList()
     var confirmedLog = ArrayList<Triple<String, Long, Long>>()
+    var restore = RestoreSyncState(null)
+    class Orphan(val restoreId: String, val vaultId: String, val itemId: String, val v: ItemVersion)
+    val orphans = ArrayList<Orphan>()
+    var rewindCalls = 0
+    var lastRewind: RestoreRewind? = null
 
     private fun k(v: String, i: String) = "$v/$i"
     private fun map(v: String, i: String) = versions.getOrPut(k(v, i)) { VersionMap() }
@@ -109,6 +134,32 @@ class MemoryStore : SyncStore {
     override fun setCursor(cursor: Long, syncedAtMillis: Long) { cursorValue = cursor; lastSyncedAt = syncedAtMillis }
     override fun <T> transaction(body: () -> T): T = body()
 
+    override fun restoreState() = restore
+    override fun setRestoreLineage(restoreId: String, restoreHeadSeq: Long, declaredAtFloor: Long, declarationRecordedFor: String?) {
+        restore = restore.copy(restoreId = restoreId, restoreHeadSeq = restoreHeadSeq, declaredAtFloor = declaredAtFloor, declarationRecordedFor = declarationRecordedFor)
+    }
+    override fun rewindForRestore(r: RestoreRewind): Int {
+        rewindCalls++
+        lastRewind = r
+        var n = 0
+        for ((key, m) in versions) for (v in m.values()) if (v.seq > r.cutSeq) {
+            val vault = key.substringBefore('/')
+            val itemId = key.substringAfter('/')
+            if (orphans.none { it.restoreId == r.newRestoreId && it.vaultId == vault && it.itemId == itemId && it.v.version == v.version }) {
+                orphans += Orphan(r.newRestoreId, vault, itemId, v)
+            }
+            m.remove(v.version)
+            n++
+        }
+        cursorValue = r.newCursor
+        restore = RestoreSyncState(r.newRestoreId, r.newRestoreHeadSeq, r.newDeclaredAtFloor, r.newRestoreId, ResyncPhase.PULLING)
+        return n
+    }
+    override fun reclaimOrphan(vaultId: String, itemId: String, version: ItemVersion): Boolean =
+        orphans.removeAll { it.vaultId == vaultId && it.itemId == itemId && it.v.version == version.version && it.v.deleted == version.deleted && it.v.blob.contentEquals(version.blob) }
+    override fun orphanCount() = orphans.size
+    override fun setResyncPhase(phase: ResyncPhase) { restore = restore.copy(phase = phase) }
+
     // ---- テスト用の「ItemRepository 相当」----
 
     /** 編集を未送信キューに積む。土台は「確定済みの最新 or 直前の未送信の版」。 */
@@ -142,6 +193,7 @@ class MemoryStore : SyncStore {
 class VersionMap {
     private val m = HashMap<Long, ItemVersion>()
     fun put(v: ItemVersion) { m[v.version] = v }
+    fun remove(version: Long) { m.remove(version) }
     fun values(): List<ItemVersion> = m.values.sortedBy { it.version }
 }
 
@@ -151,7 +203,52 @@ class VersionMap {
  */
 @OptIn(ExperimentalEncodingApi::class)
 class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
-    val ledger = VersionLedger()
+    var ledger = VersionLedger()
+        private set
+
+    // --- 系統の識別子と復元の宣言(付録 B.3a) ---
+    var serverId = SERVER_ID
+    var restoreId = RID0
+    var restoreEpoch = 0L
+
+    /** `GET /v1/restore-declaration` の本文(null なら 404)。 */
+    var declaration: String? = null
+
+    /** null なら「宣言があるか」で決まる。 */
+    var restoreDeclaredOverride: Boolean? = null
+    private val restoreDeclared get() = restoreDeclaredOverride ?: (declaration != null)
+    private fun restoreFields() = """"restore_epoch":$restoreEpoch,"restore_id":"$restoreId","restore_declared":$restoreDeclared"""
+
+    /**
+     * `gilkaxad restore` の模擬: seq [headSeq] までのバックアップに戻し、新しい [newRestoreId] を作る(宣言は無い)。
+     * 版管理は、バックアップに入っていた変更を順に作り直して再現する(seq も同じ値になる)。
+     */
+    fun restoreFromBackup(headSeq: Long, newRestoreId: String) {
+        val kept = log.filter { it.v.seq <= headSeq }
+        log.clear()
+        ledger = VersionLedger()
+        for (e in kept) {
+            val r = if (e.v.deleted) ledger.delete(VaultRole.EDITOR, e.itemId, e.v.version - 1, e.v.createdAt)
+            else ledger.put(VaultRole.EDITOR, e.itemId, e.v.version - 1, e.v.blob, e.v.createdAt)
+            check(r is VersionLedger.Outcome.Ok && r.seq == e.v.seq) { "バックアップを再現できない" }
+            log += e
+        }
+        restoreId = newRestoreId
+        restoreEpoch++
+        declaration = null
+        restoreDeclaredOverride = null
+    }
+
+    /** 宣言の本文(既定は正しい署名)。 */
+    fun declarationJson(
+        restoreId: String = this.restoreId,
+        baseRestoreId: String = RID0,
+        headSeq: Long,
+        declaredAt: Long,
+        serverId: String = this.serverId,
+        sig: ByteArray = GOOD_SIG,
+    ) = """{"server_id":"$serverId","restore_id":"$restoreId","base_restore_id":"$baseRestoreId","head_seq":$headSeq,"declared_at":$declaredAt,"sig":"${Base64.encode(sig)}"}"""
+
     val roles = HashMap<String, VaultRole>()
     var online = true
     var now = 1_800_000_000L
@@ -181,7 +278,7 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
         val path = request.pathAndQuery.substringBefore('?')
         val query = request.pathAndQuery.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.associate { it.substringBefore('=') to it.substringAfter('=') }
         if (path == "/v1/hello") {
-            return json(200, """{"proto":$proto,"min_proto":$minProto,"server_id":"srv-1","server_version":"0.1.0"}""")
+            return json(200, """{"proto":$proto,"min_proto":$minProto,"server_id":"$serverId","server_version":"0.1.0",${restoreFields()}}""")
         }
         ProtocolNegotiator.serverRejection(request.headers["X-GK-Proto"], proto, minProto)?.let {
             return json(426, """{"error":{"code":"$it","message":"x"},"proto":$proto,"min_proto":$minProto}""")
@@ -206,8 +303,10 @@ class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
                 val page = all.take(limit)
                 val cursor = page.lastOrNull()?.v?.seq ?: since
                 val changes = page.joinToString(",") { """{"seq":${it.v.seq},"kind":"item","vault_id":"$VAULT","item":${itemJson(it.itemId, it.v)}}""" }
-                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},"members":[]}""")
+                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},${restoreFields()},"members":[]}""")
             }
+            path == "/v1/restore-declaration" && request.method == "GET" ->
+                declaration?.let { json(200, it) } ?: json(404, """{"error":{"code":"not_found","message":"x"}}""")
             itemMatch != null && itemMatch.groupValues[3].isNotEmpty() && request.method == "GET" -> {
                 val id = itemMatch.groupValues[2]
                 json(200, """{"versions":[${ledger.history(id).joinToString(",") { itemJson(id, it) }}]}""")

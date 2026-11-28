@@ -15,6 +15,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LocalDbTest {
+    private companion object {
+        val CURRENT: Long = StorageDb.Schema.version
+    }
+
     private val dbName = "gilkaxa.db"
 
     private fun open(dir: String, schema: SqlSchema<QueryResult.Value<Unit>> = StorageDb.Schema): LocalDb =
@@ -211,9 +215,9 @@ class LocalDbTest {
         db.close()
     }
 
-    /** v1 → v2 の最小の偽スキーマ(テスト用)。 */
-    private class V2Schema(private val failMigration: Boolean = false) : SqlSchema<QueryResult.Value<Unit>> {
-        override val version: Long = 2
+    /** 現行版 → 次の版の最小の偽スキーマ(テスト用)。 */
+    private class NextSchema(private val failMigration: Boolean = false) : SqlSchema<QueryResult.Value<Unit>> {
+        override val version: Long = CURRENT + 1
         override fun create(driver: SqlDriver): QueryResult.Value<Unit> {
             StorageDb.Schema.create(driver).value
             driver.execute(null, "CREATE TABLE extra (k TEXT)", 0)
@@ -236,16 +240,16 @@ class LocalDbTest {
         v1.putItemVersion(item(1, byteArrayOf(1, 2, 3)))
         v1.close()
 
-        val v2 = open(dir, V2Schema())
-        assertEquals(2, v2.schemaVersion)
+        val v2 = open(dir, NextSchema())
+        assertEquals(CURRENT + 1, v2.schemaVersion)
         val backup = assertNotNull(v2.migrationBackupPath)
         assertTrue(TestFiles.exists(backup))
         assertContentEquals(byteArrayOf(1, 2, 3), v2.latestItemVersion("v1", "i1")!!.blob)
         v2.close()
 
-        // 複製は移行前の版(1)のまま開ける
-        val old = LocalDb.open(createSqlDriver(dir, "pre-migration-v1.db"), { error("no migration expected") })
-        assertEquals(1, old.schemaVersion)
+        // 複製は移行前の版のまま開ける
+        val old = LocalDb.open(createSqlDriver(dir, "pre-migration-v$CURRENT.db"), { error("no migration expected") })
+        assertEquals(CURRENT, old.schemaVersion)
         assertContentEquals(byteArrayOf(1, 2, 3), old.latestItemVersion("v1", "i1")!!.blob)
         old.close()
     }
@@ -256,10 +260,10 @@ class LocalDbTest {
         val v1 = open(dir)
         seedVault(v1)
         v1.close()
-        assertFailsWith<IllegalStateException> { open(dir, V2Schema(failMigration = true)) }
-        assertTrue(TestFiles.exists("$dir/pre-migration-v1.db"))
+        assertFailsWith<IllegalStateException> { open(dir, NextSchema(failMigration = true)) }
+        assertTrue(TestFiles.exists("$dir/pre-migration-v$CURRENT.db"))
         val again = open(dir)
-        assertEquals(1, again.schemaVersion)
+        assertEquals(CURRENT, again.schemaVersion)
         assertNotNull(again.getVault("v1"))
         again.close()
     }
@@ -272,23 +276,23 @@ class LocalDbTest {
         seedVault(v1)
         v1.putItemVersion(item(1, byteArrayOf(1)))
         v1.close()
-        assertFailsWith<IllegalStateException> { open(dir, V2Schema(failMigration = true)) }
-        assertTrue(TestFiles.exists("$dir/pre-migration-v1.db"))
+        assertFailsWith<IllegalStateException> { open(dir, NextSchema(failMigration = true)) }
+        assertTrue(TestFiles.exists("$dir/pre-migration-v$CURRENT.db"))
         // 失敗のあと旧版で使い続けた分
         val again = open(dir)
         again.putItemVersion(item(2, byteArrayOf(2)))
         again.close()
 
-        val v2 = open(dir, V2Schema())
-        assertEquals(2, v2.schemaVersion)
-        assertEquals("$dir/pre-migration-v1.db.1", v2.migrationBackupPath, "残っていた複製とは別の名前に作る")
+        val v2 = open(dir, NextSchema())
+        assertEquals(CURRENT + 1, v2.schemaVersion)
+        assertEquals("$dir/pre-migration-v$CURRENT.db.1", v2.migrationBackupPath, "残っていた複製とは別の名前に作る")
         assertEquals(listOf(1L, 2L), v2.itemHistory("v1", "i1").map { it.version })
         v2.close()
         // 新しい複製は移行直前の内容(版 2 を含む)。古い複製は上書きされていない
-        val fresh = LocalDb.open(createSqlDriver(dir, "pre-migration-v1.db.1"), { error("no migration expected") })
+        val fresh = LocalDb.open(createSqlDriver(dir, "pre-migration-v$CURRENT.db.1"), { error("no migration expected") })
         assertEquals(listOf(1L, 2L), fresh.itemHistory("v1", "i1").map { it.version })
         fresh.close()
-        val stale = LocalDb.open(createSqlDriver(dir, "pre-migration-v1.db"), { error("no migration expected") })
+        val stale = LocalDb.open(createSqlDriver(dir, "pre-migration-v$CURRENT.db"), { error("no migration expected") })
         assertEquals(listOf(1L), stale.itemHistory("v1", "i1").map { it.version })
         stale.close()
     }
@@ -301,10 +305,10 @@ class LocalDbTest {
         v1.close()
         // 存在しないディレクトリには複製を作れない → 移行せずに失敗する
         assertFailsWith<StorageException> {
-            LocalDb.open(createSqlDriver(dir, dbName), { "$dir/no-such-dir/sub/backup.db" }, V2Schema())
+            LocalDb.open(createSqlDriver(dir, dbName), { "$dir/no-such-dir/sub/backup.db" }, NextSchema())
         }
         val again = open(dir)
-        assertEquals(1, again.schemaVersion, "移行されていない")
+        assertEquals(CURRENT, again.schemaVersion, "移行されていない")
         assertNotNull(again.getVault("v1"))
         again.close()
     }
@@ -331,7 +335,7 @@ class LocalDbTest {
     @Test
     fun newerDbThanAppIsRejected() {
         val dir = TestFiles.newTempDir()
-        open(dir, V2Schema()).close()
+        open(dir, NextSchema()).close()
         assertFailsWith<StorageException> { open(dir) }
     }
 

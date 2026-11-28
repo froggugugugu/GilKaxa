@@ -101,7 +101,8 @@ class Device(
         repo = ItemRepository(db, session, clock, keys, newId = { uuid(900_000 + (memberId.hashCode() and 0xff) * 1000 + ++idCounter) })
         store = LocalSyncStore(db, memberId, clock)
         val api = ApiClient(server, FakeSigner(memberId), CountingNonces(), clock)
-        engine = SyncEngine(api, store, clock, ItemPayloadRebaser(db, session, keys))
+        // 復元の宣言の検証(T74 で app の実体を繋ぐ)はこのテストでは使わない: 宣言は常に偽として扱う
+        engine = SyncEngine(api, store, clock, ItemPayloadRebaser(db, session, keys), gkx.sync.RestoreGuard(TEST_SERVER_ID) { false })
     }
 
     fun sync() = runSync { engine.syncOnce() }
@@ -142,7 +143,7 @@ class MockServer : Transport {
         val path = request.pathAndQuery.substringBefore('?')
         val query = request.pathAndQuery.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
             .associate { it.substringBefore('=') to it.substringAfter('=') }
-        if (path == "/v1/hello") return json(200, """{"proto":1,"min_proto":1,"server_id":"srv-1","server_version":"0.1.0"}""")
+        if (path == "/v1/hello") return json(200, """{"proto":1,"min_proto":1,"server_id":"$TEST_SERVER_ID","server_version":"0.1.0",$RESTORE_FIELDS}""")
         val device = request.headers["X-GK-Device"] ?: return json(401, """{"error":{"code":"missing_auth_headers","message":"x"}}""")
         val role = roles[device] ?: VaultRole.EDITOR
         val itemMatch = Regex("^/v1/vaults/([^/]+)/items/([^/]+)$").find(path)
@@ -160,7 +161,7 @@ class MockServer : Transport {
                 val page = all.take(limit)
                 val cursor = page.lastOrNull()?.v?.seq ?: since
                 val changes = page.joinToString(",") { """{"seq":${it.v.seq},"kind":"item","vault_id":"$SHARED","item":${itemJson(it.itemId, it.v)}}""" }
-                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},"members":[]}""")
+                json(200, """{"changes":[$changes],"cursor":$cursor,"has_more":${all.size > page.size},"head_seq":${ledger.seq},$RESTORE_FIELDS,"members":[]}""")
             }
             itemMatch != null && request.method == "PUT" -> {
                 val id = itemMatch.groupValues[2]
@@ -196,3 +197,7 @@ class MockServer : Transport {
 
     private fun json(status: Int, body: String) = HttpResponseData(status, mapOf("content-type" to "application/json"), body.encodeToByteArray())
 }
+
+// 契約(protocol/openapi.yaml)の hello / sync に必須の系統の識別子(付録 B.3a)。このテストのサーバーは復元しない。
+const val TEST_SERVER_ID = "f64490f05c6453fac7cc2d8e76b77683"
+const val RESTORE_FIELDS = "\"restore_epoch\":0,\"restore_id\":\"02a042af0c45928a2d88232371451b7d\",\"restore_declared\":false"

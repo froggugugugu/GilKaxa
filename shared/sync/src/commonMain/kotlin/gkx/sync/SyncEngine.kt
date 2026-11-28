@@ -5,6 +5,12 @@ import gkx.domain.ConflictPolicy
 import gkx.domain.ConflictResolution
 import gkx.domain.ItemHistory
 import gkx.domain.LastWriterWins
+import gkx.domain.RestoreAcceptance
+import gkx.domain.RestoreDecision
+import gkx.domain.RestoreDeclarationInput
+import gkx.domain.RestoreLocalState
+import gkx.domain.RestoreRejectReason
+import gkx.domain.RestoreServerState
 import gkx.platform.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,8 +57,19 @@ sealed interface SyncStatus {
     data object TlsPinMismatch : SyncStatus
     data class AuthFailed(val code: String) : SyncStatus
 
-    /** サーバーの seq が自分のカーソルより小さい(巻き戻し・復元の疑い)。 */
-    data class RollbackSuspected(val reason: String) : SyncStatus
+    /**
+     * 巻き戻しの疑い(付録 B.3 / B.3a)。同期していない(何も適用・送信していない)。自動の再試行では解消しない。
+     * [kind] で理由を区別する: [RestoreRejectReason.HEAD_SEQ_REGRESS] は宣言のない巻き戻し(サーバーの seq が
+     * カーソル・受け入れた復元点より小さい)、それ以外は復元の宣言を受け入れられない理由(別のサーバー・別の復元・
+     * 署名不正・再利用・未来の時刻・宣言より古い状態)。[reason] は表示・ログ用の説明(秘密を含まない)。
+     */
+    data class RollbackSuspected(val reason: String, val kind: RestoreRejectReason = RestoreRejectReason.HEAD_SEQ_REGRESS) : SyncStatus
+
+    /**
+     * サーバーの系統(`restore_id`)が変わったが、管理者の復元の宣言がまだ無い(付録 B.3a の 1)。
+     * pull も push もしていない。ローカルの閲覧・編集は続けられ、変更は Outbox に溜まる。宣言が登録されれば次の同期で進む。
+     */
+    data object RestorePending : SyncStatus
 
     /** 応答の形が契約と違う・内部の例外など、再試行しても直らない可能性が高い失敗。 */
     data class Failed(val message: String) : SyncStatus
@@ -73,11 +90,23 @@ class SyncReport(
     val deferred: Int = 0,
     /** 恒久的に拒否されてキューに残っている変更の総数(過去の同期の分も含む)。 */
     val rejectedTotal: Int = 0,
+    /** 今回、復元の宣言を受け入れて「復元前の版」へ退避した確定版の数(付録 B.3a の 1)。 */
+    val rewound: Int = 0,
+    /** 今回の pull で、退避と同じ版が届いたので退避を取り消した数(付録 B.3a の 2)。 */
+    val reclaimed: Int = 0,
+    /** 残っている退避の総数。0 でなければ送り直しの計画(app 層)が要る。 */
+    val orphansRemaining: Int = 0,
+    /** 再同期の段階。[ResyncPhase.REPLAN] なら pull は済み、送り直しの計画が未完了。 */
+    val resyncPhase: ResyncPhase = ResyncPhase.NONE,
 )
 
 /**
  * 同期エンジン(pull → 適用 → push、409 → 最新取り込み + 再投稿)。暗号文のまま扱い、復号しない。
  * 1 回の [syncOnce] は直列(同時実行は待たせる)。
+ *
+ * サーバーの復元(付録 B.3a): hello / sync の `restore_id` を保存値と比べ、違えば適用も送信もせずに宣言を取得し、
+ * [RestoreAcceptance.decide] で判定する。確認待ちは [SyncStatus.RestorePending]、拒否は [SyncStatus.RollbackSuspected]、
+ * 受け入れなら 1 トランザクションで巻き戻して(`seq > cut` を退避)から通常の pull に進む。署名検証は [restore] の差し込み口。
  *
  * 送信の失敗の扱い:
  * - 一時的(通信・承認待ち・無効化・ロック中・競合の再試行の上限): キューに残し、次の同期で送る。
@@ -88,6 +117,7 @@ class SyncEngine(
     private val store: SyncStore,
     private val clock: Clock,
     private val rebaser: PayloadRebaser,
+    private val restore: RestoreGuard,
     private val policy: ConflictPolicy = LastWriterWins,
     private val maxConflictRetries: Int = 5,
     private val pageLimit: Int = 200,
@@ -108,14 +138,19 @@ class SyncEngine(
         var final: SyncStatus = before
         try {
             final = run(c)
-            c.report(final, rejectedTotal())
+            c.report(final, rejectedTotal(), store.orphanCount(), store.restoreState().phase)
         } catch (e: CancellationException) {
             final = before
             throw e
         } catch (e: Exception) {
             // メッセージは写さない(下の層の例外の文面に ID などが入りうる)。種類だけ残す。
             final = SyncStatus.Failed("internal_error:${e::class.simpleName ?: "unknown"}")
-            c.report(final, runCatching { rejectedTotal() }.getOrDefault(0))
+            c.report(
+                final,
+                runCatching { rejectedTotal() }.getOrDefault(0),
+                runCatching { store.orphanCount() }.getOrDefault(0),
+                runCatching { store.restoreState().phase }.getOrDefault(ResyncPhase.NONE),
+            )
         } finally {
             _status.value = final
         }
@@ -129,24 +164,33 @@ class SyncEngine(
         var conflicts = 0
         var rejected = 0
         var deferred = 0
+        var rewound = 0
+        var reclaimed = 0
         val warnings = ArrayList<String>()
-        fun report(status: SyncStatus, rejectedTotal: Int) =
-            SyncReport(status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal)
+        fun report(status: SyncStatus, rejectedTotal: Int, orphans: Int, phase: ResyncPhase) =
+            SyncReport(status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase)
     }
 
     private suspend fun run(c: Counters): SyncStatus {
         // 1) 規約バージョンの確認。範囲外なら同期しない。
-        when (val n = ProtocolNegotiator.negotiate(api, clientProto)) {
-            is ApiResult.Failure -> return statusFor(n.error)
-            is ApiResult.Ok -> when (val d = n.value) {
-                ProtocolNegotiator.Decision.Compatible -> Unit
-                is ProtocolNegotiator.Decision.AppUpdateRequired -> return SyncStatus.UpdateRequired(UpdateKind.APP, d.serverProto, d.minProto)
-                is ProtocolNegotiator.Decision.ServerUpdateRequired -> return SyncStatus.UpdateRequired(UpdateKind.SERVER, d.serverProto, d.minProto)
-            }
+        val hello = when (val h = api.hello()) {
+            is ApiResult.Failure -> return statusFor(h.error)
+            is ApiResult.Ok -> h.value
         }
-        // 2) pull
+        when (val d = ProtocolNegotiator.decide(clientProto, hello.proto, hello.minProto)) {
+            ProtocolNegotiator.Decision.Compatible -> Unit
+            is ProtocolNegotiator.Decision.AppUpdateRequired -> return SyncStatus.UpdateRequired(UpdateKind.APP, d.serverProto, d.minProto)
+            is ProtocolNegotiator.Decision.ServerUpdateRequired -> return SyncStatus.UpdateRequired(UpdateKind.SERVER, d.serverProto, d.minProto)
+        }
+        // 2) 系統の確認(付録 B.3a)。保存値と違えば pull / push の前に宣言を確かめる(未設定の端末は pull の最初のページで採用する)。
+        val serverRestoreId = hello.restoreId ?: return SyncStatus.Failed("応答が契約と違う: restore_id が無い")
+        val st = store.restoreState()
+        if (st.restoreId != null && st.restoreId != serverRestoreId) {
+            handleRestore(st, serverRestoreId, headSeq = null, c)?.let { return it }
+        }
+        // 3) pull
         pull(c)?.let { return it }
-        // 3) push
+        // 4) push
         push(c)?.let { return it }
         val now = clock.nowEpochMillis()
         val rejected = rejectedTotal()
@@ -156,13 +200,36 @@ class SyncEngine(
     /** 失敗なら中断理由の状態、成功なら null。 */
     private suspend fun pull(c: Counters): SyncStatus? {
         var cursor = store.cursor()
+        var st = store.restoreState()
+        var restoreHandled = false
         while (true) {
             val page = when (val r = api.sync(cursor, pageLimit)) {
                 is ApiResult.Failure -> return statusFor(r.error)
                 is ApiResult.Ok -> r.value
             }
-            if (page.headSeq < cursor) {
-                return SyncStatus.RollbackSuspected("サーバーの seq(${page.headSeq})が自分のカーソル($cursor)より小さい")
+            val local = st.restoreId
+            if (local == null) {
+                // 保存値が未設定(この機能より前のビルド・導入直後): head_seq >= カーソルのときだけサーバーの値を採用する。
+                // 下限は「採用した時刻 − 1 日」【仮定】(新しい端末の「導入時刻 − 1 日」と同じ考え方)。
+                if (page.headSeq < cursor) return regress(page.headSeq, cursor)
+                store.setRestoreLineage(page.restoreId, 0, nowSeconds() - RestoreAcceptance.CLOCK_SKEW_SECONDS, null)
+                st = store.restoreState()
+            } else if (page.restoreId != local) {
+                // hello の後・pull の途中で系統が変わった。このページは適用しない。
+                if (restoreHandled) return SyncStatus.Failed("系統の識別子が同期の途中で続けて変わった")
+                restoreHandled = true
+                handleRestore(st, page.restoreId, page.headSeq, c)?.let { return it }
+                cursor = store.cursor()
+                st = store.restoreState()
+                continue
+            } else {
+                // 同じ系統(判定の 0): head_seq がカーソルと受け入れた復元点以上であること
+                when (val d = RestoreAcceptance.decide(localState(st, cursor), RestoreServerState(page.restoreId, page.headSeq), null, nowSeconds())) {
+                    RestoreDecision.Proceed -> Unit
+                    is RestoreDecision.Reject -> return if (page.headSeq < cursor) regress(page.headSeq, cursor)
+                    else SyncStatus.RollbackSuspected("サーバーの seq(${page.headSeq})が受け入れた復元点(${st.restoreHeadSeq})より小さい", d.reason)
+                    else -> return SyncStatus.Failed("同じ系統の判定が想定外")
+                }
             }
             if (page.cursor < cursor || (page.hasMore && page.cursor == cursor)) {
                 return SyncStatus.Failed("カーソルが進まない(cursor=${page.cursor}, since=$cursor)")
@@ -175,8 +242,99 @@ class SyncEngine(
                 store.setCursor(page.cursor, clock.nowEpochMillis())
             }
             cursor = page.cursor
-            if (!page.hasMore) return null
+            if (!page.hasMore) {
+                finishPull(st, page, c)
+                return null
+            }
         }
+    }
+
+    private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000
+
+    private fun regress(headSeq: Long, cursor: Long) =
+        SyncStatus.RollbackSuspected("サーバーの seq($headSeq)が自分のカーソル($cursor)より小さい", RestoreRejectReason.HEAD_SEQ_REGRESS)
+
+    private fun localState(st: RestoreSyncState, cursor: Long) = RestoreLocalState(
+        serverId = restore.serverId,
+        restoreId = st.restoreId ?: error("restore_id が未設定"),
+        restoreHeadSeq = st.restoreHeadSeq,
+        // restore_id があるのに下限が無い保存値は作らない(setRestoreLineage が必ず書く)。万一無ければ宣言を受け入れない側に倒す
+        declaredAtFloor = st.declaredAtFloor ?: Long.MAX_VALUE,
+        cursor = cursor,
+    )
+
+    /**
+     * 系統が保存値と違う(付録 B.3a の 1〜7)。宣言を取得して判定する。受け入れたら巻き戻して null(続けて pull する)、
+     * それ以外は同期を止める状態を返す。[headSeq] が null なら(hello で検出)、適用しない sync を 1 件だけ送って
+     * サーバーの `head_seq` を得る(宣言が無いときは送らない: 確認待ちの間は pull の要求を出さない)。
+     */
+    private suspend fun handleRestore(st: RestoreSyncState, serverRestoreId: String, headSeq: Long?, c: Counters): SyncStatus? {
+        val decl = when (val r = api.getRestoreDeclaration()) {
+            is ApiResult.Failure -> return statusFor(r.error)
+            is ApiResult.Ok -> r.value
+        } ?: return SyncStatus.RestorePending // 判定の 1(系統が違うので判定の 0 には当たらない)
+        val serverHead = headSeq ?: when (val r = api.sync(store.cursor(), 1)) {
+            is ApiResult.Failure -> return statusFor(r.error)
+            is ApiResult.Ok -> {
+                if (r.value.restoreId != serverRestoreId) return SyncStatus.Failed("系統の識別子が hello と sync で違う")
+                r.value.headSeq
+            }
+        }
+        val valid = try {
+            restore.verifier.verify(decl)
+        } catch (e: Exception) {
+            false // 形式が不正な ID など(検証できない宣言は偽の宣言と同じ扱い)
+        }
+        val input = RestoreDeclarationInput(decl.serverId, decl.restoreId, decl.baseRestoreId, decl.headSeq, decl.declaredAt, valid)
+        return when (val d = RestoreAcceptance.decide(localState(st, store.cursor()), RestoreServerState(serverRestoreId, serverHead), input, nowSeconds())) {
+            RestoreDecision.Pending -> SyncStatus.RestorePending
+            is RestoreDecision.Reject -> SyncStatus.RollbackSuspected(rejectText(d.reason), d.reason)
+            is RestoreDecision.Accept -> {
+                c.rewound += store.transaction {
+                    store.rewindForRestore(RestoreRewind(serverRestoreId, d.cutSeq, d.newCursor, d.newRestoreHeadSeq, d.newDeclaredAtFloor))
+                }
+                null
+            }
+            RestoreDecision.Proceed -> SyncStatus.Failed("系統が違うのに通常の同期と判定された")
+        }
+    }
+
+    /**
+     * pull が末尾まで済んだ。巻き戻し後の pull なら段階を進める(退避が残れば送り直しの計画待ち)。
+     * 同じ系統で宣言が登録済みなのに未記録なら(復元の直後・宣言の前に登録した端末)、検証して下限と
+     * `restore_head_seq` だけを引き上げる(巻き戻さない。付録 B.3a)。検証できなければ警告だけ出して記録しない。
+     */
+    private suspend fun finishPull(st: RestoreSyncState, last: SyncPage, c: Counters) {
+        if (st.phase == ResyncPhase.PULLING) store.setResyncPhase(if (store.orphanCount() > 0) ResyncPhase.REPLAN else ResyncPhase.NONE)
+        val rid = st.restoreId ?: return
+        if (!last.restoreDeclared || st.declarationRecordedFor == rid) return
+        val decl = when (val r = api.getRestoreDeclaration()) {
+            is ApiResult.Failure -> null
+            is ApiResult.Ok -> r.value
+        }
+        if (decl == null) {
+            c.warnings += "復元の宣言を取得できない(次の同期で記録する)"
+            return
+        }
+        val valid = try { restore.verifier.verify(decl) } catch (e: Exception) { false }
+        val ok = valid && decl.serverId == restore.serverId && decl.restoreId == rid &&
+            decl.declaredAt - RestoreAcceptance.CLOCK_SKEW_SECONDS <= nowSeconds() && last.headSeq >= decl.headSeq
+        if (!ok) {
+            c.warnings += "復元の宣言を検証できない(記録しない)"
+            return
+        }
+        val floor = maxOf(st.declaredAtFloor ?: 0L, decl.declaredAt)
+        store.setRestoreLineage(rid, maxOf(st.restoreHeadSeq, decl.headSeq), floor, rid)
+    }
+
+    private fun rejectText(r: RestoreRejectReason): String = when (r) {
+        RestoreRejectReason.HEAD_SEQ_REGRESS -> "サーバーの seq が自分のカーソル・受け入れた復元点より小さい"
+        RestoreRejectReason.SERVER_ID_MISMATCH -> "復元の宣言が別のサーバーのもの"
+        RestoreRejectReason.RESTORE_ID_MISMATCH -> "復元の宣言が別の復元のもの(使い回し)"
+        RestoreRejectReason.BAD_SIGNATURE -> "復元の宣言の署名を管理者の鍵で検証できない"
+        RestoreRejectReason.DECLARATION_REPLAYED -> "受け入れ済みの宣言より古い宣言(再利用)"
+        RestoreRejectReason.DECLARED_AT_IN_FUTURE -> "復元の宣言の時刻が端末の時計より 1 日を超えて未来"
+        RestoreRejectReason.OLDER_THAN_DECLARED -> "サーバーの状態が宣言した復元点より古い"
     }
 
     /**
@@ -216,7 +374,10 @@ class SyncEngine(
     /** 確定版を保存する。保存できたら Unit、seq の衝突などで保存しなかったら null(警告を足す)。 */
     private fun putConfirmed(vaultId: String, itemId: String, v: gkx.domain.ItemVersion, c: Counters): Unit? =
         when (val r = store.putItemVersion(vaultId, itemId, v)) {
-            PutVersionResult.Stored -> Unit
+            PutVersionResult.Stored -> {
+                if (store.reclaimOrphan(vaultId, itemId, v)) c.reclaimed++
+                Unit
+            }
             is PutVersionResult.SeqCollision -> {
                 c.warnings += "$itemId: seq ${v.seq} は別の版(${r.existing})がすでに使っている(巻き戻し・すり替えの疑い)"
                 null

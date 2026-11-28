@@ -5,7 +5,7 @@ plugins {
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため)。
 // 正は JSON(手で編集しない)。生成の仕組みは shared/domain/build.gradle.kts と同じ。
-val vectorNames = listOf("request_signature", "proto_negotiation", "version_sequence")
+val vectorNames = listOf("request_signature", "proto_negotiation", "version_sequence", "restore_acceptance", "restore_declaration")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")

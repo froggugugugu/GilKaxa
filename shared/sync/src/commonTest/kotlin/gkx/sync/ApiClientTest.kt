@@ -30,7 +30,7 @@ class ApiClientTest {
         lateinit var last: HttpRequestData
         override suspend fun send(request: HttpRequestData): HttpResponseData {
             last = request
-            return HttpResponseData(200, emptyMap(), """{"changes":[],"cursor":42,"has_more":false,"head_seq":42,"members":[],"version":3,"seq":9,"created_at":5}""".encodeToByteArray())
+            return HttpResponseData(200, emptyMap(), """{"changes":[],"cursor":42,"has_more":false,"head_seq":42,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[],"version":3,"seq":9,"created_at":5}""".encodeToByteArray())
         }
     }
 
@@ -92,12 +92,12 @@ class ApiClientTest {
             lateinit var last: HttpRequestData
             override suspend fun send(request: HttpRequestData): HttpResponseData {
                 last = request
-                return HttpResponseData(200, emptyMap(), """{"proto":1,"min_proto":1,"server_id":"s","server_version":"0.1.0"}""".encodeToByteArray())
+                return HttpResponseData(200, emptyMap(), """{"proto":1,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".encodeToByteArray())
             }
         }
         val signer = RecordingSigner("d")
         val api = ApiClient(t, signer, CountingNonces(), ManualClock(0))
-        assertEquals(HelloInfo(1, 1, "s", "0.1.0"), (api.hello() as ApiResult.Ok).value)
+        assertEquals(HelloInfo(1, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
         assertTrue(signer.calls.isEmpty())
         assertNull(t.last.headers["X-GK-Proto"])
         assertNull(t.last.headers["X-GK-Sig"])
@@ -124,7 +124,7 @@ class ApiClientTest {
         assertEquals(ApiError.ProtoUnsupported("unsupported_proto", 2, 1), failWith(426, """{"error":{"code":"unsupported_proto","message":"m"},"proto":2,"min_proto":1}"""))
         assertIs<ApiError.Server>(failWith(500, "<html>boom</html>"))
         assertIs<ApiError.MalformedResponse>(failWith(200, "not json"))
-        assertIs<ApiError.MalformedResponse>(failWith(200, """{"changes":[{"seq":1,"kind":"zzz","vault_id":"v"}],"cursor":1,"has_more":false,"head_seq":1,"members":[]}"""))
+        assertIs<ApiError.MalformedResponse>(failWith(200, """{"changes":[{"seq":1,"kind":"zzz","vault_id":"v"}],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[]}"""))
     }
 
     @Test
@@ -159,14 +159,14 @@ class ApiClientTest {
         val r = api.sync(0)
         assertTrue(secret !in r.toString() && "gk.example" !in r.toString(), "トークン・URL がエラーに出ない: $r")
         val clock = ManualClock(0)
-        val rep = SyncEngine(api, MemoryStore(), clock, FakeRebaser).syncOnce()
+        val rep = SyncEngine(api, MemoryStore(), clock, FakeRebaser, TestGuard).syncOnce()
         assertTrue(secret !in rep.status.toString(), "同期の状態にも出ない")
         assertEquals(SyncStatus.Offline(SignedCaller.NETWORK_ERROR), rep.status)
     }
 
     private val member = memberOf("m")
     private fun itemChange(vault: String = VAULT, item: String = I1, author: String = member) =
-        """{"changes":[{"seq":1,"kind":"item","vault_id":"$VAULT","item":{"vault_id":"$vault","item_id":"$item","version":1,"seq":1,"blob":"3q2+7w==","deleted":false,"author_member":"$author","created_at":1}}],"cursor":1,"has_more":false,"head_seq":1,"members":[]}"""
+        """{"changes":[{"seq":1,"kind":"item","vault_id":"$VAULT","item":{"vault_id":"$vault","item_id":"$item","version":1,"seq":1,"blob":"3q2+7w==","deleted":false,"author_member":"$author","created_at":1}}],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[]}"""
 
     private fun okWith(body: String): ApiResult<SyncPage> {
         val api = ApiClient(Transport { HttpResponseData(200, emptyMap(), body.encodeToByteArray()) }, RecordingSigner("d"), CountingNonces(), ManualClock(0))
@@ -186,7 +186,7 @@ class ApiClientTest {
         )
         for (b in bad) assertIs<ApiError.MalformedResponse>((okWith(b) as ApiResult.Failure).error, b)
         fun page(change: String, members: String = "") =
-            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"members":[$members]}"""
+            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[$members]}"""
         val badOthers = listOf(
             page("""{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"V1","kind":"shared","meta_blob":"","created_at":1}}"""),
             page("""{"seq":1,"kind":"membership","vault_id":"$VAULT","membership":{"vault_id":"$VAULT","member_id":"me","role":"editor","key_generation":1}}"""),
@@ -199,7 +199,7 @@ class ApiClientTest {
     @Test
     fun unknownEnumValuesFromServerAreMalformedNotExceptions() {
         fun page(change: String, members: String = "") =
-            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"members":[$members]}"""
+            """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[$members]}"""
         val bad = listOf(
             page("""{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"$VAULT","kind":"team","meta_blob":"","created_at":1}}"""),
             page("""{"seq":1,"kind":"membership","vault_id":"$VAULT","membership":{"vault_id":"$VAULT","member_id":"$member","role":"owner","key_generation":1}}"""),

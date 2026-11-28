@@ -96,6 +96,75 @@ class LocalDb private constructor(
 
     fun updateTermsVersion(version: Long?) = q.updateTermsVersion(version)
 
+    // --- サーバー復元後の再同期(付録 B.3a) ---
+
+    fun restoreState(): RestoreState =
+        q.selectRestoreState { id, head, floor, declared, phase ->
+            RestoreState(id, head, floor, declared, ResyncPhase.fromWire(phase))
+        }.executeAsOne()
+
+    /**
+     * 系統の保存値を書く(導入・新端末登録・復旧の直後の採用、未設定の端末の採用、同じ系統で宣言を後から記録したとき)。
+     * 巻き戻しは伴わない(巻き戻すときは [rewindForRestore])。段階は変えない。
+     */
+    fun setRestoreLineage(restoreId: String, restoreHeadSeq: Long, declaredAtFloor: Long, declaredRestoreId: String?) {
+        require(restoreHeadSeq >= 0) { "restore_head_seq は 0 以上" }
+        q.updateRestoreLineage(restoreId, restoreHeadSeq, declaredAtFloor, declaredRestoreId)
+    }
+
+    fun setResyncPhase(phase: ResyncPhase) = q.updateRestorePhase(phase.wire)
+
+    /**
+     * 宣言を受け入れて巻き戻す(付録 B.3a「巻き戻しと送り直し」の 1)。次をすべて 1 トランザクションで行う:
+     * - `seq > cutSeq` のローカル確定版を `restore_orphan` へ移す(item_version からは外す。サーバーがその seq・版番号を
+     *   別の内容で採番し直すため)。未送信のローカル版(seq なし)と Outbox は触らない。
+     * - カーソルを [newCursor] にする。
+     * - `restore_id` / `restore_head_seq` / `declared_at_floor` を更新し、宣言を記録済みにする。段階を [ResyncPhase.Pulling] にする。
+     * 途中で失敗すれば何も変わらない。同じ [newRestoreId] で二度呼んでも同じ版は二重に退避しない。退避した件数を返す。
+     */
+    fun rewindForRestore(
+        newRestoreId: String,
+        cutSeq: Long,
+        newCursor: Long,
+        newRestoreHeadSeq: Long,
+        newDeclaredAtFloor: Long,
+        orphanedAt: Long,
+    ): Int = db.transactionWithResult {
+        require(cutSeq >= 0 && newCursor >= 0 && newCursor <= cutSeq) { "cut / cursor が不正" }
+        val moved = q.selectConfirmedVersionsAfter(cutSeq, ::toItem).executeAsList()
+        for (r in moved) {
+            q.insertRestoreOrphan(
+                newRestoreId, r.vaultId, r.itemId, r.version, r.seq!!, r.blob, r.deleted, r.authorMember, r.createdAt, orphanedAt,
+            )
+        }
+        q.deleteConfirmedVersionsAfter(cutSeq)
+        q.updateSyncCursorOnly(newCursor)
+        setRestoreLineage(newRestoreId, newRestoreHeadSeq, newDeclaredAtFloor, newRestoreId)
+        q.updateRestorePhase(ResyncPhase.Pulling.wire)
+        moved.size
+    }
+
+    fun restoreOrphans(): List<RestoreOrphanRecord> = q.selectRestoreOrphans(::toOrphan).executeAsList()
+
+    fun restoreOrphanCount(): Long = q.countRestoreOrphans().executeAsOne()
+
+    /**
+     * 受信した確定版が退避した版と同じ(同じ版番号・同じ暗号文・同じ削除の有無)なら、その退避を取り消す
+     * (付録 B.3a の 2。暗号文は送信ごとに乱数の nonce を含むので、一致するのは同じ版だけ)。取り消した件数を返す。
+     */
+    fun reclaimRestoreOrphan(vaultId: String, itemId: String, version: Long, blob: ByteArray, deleted: Boolean): Int =
+        db.transactionWithResult {
+            val same = q.selectRestoreOrphansForVersion(vaultId, itemId, version, ::toOrphan).executeAsList()
+                .filter { it.deleted == deleted && it.blob.contentEquals(blob) }
+            for (o in same) q.deleteRestoreOrphan(o.id)
+            same.size
+        }
+
+    /** 退避を消す(送り直しがサーバーに受理されて保持期間を過ぎた、利用者が解決した等。app 層が判断する)。 */
+    fun removeRestoreOrphan(id: Long) = q.deleteRestoreOrphan(id)
+
+    fun setRestoreOrphanState(id: Long, state: OrphanState) = q.updateRestoreOrphanState(state.wire, id)
+
     /** 複数の書き込みを 1 トランザクションにまとめる(同期の 1 ページ適用など)。 */
     fun <T> transaction(body: () -> T): T = db.transactionWithResult { body() }
 
@@ -106,6 +175,11 @@ class LocalDb private constructor(
         vaultId: String, itemId: String, version: Long, seq: Long?, blob: ByteArray,
         deleted: Boolean, author: String, createdAt: Long,
     ) = ItemVersionRecord(vaultId, itemId, version, seq, blob, deleted, author, createdAt)
+
+    private fun toOrphan(
+        id: Long, restoreId: String, vaultId: String, itemId: String, version: Long, seq: Long, blob: ByteArray,
+        deleted: Boolean, author: String, createdAt: Long, orphanedAt: Long, state: String,
+    ) = RestoreOrphanRecord(id, restoreId, vaultId, itemId, version, seq, blob, deleted, author, createdAt, orphanedAt, OrphanState.fromWire(state))
 
     companion object {
         /**
@@ -144,6 +218,7 @@ class LocalDb private constructor(
                 }
             }
             q.ensureSyncState()
+            q.ensureRestoreState()
             return LocalDb(driver, db, backup)
         }
 

@@ -47,14 +47,14 @@ class PinnedApiClientTest {
         server = HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             httpsConfigurator = HttpsConfigurator(ctx)
             createContext("/v1/hello") { ex ->
-                val body = """{"proto":1,"min_proto":1,"server_id":"s","server_version":"0.1.0"}""".toByteArray()
+                val body = """{"proto":1,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, body.size.toLong())
                 ex.responseBody.use { it.write(body) }
             }
             createContext("/v1/sync") { ex ->
                 seen += ex.requestHeaders.entries.associate { it.key.lowercase() to it.value.joinToString(",") } + ("uri" to ex.requestURI.toString())
-                val body = """{"changes":[],"cursor":0,"has_more":false,"head_seq":0,"members":[]}""".toByteArray()
+                val body = """{"changes":[],"cursor":0,"has_more":false,"head_seq":0,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[]}""".toByteArray()
                 ex.sendResponseHeaders(200, body.size.toLong())
                 ex.responseBody.use { it.write(body) }
             }
@@ -83,7 +83,7 @@ class PinnedApiClientTest {
         val clients = ArrayList<io.ktor.client.HttpClient>()
         try {
             val api = apiFor(PinnedTls(fingerprint, TestSha256), clients)
-            assertEquals(HelloInfo(1, 1, "s", "0.1.0"), (api.hello() as ApiResult.Ok).value)
+            assertEquals(HelloInfo(1, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
             assertIs<ApiResult.Ok<SyncPage>>(api.sync(0, 10))
             val h = seen.single()
             assertEquals("/v1/sync?since=0&limit=10", h["uri"], "署名したパス+クエリがそのまま送られる")
@@ -103,7 +103,7 @@ class PinnedApiClientTest {
             val api = apiFor(PinnedTls(wrong, TestSha256), clients)
             assertEquals(ApiError.TlsPinMismatch, (api.hello() as ApiResult.Failure).error)
             // 同期エンジン経由でも同じ種別が状態になる
-            val engine = SyncEngine(api, MemoryStore(), ManualClock(0), FakeRebaser)
+            val engine = SyncEngine(api, MemoryStore(), ManualClock(0), FakeRebaser, TestGuard)
             assertEquals(SyncStatus.TlsPinMismatch, engine.syncOnce().status)
             assertEquals(0, seen.size, "固定に失敗した接続ではリクエストが届かない")
         } finally {

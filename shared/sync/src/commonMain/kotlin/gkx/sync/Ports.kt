@@ -17,6 +17,61 @@ fun interface NonceSource {
     fun newNonceB64(): String
 }
 
+/**
+ * 復元の宣言の署名検証の差し込み口(付録 B.3a の 3)。同期は crypto に依存しないので、実体は app 層が与える
+ * (`SignedMessages.restoreDeclaration` で署名対象を作り、固定済みの管理者署名公開鍵 `ak` で `Signer.verify`)。
+ * 形式が不正な ID などで例外になる場合は false を返すこと(同期エンジンも例外を false として扱う)。
+ */
+fun interface RestoreDeclarationVerifier {
+    fun verify(declaration: RestoreDeclaration): Boolean
+}
+
+/**
+ * 復元の受け入れ判定に使う、端末が固定した値(付録 B.3a)。
+ * @param serverId 導入時に固定した `server_id`(16 進 32 文字)。宣言の `server_id` と比べる。
+ */
+class RestoreGuard(val serverId: String, val verifier: RestoreDeclarationVerifier) {
+    init {
+        require(gkx.domain.isCanonicalRestoreId(serverId)) { "server_id は 16 進 32 文字(小文字)" }
+    }
+}
+
+/** 再同期の段階(付録 B.3a「巻き戻しと送り直し」の 5。途中で止まっても次の同期で続きから行うために保存する)。 */
+enum class ResyncPhase {
+    /** 通常の同期。 */
+    NONE,
+
+    /** 宣言を受け入れて巻き戻した。サーバーの末尾までの pull が未完了。 */
+    PULLING,
+
+    /** pull は完了し、退避(復元前の版)が残っている。送り直しの計画(app 層、T74)が未完了。 */
+    REPLAN,
+}
+
+/**
+ * 復元の受け入れに関する端末の保存値(付録 B.3a「端末の受け入れ条件」)。
+ * @param restoreId 受け入れ済みの `restore_id`。null なら未設定(この機能より前のビルド・導入直後)。
+ * @param restoreHeadSeq 受け入れた宣言の `head_seq`(初期 0)。
+ * @param declaredAtFloor 受け入れた宣言の `declared_at`(初期は導入時刻 − 86400)。未設定なら null。
+ * @param declarationRecordedFor 宣言を検証して記録済みの `restore_id`(同じ系統で後から宣言を記録したかの判定)。
+ */
+data class RestoreSyncState(
+    val restoreId: String?,
+    val restoreHeadSeq: Long = 0,
+    val declaredAtFloor: Long? = null,
+    val declarationRecordedFor: String? = null,
+    val phase: ResyncPhase = ResyncPhase.NONE,
+)
+
+/** [SyncStore.rewindForRestore] の入力(`RestoreDecision.Accept` + 受け入れた `restore_id`)。 */
+data class RestoreRewind(
+    val newRestoreId: String,
+    val cutSeq: Long,
+    val newCursor: Long,
+    val newRestoreHeadSeq: Long,
+    val newDeclaredAtFloor: Long,
+)
+
 /** [PayloadRebaser.rebase] の結果。 */
 sealed interface RebaseResult {
     /** 版 `newVersion` 用に暗号化し直した blob。 */
@@ -115,6 +170,32 @@ interface SyncStore {
     fun putKeyWrap(w: KeyWrapInfo)
     fun putMembers(members: List<MemberInfo>)
     fun setCursor(cursor: Long, syncedAtMillis: Long)
+
+    // --- サーバー復元後の再同期(付録 B.3a) ---
+
+    fun restoreState(): RestoreSyncState
+
+    /**
+     * 系統の保存値を書く(巻き戻しは伴わない。段階は変えない)。未設定の端末がサーバーの値を採用するとき、
+     * 同じ系統で宣言を後から記録するとき(下限と `restore_head_seq` の引き上げ)、導入・復旧の直後(app 層)に使う。
+     */
+    fun setRestoreLineage(restoreId: String, restoreHeadSeq: Long, declaredAtFloor: Long, declarationRecordedFor: String?)
+
+    /**
+     * 宣言を受け入れて巻き戻す。**1 トランザクション**で: `seq > cutSeq` のローカル確定版を「復元前の版」へ退避し
+     * (確定版の一覧からは外す。未送信の版と Outbox は残す)、カーソルを `newCursor` に、`restore_id` /
+     * `restore_head_seq` / `declared_at_floor` を更新して宣言を記録済みにし、段階を [ResyncPhase.PULLING] にする。
+     * 同じ受け入れを二度行っても二重に退避しない。退避した件数を返す。
+     */
+    fun rewindForRestore(r: RestoreRewind): Int
+
+    /** 受信して保存した確定版が、退避した版と同じ版番号・同じ暗号文なら退避を取り消す。取り消したら true。 */
+    fun reclaimOrphan(vaultId: String, itemId: String, version: ItemVersion): Boolean
+
+    /** 残っている退避(復元前の版)の数。 */
+    fun orphanCount(): Int
+
+    fun setResyncPhase(phase: ResyncPhase)
 
     /** 1 ページの適用などをまとめる。 */
     fun <T> transaction(body: () -> T): T

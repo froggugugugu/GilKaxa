@@ -68,6 +68,41 @@ CREATE TABLE outbox (
   last_error   TEXT
 );
 
+-- サーバー復元後の再同期(ARCH 付録 B.3a)の保存値。1 行だけ(id = 1)。スキーマ版 2 で追加(1.sqm)。
+-- restore_id: 受け入れ済みの系統の識別子(16 進 32 文字)。NULL = 未設定(この機能より前のビルド・導入直後)。
+-- restore_head_seq: 受け入れた宣言の head_seq(初期 0)。declared_at_floor: 受け入れた宣言の declared_at(Unix 秒。未設定は NULL)。
+-- declared_restore_id: 宣言を検証して記録済みの restore_id(同じ系統で宣言を後から記録したかの判定に使う)。
+-- phase: 再同期の段階。none = 通常 / pulling = 巻き戻した後の pull が未完了 / replan = pull は済み、送り直しの計画(app 層)が未完了。
+CREATE TABLE restore_state (
+  id                  INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  restore_id          TEXT,
+  restore_head_seq    INTEGER NOT NULL DEFAULT 0 CHECK (restore_head_seq >= 0),
+  declared_at_floor   INTEGER,
+  declared_restore_id TEXT,
+  phase               TEXT    NOT NULL DEFAULT 'none' CHECK (phase IN ('none', 'pulling', 'replan'))
+);
+
+-- 復元前の版(付録 B.3a「巻き戻しと送り直し」)。巻き戻しで item_version から移した seq > cut の確定版。
+-- 暗号文・版番号・作成者・作成時刻をそのまま持つ(AD は元の版番号なので復号できる)。データを消さないための退避先。
+-- restore_id は退避を起こした(受け入れた)系統。同じ受け入れを二度行っても二重に入らないよう一意にする。
+-- state: pending = 未処理 / resent = 送り直しを Outbox に入れた / marked = 送り直さず印を付けた(app 層が更新する)。
+CREATE TABLE restore_orphan (
+  id            INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  restore_id    TEXT    NOT NULL,
+  vault_id      TEXT    NOT NULL,
+  item_id       TEXT    NOT NULL,
+  version       INTEGER NOT NULL CHECK (version >= 1),
+  seq           INTEGER NOT NULL,
+  blob          BLOB    NOT NULL,
+  deleted       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+  author_member TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL,
+  orphaned_at   INTEGER NOT NULL,
+  state         TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'resent', 'marked')),
+  UNIQUE (restore_id, vault_id, item_id, version)
+);
+CREATE INDEX restore_orphan_item ON restore_orphan (vault_id, item_id, version);
+
 selectSchemaVersion:
 SELECT version FROM schema_version WHERE id = 1;
 
@@ -162,3 +197,46 @@ UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?;
 
 lastInsertRowId:
 SELECT last_insert_rowid();
+
+updateSyncCursorOnly:
+UPDATE sync_state SET cursor = ? WHERE id = 1;
+
+-- --- 復元後の再同期(付録 B.3a) ---
+
+ensureRestoreState:
+INSERT OR IGNORE INTO restore_state (id) VALUES (1);
+
+selectRestoreState:
+SELECT restore_id, restore_head_seq, declared_at_floor, declared_restore_id, phase FROM restore_state WHERE id = 1;
+
+updateRestoreLineage:
+UPDATE restore_state SET restore_id = ?, restore_head_seq = ?, declared_at_floor = ?, declared_restore_id = ? WHERE id = 1;
+
+updateRestorePhase:
+UPDATE restore_state SET phase = ? WHERE id = 1;
+
+selectConfirmedVersionsAfter:
+SELECT * FROM item_version WHERE seq IS NOT NULL AND seq > ? ORDER BY seq;
+
+deleteConfirmedVersionsAfter:
+DELETE FROM item_version WHERE seq IS NOT NULL AND seq > ?;
+
+-- OR IGNORE: 一意制約 (restore_id, vault_id, item_id, version) に当たった行(同じ受け入れの二度目)は入れない。
+insertRestoreOrphan:
+INSERT OR IGNORE INTO restore_orphan (restore_id, vault_id, item_id, version, seq, blob, deleted, author_member, created_at, orphaned_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectRestoreOrphans:
+SELECT * FROM restore_orphan ORDER BY id;
+
+selectRestoreOrphansForVersion:
+SELECT * FROM restore_orphan WHERE vault_id = ? AND item_id = ? AND version = ? ORDER BY id;
+
+countRestoreOrphans:
+SELECT COUNT(*) FROM restore_orphan;
+
+deleteRestoreOrphan:
+DELETE FROM restore_orphan WHERE id = ?;
+
+updateRestoreOrphanState:
+UPDATE restore_orphan SET state = ? WHERE id = ?;

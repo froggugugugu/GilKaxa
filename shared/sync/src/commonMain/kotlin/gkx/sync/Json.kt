@@ -1,5 +1,6 @@
 package gkx.sync
 
+import gkx.domain.isCanonicalRestoreId
 import gkx.domain.isCanonicalUuid
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -183,6 +184,16 @@ fun Map<String, Any?>.bool(k: String): Boolean = this[k] as? Boolean ?: throw Js
  * ID は AEAD の AD に入る(付録 A.3)ので、大文字などの別表記を同じ ID として受けない。
  */
 fun Map<String, Any?>.uuid(k: String): String = str(k).also { if (!isCanonicalUuid(it)) throw JsonException("$k: 正規形の UUID が必要") }
+
+/**
+ * `server_id` / `restore_id` / `base_restore_id`(付録 B.3a)。正規形(小文字 16 進 32 文字)でなければ拒否する。
+ * 署名対象に文字列のまま入るので、大文字などの別表記を同じ ID として受けない。
+ */
+fun Map<String, Any?>.restoreHex(k: String): String =
+    str(k).also { if (!isCanonicalRestoreId(it)) throw JsonException("$k: 16 進 32 文字(小文字)が必要") }
+
+/** 0 以上の整数。 */
+fun Map<String, Any?>.nonNegative(k: String): Long = long(k).also { if (it < 0) throw JsonException("$k: 0 以上が必要") }
 
 /** 無い / null なら null。あれば正規形の UUID であること。 */
 fun Map<String, Any?>.uuidOrNull(k: String): String? = if (this[k] == null) null else uuid(k)
