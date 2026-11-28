@@ -34,7 +34,7 @@
 - 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
 - 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
 - 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
-- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
 
 ---
 
@@ -116,6 +116,9 @@
 
 - UUID は小文字 16 進・8-4-4-4-12 だけを受理する(`gkx.domain.isCanonicalUuid`)。
 - ローカル DB は seq が別の版と衝突すると `SeqConflictException` を投げる(行を黙って消さない)。KDF パラメータは `KdfParams.isAcceptable` の上下限内だけ受理する。
+- 自動同期は `gkx.app.wiring.AutoSync` が担う(Swift で再実装しない)。きっかけは 解錠の直後・書き込みの成功後(1.5 秒のデバウンス)・前面への復帰(`AppRuntime.onForeground()`)・接続の復帰(`onNetworkAvailable()`。iOS は `NetworkMonitor`)と、オフライン・失敗のあいだの再試行(30 秒〜5 分の指数バックオフ)。ロック中、端末の無効化(`DEVICE_REVOKED`)・指紋の不一致・規約バージョンの範囲外・巻き戻しの疑いでは自動で走らせない。承認待ち・復元の確認待ちは時間では再試行しない。JVM では既定で無効(`autoSyncDispatcher` が null)
+- 自動ロックの期限を延ばすのは利用者の操作の入口(`UnlockedSession.touch()`)だけ。鍵を開く処理、同期のたびの一覧の読み直し(`ItemRepository.list` / `restoreMarkedItems`)、409 の作り直しは `ensureUnlocked()` で確かめるだけにする(自動同期で解錠が続かない)
+- 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
 - libsodium の版(1.0.22)は読み込み時に照合する。
