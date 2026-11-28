@@ -196,3 +196,16 @@ func TestBodyLimit(t *testing.T) {
 		t.Errorf("チャンク超過: %d", rec.Code)
 	}
 }
+
+// パターンの {name} が r.PathValue で取れる(NewRouter が mux 経由でハンドラを呼ぶこと)。
+func TestPathValueAvailable(t *testing.T) {
+	h := NewRouter(deps(1, 1), func(mux *http.ServeMux, _ Deps) {
+		mux.HandleFunc("GET /v1/things/{id}/parts/{part}", func(w http.ResponseWriter, r *http.Request) {
+			WriteJSON(w, 200, map[string]string{"id": r.PathValue("id"), "part": r.PathValue("part")})
+		})
+	})
+	rec := do(h, "GET", "/v1/things/abc/parts/xyz", map[string]string{"X-GK-Proto": "1"}, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"id":"abc"`) || !strings.Contains(rec.Body.String(), `"part":"xyz"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}

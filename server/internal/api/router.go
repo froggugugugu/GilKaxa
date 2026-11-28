@@ -110,7 +110,9 @@ func (rt *router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
-	h.ServeHTTP(w, r)
+	// ハンドラを直接呼ばず mux 経由で呼ぶ(ServeMux がパターンの値を r.PathValue に入れるため)。
+	// 上で pattern != "" を確かめてあるので、選ばれるのは同じハンドラ。
+	rt.mux.ServeHTTP(w, r)
 }
 
 func isCleanPath(p string) bool {
