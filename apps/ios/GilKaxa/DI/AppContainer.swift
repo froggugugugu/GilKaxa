@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import GkxApp
+import SwiftUI
 
 /// 依存の組み立て(ARCH §11.2)。順序は `BootStage.allCases` のとおり固定:
 /// `Platform`(DeviceKeyStore / OsCrypto / HttpEngine)→ `Crypto`(libsodium 初期化)→ `Storage`(LocalDb)
@@ -28,7 +29,11 @@ struct StageFactory {
     /// 本番の組み立て。[dataDirectory] に端末の DB(`gilkaxa.db`)と接続情報(`account.json`)を置く。
     static func make(dataDirectory: String) -> StageFactory {
         StageFactory(
-            platform: { PlatformStage(factory: AppFactory(dataDirectory: dataDirectory)) },
+            platform: {
+                PlatformStage(factory: AppFactory(
+                    dataDirectory: dataDirectory, deviceKeys: KeychainDeviceKeyVault(), biometrics: FaceIDBiometricUnlock.shared
+                ))
+            },
             crypto: { p in
                 try p.factory?.prepareCrypto()
                 return CryptoStage()
@@ -50,7 +55,7 @@ enum BootState {
 }
 
 @MainActor
-final class AppContainer: ObservableObject {
+final class AppContainer: ObservableObject, SessionLocker {
     let router: AppRouter
     /// 実際に完了した段の順序(テストと診断用)。
     private(set) var bootLog: [BootStage] = []
@@ -61,6 +66,9 @@ final class AppContainer: ObservableObject {
     private(set) var storage: StorageStage?
     private(set) var sync: SyncStage?
     private(set) var app: AppStage?
+    /// バックグラウンドから設定時間が過ぎたらロックする(T52)。
+    private(set) lazy var autoLock = AutoLockController(locker: self)
+    private var stateWatch: Watch?
 
     init(factory: StageFactory = .live, router: AppRouter? = nil) {
         self.router = router ?? AppRouter()
@@ -73,6 +81,33 @@ final class AppContainer: ObservableObject {
         } catch {
             let failed = BootStage.allCases[bootLog.count]
             bootState = .failed(stage: failed, message: String(describing: error))
+        }
+        startRouting()
+    }
+
+    /// 共有の状態(`AppRuntime.watchState`)を画面の状態(`AppRouter.phase`)に写す。最初に現在の値が届く。
+    /// コールバックはメインスレッドで呼ばれる(shared/app の `callbackDispatcher`)。
+    private func startRouting() {
+        guard let runtime = app?.runtime else { return }
+        router.apply(runtime.currentState) // 最初の描画から正しい画面にする
+        stateWatch = runtime.watchState { [weak self] state in
+            MainActor.assumeIsolated { self?.router.apply(state) }
+        }
+    }
+
+    /// 解錠中なら鍵をゼロ化してロックする(復号済みのデータは `UnlockedSession` が破棄する)。何度呼んでもよい。
+    func lockSession() {
+        guard let unlocked = app?.runtime?.currentState as? AppStateUnlocked else { return }
+        unlocked.vault.lock()
+        router.lock() // 状態の通知を待たず、復号済みの画面を即座に外す
+    }
+
+    /// 前面・背面の切り替え。前面に戻るときは、設定時間が過ぎていればロックしてから覆いを外す。
+    func sceneDidChange(_ phase: ScenePhase) {
+        switch phase {
+        case .background: autoLock.didEnterBackground()
+        case .active: autoLock.didBecomeActive()
+        default: break
         }
     }
 

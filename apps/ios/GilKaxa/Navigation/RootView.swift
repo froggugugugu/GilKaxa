@@ -4,12 +4,22 @@ import SwiftUI
 /// ここは入口の View を並べるだけ。画面の担当者はこのファイルを編集しない。
 struct RootView: View {
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var container: AppContainer
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        screen
+            // 非アクティブになった時点(App Switcher のスナップショットより前)で中身を覆う
+            .privacyCover(isCovered: scenePhase != .active)
+            .onChange(of: scenePhase) { _, new in container.sceneDidChange(new) }
+    }
+
+    @ViewBuilder private var screen: some View {
         switch router.phase {
         case .onboarding: OnboardingView()
         case .locked: UnlockView()
         case .unlocked: MainView()
+        case .deviceKeyMissing: DeviceKeyMissingView()
         }
     }
 }

@@ -1,8 +1,11 @@
+import GkxApp
 import SwiftUI
 
 /// アプリ全体の状態(ARCH §8.2)。導入 → 解錠 → 本体。
 enum AppPhase: String {
     case onboarding, locked, unlocked
+    /// 端末鍵が無い(この端末では解錠できない)。キットで新端末登録をやり直す案内。
+    case deviceKeyMissing
 }
 
 /// 本体(`unlocked`)の NavigationStack の遷移先。画面を足すときはここに case を足す。
@@ -32,7 +35,34 @@ final class AppRouter: ObservableObject {
         phase = .locked
     }
 
-    /// 本来はローカル DB の有無から決める(T51 / T52 が実装)。骨格では導入から始める。
+    /// 共有の状態(`AppRuntime.watchState`)を画面の状態に写す。`Closed` は何もしない(nil)。
+    nonisolated static func phase(for state: AppState) -> AppPhase? {
+        switch state {
+        case is AppStateNotEnrolled: return .onboarding
+        case is AppStateLocked: return .locked
+        case is AppStateUnlocked: return .unlocked
+        case is AppStateDeviceKeyMissing: return .deviceKeyMissing
+        default: return nil
+        }
+    }
+
+    /// 共有の状態に合わせて画面を切り替える。DEBUG で `-gkxPhase` が指定されているときは引数を優先して何もしない。
+    /// ロック・未導入・鍵なしへ移るときは遷移履歴も捨てる(復号済みの画面を残さない)。
+    func apply(_ state: AppState) {
+        guard !AppRouter.isPhaseForcedByLaunchArgument, let next = AppRouter.phase(for: state) else { return }
+        if next != .unlocked { path.removeAll() }
+        if phase != next { phase = next }
+    }
+
+    /// DEBUG のみ。起動引数 `-gkxPhase` が有効な値で渡されている。
+    nonisolated static var isPhaseForcedByLaunchArgument: Bool {
+        #if DEBUG
+        if let raw = UserDefaults.standard.string(forKey: "gkxPhase"), AppPhase(rawValue: raw) != nil { return true }
+        #endif
+        return false
+    }
+
+    /// 初期値。起動後は `AppContainer` が共有の状態から `apply` する。 の有無から決める(T51 / T52 が実装)。骨格では導入から始める。
     /// DEBUG のみ、起動引数 `-gkxPhase unlocked` で画面の確認用に飛べる(XCUITest 用)。
     nonisolated static func initialPhase() -> AppPhase {
         #if DEBUG
