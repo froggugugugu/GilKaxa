@@ -79,7 +79,7 @@ final class AdminViewModel: ObservableObject {
 
     /// 無効化の確認を出す。すでに無効の端末は対象にしない。
     func requestRevoke(_ device: DeviceInfo) {
-        guard device.active, revokingDeviceId == nil else { return }
+        guard device.active, !device.isThisDevice, revokingDeviceId == nil else { return }
         revokeError = nil
         revokeCandidate = device
     }
@@ -95,7 +95,7 @@ final class AdminViewModel: ObservableObject {
     /// 確認ダイアログが示していた端末を無効化する。ダイアログは閉じる時点で `cancelRevoke()`(候補を nil)を呼ぶので、
     /// ボタンの処理が走る頃には候補が消えている。そのため対象はダイアログから受け取る(T55 の XCUITest で見つかった)。
     func confirmRevoke(_ device: DeviceInfo) async {
-        guard device.active, revokingDeviceId == nil else { return }
+        guard device.active, !device.isThisDevice, revokingDeviceId == nil else { return }
         revokeCandidate = nil
         revokingDeviceId = device.id
         revokeError = nil

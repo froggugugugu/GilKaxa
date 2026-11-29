@@ -50,7 +50,7 @@ struct SyncStatusBarContent: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("同期の状態: \(p.barText)")
+        .accessibilityLabel("同期の状態: \(p.barText)" + (model.rejected.count > 0 || !model.restoreMarked.isEmpty ? "。確認が必要な変更があります" : ""))
         .accessibilityHint("タップで詳細を開く")
         .accessibilityIdentifier("sync.bar")
         .onAppear { model.start(); model.reloadLists() }
@@ -173,7 +173,7 @@ struct SyncStatusDetailContent: View {
             Text("この変更は端末から削除され、元に戻せません。")
         }
         .alert("操作できませんでした", isPresented: Binding(get: { model.actionError != nil }, set: { if !$0 { model.actionError = nil } })) {
-            Button("OK", role: .cancel) {}
+            Button("閉じる", role: .cancel) {}
         } message: { Text(model.actionError ?? "") }
         .sheet(isPresented: $showRestore, onDismiss: { model.reloadLists() }) {
             NavigationStack { RestoreMarkedListContent(model: RestoreResolveViewModel(gateway: gateway)) }

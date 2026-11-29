@@ -163,11 +163,22 @@ final class AdminViewModelTests: XCTestCase {
         XCTAssertNil(vm.revokeCandidate)
     }
 
+    /// 自分の端末(この端末)は無効化させない。押すと自分が締め出される(HIG 点検 2026-11-29)。
+    func testThisDeviceCannotBeRevoked() async {
+        let g = FakeAdminGateway()
+        let vm = AdminViewModel(gateway: g)
+        let mine = Fx.device("d1", this: true)
+        vm.requestRevoke(mine)
+        XCTAssertNil(vm.revokeCandidate)
+        await vm.confirmRevoke(mine)
+        XCTAssertTrue(g.revokeCalls.isEmpty, "直接呼んでもサーバーに送らない")
+    }
+
     func testLastActiveDeviceIsExplainedAndNoGuidance() async {
         let g = FakeAdminGateway()
         g.revokeResult = .failure(.lastActiveDevice)
         let vm = AdminViewModel(gateway: g)
-        vm.requestRevoke(Fx.device("d1", this: true))
+        vm.requestRevoke(Fx.device("d1"))
         await vm.confirmRevoke()
         XCTAssertEqual(vm.revokeError, .lastActiveDevice)
         XCTAssertNil(vm.guidance)

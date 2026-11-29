@@ -36,7 +36,7 @@ struct AdminHomeView: View {
                     Label(e.message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Theme.Palette.danger)
                         .accessibilityIdentifier(AdminID.loadError)
-                    Button("再読み込み") { Task { await model.reload() } }
+                    Button("再読み込み", systemImage: "arrow.clockwise") { Task { await model.reload() } }
                 }
             }
             pendingSection
@@ -67,7 +67,7 @@ struct AdminHomeView: View {
         .accessibilityIdentifier(AdminID.root)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("更新", systemImage: "arrow.clockwise") { Task { await model.reload() } }
+                Button("再読み込み", systemImage: "arrow.clockwise") { Task { await model.reload() } }
                     .disabled(model.loadState == .loading)
                     .accessibilityIdentifier(AdminID.refresh)
             }
@@ -83,7 +83,7 @@ struct AdminHomeView: View {
         ) { device in
             Button("無効化する", role: .destructive) { Task { await model.confirmRevoke(device) } }
                 .accessibilityIdentifier(AdminID.revokeConfirm)
-            Button("やめる", role: .cancel) {}
+            Button("キャンセル", role: .cancel) {}
                 .accessibilityIdentifier(AdminID.revokeCancel)
         } message: { device in
             Text("「\(device.name)」はサーバーとの同期を止められ、以後の変更が届かなくなります。元に戻すには端末を登録し直します。")
@@ -204,7 +204,8 @@ private struct DeviceRow: View {
             Spacer(minLength: Theme.Spacing.s)
             if revoking {
                 ProgressView()
-            } else if device.active {
+            } else if device.active && !device.isThisDevice {
+                // 自分の端末は無効化させない(押すと自分が締め出される。HIG 点検 2026-11-29)
                 Button("無効化", role: .destructive, action: onRevoke)
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier(AdminID.deviceRevoke(device.id))

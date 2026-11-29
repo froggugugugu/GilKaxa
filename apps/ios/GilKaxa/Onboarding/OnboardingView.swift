@@ -386,7 +386,7 @@ struct KitStep: View {
                 if saved { model.markKitSaved(.file) }
             }
         }
-        .alert("PDF を作れませんでした", isPresented: $exportError) { Button("OK", role: .cancel) {} }
+        .alert("PDF を作れませんでした", isPresented: $exportError) { Button("閉じる", role: .cancel) {} }
     }
 
     private struct PDFItem: Identifiable { let url: URL; var id: URL { url } }

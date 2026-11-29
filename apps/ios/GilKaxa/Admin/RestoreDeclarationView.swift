@@ -182,7 +182,7 @@ private struct ConfirmCodeDisplay: View {
 
     private func cell(_ s: String) -> some View {
         Text(s)
-            .font(.system(size: 34, weight: .bold, design: .monospaced))
+            .font(.system(.largeTitle, design: .monospaced).bold())
             .minimumScaleFactor(0.5)
             .lineLimit(1)
             .foregroundStyle(Theme.Palette.primaryText)

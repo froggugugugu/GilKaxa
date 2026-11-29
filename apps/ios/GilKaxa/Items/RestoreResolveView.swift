@@ -27,7 +27,7 @@ struct RestoreMarkedListContent: View {
                                 .accessibilityIdentifier("restore.send.\(p.orphanId)")
                         }
                     }
-                    Button("現在の版のままにする") { keeping = m }
+                    Button("現在の版を残す") { keeping = m }
                         .accessibilityIdentifier("restore.keep.\(m.itemId)")
                 } header: { Text(m.current?.name ?? m.itemId) }
             }
@@ -35,13 +35,13 @@ struct RestoreMarkedListContent: View {
         .navigationTitle("復元前の版")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("閉じる") { dismiss() } } }
-        .alert("現在の版のままにしますか?", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), presenting: keeping) { m in
-            Button("そうする", role: .destructive) { model.keepCurrent(itemId: m.itemId); keeping = nil }
+        .alert("復元前の版を消しますか?", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), presenting: keeping) { m in
+            Button("復元前の版を消す", role: .destructive) { model.keepCurrent(itemId: m.itemId); keeping = nil }
                 .accessibilityIdentifier("restore.keep.confirm")
             Button("キャンセル", role: .cancel) { keeping = nil }
         } message: { _ in Text("復元前の版は端末から消え、元に戻せません。") }
         .alert("エラー", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("OK", role: .cancel) {}
+            Button("閉じる", role: .cancel) {}
         } message: { Text(model.errorMessage ?? "") }
         .onAppear { model.reload() }
     }

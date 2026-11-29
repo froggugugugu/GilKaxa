@@ -41,7 +41,7 @@ struct ItemDetailContent: View {
             }
         }
         .alert("エラー", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("OK", role: .cancel) {}
+            Button("閉じる", role: .cancel) {}
         } message: { Text(model.errorMessage ?? "") }
         .confirmationDialog("このアイテムを削除しますか?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("削除", role: .destructive) {
@@ -132,6 +132,8 @@ private struct FieldRow: View {
             Spacer(minLength: 0)
             Button(action: onCopy) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("\(field.field.title)をコピー")
