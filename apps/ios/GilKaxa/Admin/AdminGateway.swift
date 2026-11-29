@@ -10,6 +10,8 @@ protocol AdminGateway {
     func pendingMembers() async -> Result<[PendingMemberInfo], AdminFailure>
     func approve(memberId: String, confirmedFingerprint: String) async -> Result<Void, AdminFailure>
     func devices() async -> Result<[DeviceInfo], AdminFailure>
+    /// 直近の復旧(0 件か 1 件)。
+    func recentRecoveries() async -> Result<[RecoveryRecordInfo], AdminFailure>
     func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure>
     func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure>
     func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure>
@@ -93,6 +95,15 @@ final class KotlinAdminGateway: AdminGateway {
                     active: l.device.active, lastSeen: l.device.lastSeen.map { self.date($0.int64Value) },
                     isThisDevice: l.device.id == self.thisDeviceId
                 )
+            }
+        }
+    }
+
+    func recentRecoveries() async -> Result<[RecoveryRecordInfo], AdminFailure> {
+        await unwrap({ try await tools.members.recentRecoveries() }) { v in
+            guard let list = v as? [RecentRecovery] else { return nil }
+            return list.map { r in
+                RecoveryRecordInfo(at: r.at.map { self.date($0.int64Value) }, memberDisplayName: r.memberDisplayName, deviceName: r.deviceName)
             }
         }
     }

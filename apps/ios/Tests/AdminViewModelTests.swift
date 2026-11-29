@@ -9,6 +9,7 @@ final class FakeAdminGateway: AdminGateway {
     var thisDeviceId = "dev-self"
     var pendingResult: Result<[PendingMemberInfo], AdminFailure> = .success([])
     var devicesResult: Result<[DeviceInfo], AdminFailure> = .success([])
+    var recoveriesResult: Result<[RecoveryRecordInfo], AdminFailure> = .success([])
     var inviteResult: Result<InviteInfo, AdminFailure> = .failure(.unexpected)
     var approveResult: Result<Void, AdminFailure> = .success(())
     var revokeResult: Result<RevocationInfo, AdminFailure> = .failure(.unexpected)
@@ -26,6 +27,7 @@ final class FakeAdminGateway: AdminGateway {
         approveCalls.append((memberId, confirmedFingerprint)); return approveResult
     }
     func devices() async -> Result<[DeviceInfo], AdminFailure> { devicesResult }
+    func recentRecoveries() async -> Result<[RecoveryRecordInfo], AdminFailure> { recoveriesResult }
     func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure> { revokeCalls.append(deviceId); return revokeResult }
     func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure> { prepareCount += 1; return prepareResult }
     func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure> {
@@ -58,6 +60,20 @@ private enum Fx {
 
 @MainActor
 final class AdminViewModelTests: XCTestCase {
+    func testReloadShowsRecentRecoveryAndFailsWhenItCannotBeRead() async {
+        let g = FakeAdminGateway()
+        let rec = RecoveryRecordInfo(at: Date(timeIntervalSince1970: 1_800_000_000), memberDisplayName: "はなこ", deviceName: "新しい iPhone")
+        g.recoveriesResult = .success([rec])
+        let vm = AdminViewModel(gateway: g)
+        await vm.reload()
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertEqual(vm.recoveries, [rec])
+        // 直近の復旧を読めないときは、黙って空にせず読み込みの失敗にする
+        g.recoveriesResult = .failure(.communication)
+        await vm.reload()
+        XCTAssertEqual(vm.loadState, .failed(.communication))
+    }
+
     func testReloadLoadsPendingMembersAndDevices() async {
         let g = FakeAdminGateway()
         g.pendingResult = .success([Fx.member])

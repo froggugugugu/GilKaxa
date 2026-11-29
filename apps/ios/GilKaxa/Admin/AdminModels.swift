@@ -89,6 +89,13 @@ struct DeviceInfo: Equatable, Identifiable {
     let isThisDevice: Bool
 }
 
+/// 直近のパスワード忘却からの復旧(FR-009)。承認は要らないので、管理者はここで知る。本人が行っていない復旧なら、キットが漏れた疑いがある。
+struct RecoveryRecordInfo: Equatable {
+    let at: Date?
+    let memberDisplayName: String?
+    let deviceName: String?
+}
+
 struct RevocationInfo: Equatable {
     let deviceName: String
     let memberDisplayName: String?

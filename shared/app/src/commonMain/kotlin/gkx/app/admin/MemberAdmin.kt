@@ -13,6 +13,12 @@ class MemberInvite(val qr: String, val expiresAt: Long) {
     override fun toString(): String = "MemberInvite(qr=<redacted>, expiresAt=$expiresAt)"
 }
 
+/**
+ * 直近のパスワード忘却からの復旧(FR-009。管理者の承認は要らないので、管理者はここで知る)。名前はサーバーの一覧から引く
+ * (消えたメンバー・端末なら null)。[at] は UNIX 秒(不明なら null)。本人が行っていない復旧なら、キットが漏れた疑いがある。
+ */
+class RecentRecovery(val at: Long?, val memberId: String?, val memberDisplayName: String?, val deviceId: String?, val deviceName: String?)
+
 /** 承認待ちのメンバー。[fingerprintWords] を本人の端末の表示と対面で読み合わせる。 */
 class PendingMember(val member: AdminMember, val fingerprintWords: List<String>)
 
@@ -57,6 +63,23 @@ class MemberAdmin(
     suspend fun members(): AdminResult<List<AdminMember>> {
         guard()?.let { return it }
         return api.status().toAdminResult { it.members }
+    }
+
+    /** 直近の復旧(`GET /v1/admin/status` の `last_recovery`)。0 件か 1 件の一覧(復旧が一度も無ければ空)。 */
+    suspend fun recentRecoveries(): AdminResult<List<RecentRecovery>> {
+        guard()?.let { return it }
+        return api.status().toAdminResult { st ->
+            val r = st.lastRecovery ?: return@toAdminResult emptyList()
+            listOf(
+                RecentRecovery(
+                    at = r.ts,
+                    memberId = r.memberId,
+                    memberDisplayName = st.members.firstOrNull { it.id == r.memberId }?.displayName,
+                    deviceId = r.deviceId,
+                    deviceName = st.devices.firstOrNull { it.id == r.deviceId }?.name,
+                ),
+            )
+        }
     }
 
     /** 承認待ち(status = pending)のメンバーと、その公開鍵の指紋の単語列。 */

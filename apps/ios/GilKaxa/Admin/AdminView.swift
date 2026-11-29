@@ -41,6 +41,7 @@ struct AdminHomeView: View {
             }
             pendingSection
             devicesSection
+            recoverySection
             Section("家族を招待") {
                 NavigationLink {
                     InviteView(model: model)
@@ -134,6 +135,33 @@ struct AdminHomeView: View {
                     .accessibilityIdentifier(AdminID.pendingSection)
             }
         }
+    }
+
+    /// 直近の復旧(パスワード忘却からの復旧。FR-009)。承認は要らないので、管理者はここで知る。
+    private var recoverySection: some View {
+        Section {
+            if model.recoveries.isEmpty {
+                Text("復旧の記録はありません").foregroundStyle(Theme.Palette.secondaryText)
+            }
+            ForEach(Array(model.recoveries.enumerated()), id: \.offset) { _, r in
+                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                    Text("\(r.memberDisplayName ?? "不明なメンバー")が復旧しました").foregroundStyle(Theme.Palette.primaryText)
+                    Text(recoveryDetail(r)).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(AdminID.recoveryRow)
+            }
+        } header: {
+            Text("直近の復旧")
+        } footer: {
+            Text("パスワードを忘れたメンバーがリカバリーキットで復旧すると、ここに出ます。本人が行っていない復旧なら、キットが漏れた可能性があります。その端末を無効化し、キットの作り直しを頼んでください。")
+        }
+        .accessibilityIdentifier(AdminID.recoverySection)
+    }
+
+    private func recoveryDetail(_ r: RecoveryRecordInfo) -> String {
+        let when = r.at.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "日時不明"
+        return "\(when)・端末: \(r.deviceName ?? "不明")"
     }
 
     private var devicesSection: some View {

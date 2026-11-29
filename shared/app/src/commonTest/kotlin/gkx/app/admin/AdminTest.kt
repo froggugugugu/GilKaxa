@@ -259,6 +259,25 @@ class AdminTest {
         assertEquals(true, st.lastBackup!!.ok)
     }
 
+    @Test
+    fun recentRecoveriesResolveNamesAndAreEmptyWithoutRecovery() = runSync {
+        val srv = FakeAdminServer()
+        assertTrue(member(srv).recentRecoveries().ok().isEmpty())
+        srv.lastRecoveryJson = "{\"ts\":1700000500,\"member_id\":\"$BOB_ID\",\"device_id\":\"$BOB_DEV\"}"
+        val r = member(srv).recentRecoveries().ok().single()
+        assertEquals(1700000500L, r.at)
+        assertEquals("ボブ", r.memberDisplayName)
+        assertEquals(BOB_ID, r.memberId)
+        assertEquals(srv.devices[BOB_DEV]!!.name, r.deviceName)
+        // 一覧に無いメンバー・端末は名前を null にする(消えた端末でも記録は見せる)
+        srv.lastRecoveryJson = "{\"ts\":1700000600,\"member_id\":\"99999999-9999-4999-8999-999999999999\"}"
+        val unknown = member(srv).recentRecoveries().ok().single()
+        assertNull(unknown.memberDisplayName)
+        assertNull(unknown.deviceName)
+        // 管理者以外はクライアント側で断る
+        assertEquals(AdminError.NotAdmin, member(srv, role = MemberRole.MEMBER, dev = CAROL_DEV, seed = null).recentRecoveries().err())
+    }
+
     // ---- パスワード変更を促す一覧(本人の端末) / 管理者は他人の個人保管庫を復号できない ----
 
     @Test

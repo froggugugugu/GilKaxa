@@ -14,6 +14,7 @@ final class AdminViewModel: ObservableObject {
     @Published private(set) var loadState: LoadState = .idle
     @Published private(set) var pending: [PendingMemberInfo] = []
     @Published private(set) var devices: [DeviceInfo] = []
+    @Published private(set) var recoveries: [RecoveryRecordInfo] = []
 
     // 招待
     @Published private(set) var invite: InviteInfo?
@@ -39,12 +40,14 @@ final class AdminViewModel: ObservableObject {
         loadState = .loading
         let p = await gateway.pendingMembers()
         let d = await gateway.devices()
-        switch (p, d) {
-        case (.success(let members), .success(let devs)):
+        let r = await gateway.recentRecoveries()
+        switch (p, d, r) {
+        case (.success(let members), .success(let devs), .success(let recs)):
             pending = members
             devices = devs
+            recoveries = recs
             loadState = .loaded
-        case (.failure(let e), _), (_, .failure(let e)):
+        case (.failure(let e), _, _), (_, .failure(let e), _), (_, _, .failure(let e)):
             loadState = .failed(e)
         }
     }
