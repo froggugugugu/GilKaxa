@@ -152,11 +152,11 @@ struct AdminHomeView: View {
                 .accessibilityIdentifier(AdminID.recoveryRow)
             }
         } header: {
-            Text("直近の復旧")
+            // 識別子は見出しに付ける(Section 全体に付けると中の行の識別子を上書きする)
+            Text("直近の復旧").accessibilityIdentifier(AdminID.recoverySection)
         } footer: {
             Text("パスワードを忘れたメンバーがリカバリーキットで復旧すると、ここに出ます。本人が行っていない復旧なら、キットが漏れた可能性があります。その端末を無効化し、キットの作り直しを頼んでください。")
         }
-        .accessibilityIdentifier(AdminID.recoverySection)
     }
 
     private func recoveryDetail(_ r: RecoveryRecordInfo) -> String {

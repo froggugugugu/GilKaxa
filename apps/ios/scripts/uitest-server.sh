@@ -6,6 +6,7 @@
 #   4. xcodebuild で RealServerUITests だけを流す(操作口の URL は TEST_RUNNER_GKX_UITEST_CONTROL で渡す)
 #   5. 操作口を止め、作ったコンテナ・ボリュームが残っていないことを確かめる
 # 使い方: uitest-server.sh <xcodebuild の -destination> <DerivedData のパス>
+#   GKX_UITEST_ONLY で流すテストを絞れる(既定 GilKaxaUITests/RealServerUITests。例 GilKaxaUITests/RealServerUITests/testOnboardingAgainstRealServer)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 DEST="${1:-platform=iOS Simulator,name=iPhone 17}"
@@ -37,7 +38,7 @@ LOG="$ROOT/apps/ios/build/ios-uitest-server.log"
 mkdir -p "$(dirname "$LOG")"
 set +e
 TEST_RUNNER_GKX_UITEST_CONTROL="http://127.0.0.1:$PORT" xcodebuild -project "$ROOT/apps/ios/GilKaxa.xcodeproj" -scheme GilKaxa \
-  -destination "$DEST" -derivedDataPath "$DD" test -only-testing:GilKaxaUITests/RealServerUITests 2>&1 | tee "$LOG" \
+  -destination "$DEST" -derivedDataPath "$DD" test -only-testing:"${GKX_UITEST_ONLY:-GilKaxaUITests/RealServerUITests}" 2>&1 | tee "$LOG" \
   | grep -E "^Test Case|error:|\*\* TEST"
 status=${PIPESTATUS[0]}
 set -e

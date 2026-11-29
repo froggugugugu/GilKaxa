@@ -31,6 +31,14 @@ struct OnboardingScreen {
     }
 
     /// キットのシークレットキーと復旧コード(画面の表示から読む)。
+    /// キットのサーバー接続 QR の文字列(DEBUG ビルドだけ要素の値に載る)。
+    func readConnectQr() -> String {
+        let qr = app.element("onboarding.kit.connectQr").wait()
+        let value = qr.value as? String ?? ""
+        XCTAssertTrue(value.hasPrefix("gkx://connect?"), "接続 QR の文字列: \(value)")
+        return value
+    }
+
     func readKit() -> (secretKey: String, recoveryCode: String) {
         (kitValue(id: "onboarding.kit.secretKey", title: "シークレットキー"), kitValue(id: "onboarding.kit.recoveryCode", title: "復旧コード"))
     }
@@ -365,5 +373,36 @@ struct LoopbackPanel {
         let result = XCTWaiter().wait(for: [exp], timeout: UIWait.slow)
         XCTAssertEqual(result, .completed, "2 台目の同期が終わらない(今: \(text.exists ? text.label : "<なし>"))")
         return text.label.replacingOccurrences(of: "secondSync=", with: "")
+    }
+}
+
+/// キットの入口(新しい端末の登録・パスワードを忘れたときの復旧)。
+struct KitAccessScreen {
+    let app: XCUIApplication
+
+    static func open(_ app: XCUIApplication, recover: Bool) -> KitAccessScreen {
+        app.buttons[recover ? "onboarding.kitAccess.recover" : "onboarding.kitAccess.newDevice"].tapVisible(in: app)
+        app.element("kitAccess.title").wait()
+        return KitAccessScreen(app: app)
+    }
+
+    func useConnectQr(_ qr: String) {
+        app.element("kitAccess.debug.qrText").replaceText(qr, in: app)
+        app.buttons["kitAccess.debug.qrSubmit"].tapVisible(in: app)
+        app.element("kitAccess.serverHost").wait()
+    }
+
+    func fill(secretKey: String, recoveryCode: String?, password: String, deviceName: String) {
+        app.textFields["kitAccess.secretKey"].replaceText(secretKey, in: app)
+        if let recoveryCode { app.textFields["kitAccess.recoveryCode"].replaceText(recoveryCode, in: app) }
+        app.textFields["kitAccess.deviceName"].replaceText(deviceName, in: app)
+        app.secureTextFields["kitAccess.password"].replaceText(password, in: app)
+        if recoveryCode != nil { app.secureTextFields["kitAccess.passwordConfirm"].replaceText(password, in: app) }
+    }
+
+    func submit() {
+        let button = app.buttons["kitAccess.submit"]
+        button.waitForEnabled()
+        button.tapVisible(in: app)
     }
 }

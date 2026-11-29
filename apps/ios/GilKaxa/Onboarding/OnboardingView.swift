@@ -398,6 +398,7 @@ struct KitStep: View {
                     .frame(maxWidth: 160, maxHeight: 160)
                     .accessibilityLabel("接続 QR(サーバーへの接続情報)")
                     .accessibilityIdentifier("onboarding.kit.connectQr")
+                    .modifier(DebugAccessibilityValue(value: progress.kit.connectQrPayload))
             }
         }
         .padding(Theme.Spacing.m)
@@ -529,5 +530,19 @@ private struct FinishedStep: View {
         .frame(maxWidth: .infinity)
         .padding(Theme.Spacing.l)
         .accessibilityIdentifier("onboarding.finished")
+    }
+}
+
+/// DEBUG ビルドだけ、要素の値に文字列を載せる(XCUITest がキットの接続 QR を読むため。シミュレータではカメラで読めない)。
+/// Release では何もしない(読み上げに長い文字列を出さない)。
+struct DebugAccessibilityValue: ViewModifier {
+    let value: String
+
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.accessibilityValue(value)
+        #else
+        content
+        #endif
     }
 }
