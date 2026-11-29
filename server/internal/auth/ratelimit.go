@@ -11,6 +11,8 @@ import (
 const (
 	DefaultRateLimit  = 600
 	DefaultRateWindow = time.Minute
+	// DefaultPreAuthRateLimit は署名の検証前の IP 単位の上限(1 分あたり)。アカウント単位より緩くし、正常な同期を止めない。
+	DefaultPreAuthRateLimit = 1200
 )
 
 // RateLimiter はキーごとの固定窓カウンタ(メモリ内。再起動で消える)。時計は注入。

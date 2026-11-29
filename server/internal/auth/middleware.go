@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -29,7 +30,10 @@ type Config struct {
 	Limiter    *RateLimiter
 	RateLimit  int
 	RateWindow time.Duration
-	Logger     *slog.Logger
+	// PreAuthLimiter は署名の検証より前に接続元 IP 単位で数える(署名が不正な要求も数える)。
+	// nil なら NewRateLimiter(DefaultPreAuthRateLimit, DefaultRateWindow, Clock)。
+	PreAuthLimiter *RateLimiter
+	Logger         *slog.Logger
 }
 
 // Authenticator は署名認証の本体。
@@ -38,6 +42,7 @@ type Authenticator struct {
 	clock   store.Clock
 	window  time.Duration
 	limiter *RateLimiter
+	preAuth *RateLimiter
 	log     *slog.Logger
 }
 
@@ -52,10 +57,13 @@ func New(c Config) *Authenticator {
 	if c.Limiter == nil {
 		c.Limiter = NewRateLimiter(c.RateLimit, c.RateWindow, c.Clock)
 	}
+	if c.PreAuthLimiter == nil {
+		c.PreAuthLimiter = NewRateLimiter(DefaultPreAuthRateLimit, DefaultRateWindow, c.Clock)
+	}
 	if c.Logger == nil {
 		c.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Authenticator{st: c.Store, clock: c.Clock, window: c.Window, limiter: c.Limiter, log: c.Logger}
+	return &Authenticator{st: c.Store, clock: c.Clock, window: c.Window, limiter: c.Limiter, preAuth: c.PreAuthLimiter, log: c.Logger}
 }
 
 // Principal は検証済みの端末とメンバー。
@@ -77,6 +85,11 @@ func FromContext(ctx context.Context) (Principal, bool) {
 func (a *Authenticator) Require() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// 署名の検証(DB 読み取り + Ed25519)より前に IP 単位で数える。tailscale の背後なので RemoteAddr だけを見る。
+			if ok, wait := a.preAuth.Allow(RemoteIP(r)); !ok {
+				writeError(w, rateLimited(wait))
+				return
+			}
 			body, aerr := readBody(w, r)
 			if aerr == nil {
 				var p Principal
@@ -103,15 +116,16 @@ func (a *Authenticator) Authenticate(ctx context.Context, method, pathAndQuery s
 	} else if err != nil {
 		return Principal{}, a.internal(err)
 	}
-	if dev.Status != "active" {
-		return Principal{}, unauthorized(CodeDeviceRevoked, "device revoked")
-	}
 	now := a.clock.Now().Unix()
 	if d := now - hd.Ts; d > int64(a.window/time.Second) || -d > int64(a.window/time.Second) {
 		return Principal{}, unauthorized(CodeTsOutOfWindow, "timestamp out of window")
 	}
 	if !VerifyRequest(dev.SignPK, Canonical(method, pathAndQuery, body, hd.Ts, hd.Nonce, hd.Proto), hd.Sig) {
 		return Principal{}, unauthorized(CodeBadSignature, "bad signature")
+	}
+	// 無効化は署名が正しい要求にだけ伝える(署名を持たない相手に端末の状態を教えない)。
+	if dev.Status != "active" {
+		return Principal{}, unauthorized(CodeDeviceRevoked, "device revoked")
 	}
 	// 署名が正しい場合だけ書く。ノンス記録と last_seen 更新は 1 トランザクション。
 	err = a.st.Update(ctx, func(q *store.Queries) error {
@@ -133,10 +147,22 @@ func (a *Authenticator) Authenticate(ctx context.Context, method, pathAndQuery s
 		return Principal{}, &Error{Status: http.StatusForbidden, Code: CodeMemberDisabled, Message: "member disabled"}
 	}
 	if ok, wait := a.limiter.Allow(m.ID); !ok {
-		return Principal{}, &Error{Status: http.StatusTooManyRequests, Code: CodeRateLimited, Message: "rate limit exceeded",
-			RetryAfter: int(wait / time.Second)}
+		return Principal{}, rateLimited(wait)
 	}
 	return Principal{Device: dev, Member: m}, nil
+}
+
+func rateLimited(wait time.Duration) *Error {
+	return &Error{Status: http.StatusTooManyRequests, Code: CodeRateLimited, Message: "rate limit exceeded",
+		RetryAfter: int(wait / time.Second)}
+}
+
+// RemoteIP は接続元 IP(ポートを除く)。X-Forwarded-For は見ない。
+func RemoteIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func (a *Authenticator) internal(err error) *Error {

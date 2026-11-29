@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -211,12 +210,7 @@ func (q *redeemRequest) toInput(token string) (service.RedeemInput, string) {
 }
 
 // remoteIP は接続元 IP(ポートを除く)。X-Forwarded-For は見ない。
-func remoteIP(r *http.Request) string {
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return host
-	}
-	return r.RemoteAddr
-}
+func remoteIP(r *http.Request) string { return auth.RemoteIP(r) }
 
 // b64Fixed は標準 Base64(パディングあり・正規形)を復号し、長さが n バイトちょうどのときだけ ok。
 func b64Fixed(s string, n int) ([]byte, bool) {

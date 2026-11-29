@@ -544,7 +544,7 @@ paths:
       tags: [admin]
       operationId: revokeDevice
       summary: 端末を無効化する(FR-011)
-      description: 以後、その端末の全リクエストは 401(`device_revoked`)。すでに無効なら冪等に 200。
+      description: 以後、その端末の全リクエストは 401(署名が正しければ `device_revoked`、不正なら `bad_signature`)。すでに無効なら冪等に 200。
       parameters:
         - name: device_id
           in: path
@@ -707,7 +707,7 @@ components:
     Unauthorized:
       description: |
         認証失敗。`error.code` は `unknown_device` / `device_revoked` / `ts_out_of_window` / `nonce_reused` / `bad_signature` /
-        `missing_auth_headers`。`/v1/auth/enroll-device` と `/v1/auth/recover` の失敗は理由によらず `bad_signature` の 1 種類。それ以外は理由を区別して返す(攻撃者に新しい情報を与えない範囲)。
+        `missing_auth_headers`。`/v1/auth/enroll-device` と `/v1/auth/recover` の失敗は理由によらず `bad_signature` の 1 種類。それ以外は理由を区別して返す(攻撃者に新しい情報を与えない範囲。`device_revoked` は署名が正しい要求にだけ返す)。
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

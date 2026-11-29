@@ -423,6 +423,10 @@ func TestRevokedAndUnknownDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.expect(e.do(e.newReq(nonceN(2))), 401, CodeDeviceRevoked)
+	// 署名が不正なら、無効化された端末でも bad_signature(状態を教えない)
+	bad := e.newReq(nonceN(4))
+	bad.mutate = func(hd http.Header) { hd.Set(HeaderSig, base64.StdEncoding.EncodeToString(make([]byte, 64))) }
+	e.expect(e.do(bad), 401, CodeBadSignature)
 	r := e.newReq(nonceN(3))
 	r.dev = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 	e.expect(e.do(r), 401, CodeUnknownDevice)
@@ -534,4 +538,24 @@ func TestNoLibsodiumDependency(t *testing.T) {
 	if VerifyRequest(make([]byte, 31), nil, make([]byte, 64)) || VerifyRequest(make([]byte, 32), nil, make([]byte, 63)) {
 		t.Fatal("長さ違いが通った")
 	}
+}
+
+// 署名の検証より前に IP 単位で数える。署名が不正な要求も数え、上限を超えたら 429。
+func TestPreAuthLimitCountsBadSignatures(t *testing.T) {
+	e := newEnv(t, 0)
+	e.a = New(Config{Store: e.st, Clock: e.clock, PreAuthLimiter: NewRateLimiter(3, time.Minute, e.clock)})
+	e.h = e.a.Require()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
+	for i := 1; i <= 3; i++ {
+		bad := e.newReq(nonceN(i))
+		bad.mutate = func(hd http.Header) { hd.Set(HeaderSig, base64.StdEncoding.EncodeToString(make([]byte, 64))) }
+		e.expect(e.do(bad), 401, CodeBadSignature)
+	}
+	rec := e.do(e.newReq(nonceN(9)))
+	e.expect(rec, 429, CodeRateLimited)
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("Retry-After が無い")
+	}
+	e.clock.set(nowUnix + 61)
+	r := e.newReq(nonceN(10))
+	e.expect(e.do(r), 200, "")
 }
