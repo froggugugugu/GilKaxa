@@ -4,7 +4,7 @@
 
 Proposed(S-2 / T32 の実機確認待ち。確認できなければ代替案「Keychain のアクセス制御のみ」に切り替えて改訂する)
 
-現状(2026-11-28): M1 の実装は暫定で、端末の署名鍵の種を Keychain の汎用パスワード項目(`AfterFirstUnlockThisDeviceOnly`)に置き、Face ID はアプリ側の `LAContext` で判定している(`shared/app/src/iosMain/kotlin/gkx/app/wiring/KeychainDeviceKeyVault.kt`、`apps/ios/GilKaxa/Security/FaceIDBiometricUnlock.swift`)。Secure Enclave と `.biometryCurrentSet` への置き換えは T32。
+現状(2026-11-29): M1 の実装は暫定。端末の署名鍵の種は Keychain の汎用パスワード項目(`AfterFirstUnlockThisDeviceOnly`)に置く(`shared/app/src/iosMain/kotlin/gkx/app/wiring/KeychainDeviceKeyVault.kt`。セキュリティスキャン M-1)。生体解錠の秘密(個人秘密鍵・管理者署名鍵の種)は、代替案「Keychain のアクセス制御のみ」を先に適用した。項目に `SecAccessControl(kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet)` を付け、評価済みの `LAContext` を `kSecUseAuthenticationContext` に渡して読む(`apps/ios/GilKaxa/Security/FaceIDBiometricUnlock.swift`。H-1)。シミュレータはアクセス制御を強制しないので、効き目は実機で確かめる(`output/tasks/spikes/T52-device-checklist.md` の #4・#13・#14)。Secure Enclave の P-256 で包む方式への置き換えは T32。
 
 ## コンテキスト
 

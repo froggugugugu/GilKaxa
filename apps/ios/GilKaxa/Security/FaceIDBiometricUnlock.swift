@@ -14,9 +14,12 @@ enum BiometricAuthResult: Equatable {
 protocol BiometricAuthenticating {
     /// 生体(Face ID / Touch ID)が登録済みで使えるか。
     func canEvaluate() -> Bool
-    /// 生体の登録の状態を表す不透明な値。登録の追加・削除で変わる(`.biometryCurrentSet` 相当の検知)。
+    /// 生体の登録の状態を表す不透明な値。登録の追加・削除で変わる。
+    /// 判定には使わない(登録の変更による無効化は Keychain の `.biometryCurrentSet` が行う)。再設定の案内を先に出すための補助。
     func domainState() -> Data?
-    func authenticate(reason: String) async -> BiometricAuthResult
+    /// [context] で Face ID を評価する。成功した [context] は Keychain の読み出し(`kSecUseAuthenticationContext`)にそのまま渡す。
+    /// ここでの成功だけでは秘密は出てこない(OS が Keychain の項目のアクセス制御で Face ID を確かめる)。
+    func authenticate(reason: String, context: LAContext) async -> BiometricAuthResult
 }
 
 struct LAContextAuthenticator: BiometricAuthenticating {
@@ -30,9 +33,7 @@ struct LAContextAuthenticator: BiometricAuthenticating {
         return context.evaluatedPolicyDomainState
     }
 
-    func authenticate(reason: String) async -> BiometricAuthResult {
-        let context = LAContext()
-        context.localizedFallbackTitle = "" // パスワードでの解錠は画面側に用意してある
+    func authenticate(reason: String, context: LAContext) async -> BiometricAuthResult {
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else { return .unavailable }
         do {
@@ -52,13 +53,31 @@ struct LAContextAuthenticator: BiometricAuthenticating {
 
 // MARK: - 鍵の置き場(Keychain)
 
+/// Keychain からの読み出しの結果。
+enum BiometricSecretRead: Equatable {
+    case data(Data)
+    /// 項目が無い、または OS が無効にした(生体の登録の変更。`.biometryCurrentSet`)。設定し直すしかない。
+    case invalidated
+    /// 利用者が OS の Face ID の画面を取り消した。
+    case cancelled
+    /// Face ID が通らなかった・その他の失敗。項目は残す(もう一度試せる)。
+    case failed
+}
+
 protocol BiometricSecretStore {
     func exists(account: String) -> Bool
+    /// 生体で守って保存する。端末にパスコードや生体の登録が無いなどで守れないときは保存せず false。
     func write(_ data: Data, account: String) -> Bool
-    func read(account: String) -> Data?
+    /// [context] を `kSecUseAuthenticationContext` に渡して読む。Face ID を確かめるのは OS(項目のアクセス制御)。
+    func read(account: String, context: LAContext) -> BiometricSecretRead
     func delete(account: String)
 }
 
+/// 生体解錠の秘密の置き場。項目には `SecAccessControl`(`WhenPasscodeSetThisDeviceOnly` + `.biometryCurrentSet`)を付ける。
+/// - 読み出しは OS が Face ID を要求する(アプリの `evaluatePolicy` の真偽値を書き換えても、`SecItemCopyMatching` を直接呼んでも出てこない)
+/// - 生体の登録を追加・削除すると OS が項目を無効にする
+/// - パスコードを外すと OS が項目を消す
+/// 暫定の強化(ADR-003 の代替案「Keychain のアクセス制御のみ」)。Secure Enclave で包む本命は T32。
 struct KeychainSecretStore: BiometricSecretStore {
     var service: String = "app.gilkaxa.biometric-secrets"
 
@@ -67,26 +86,43 @@ struct KeychainSecretStore: BiometricSecretStore {
     }
 
     func exists(account: String) -> Bool {
+        // 属性だけを問い合わせる。Face ID の画面は出さない(出す必要があれば失敗させる)
+        let silent = LAContext()
+        silent.interactionNotAllowed = true
         var q = query(account)
-        q[kSecReturnData as String] = false
-        return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess
+        q[kSecReturnAttributes as String] = true
+        q[kSecUseAuthenticationContext as String] = silent
+        let status = SecItemCopyMatching(q as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
 
     func write(_ data: Data, account: String) -> Bool {
+        // 既存の項目のアクセス制御は書き換えられないので、消してから足す
         delete(account: account)
+        var error: Unmanaged<CFError>?
+        guard let access = SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, &error
+        ) else { return false }
         var q = query(account)
         q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecAttrAccessControl as String] = access
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 
-    func read(account: String) -> Data? {
+    func read(account: String, context: LAContext) -> BiometricSecretRead {
         var q = query(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecUseAuthenticationContext as String] = context
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return nil }
-        return out as? Data
+        switch SecItemCopyMatching(q as CFDictionary, &out) {
+        case errSecSuccess:
+            guard let data = out as? Data else { return .failed }
+            return .data(data)
+        case errSecItemNotFound: return .invalidated
+        case errSecUserCanceled: return .cancelled
+        default: return .failed // errSecAuthFailed(顔の不一致)・errSecInteractionNotAllowed など
+        }
     }
 
     func delete(account: String) { SecItemDelete(query(account) as CFDictionary) }
@@ -105,9 +141,12 @@ enum BiometricInvalidation {
 
 // MARK: - BiometricUnlock の Swift 実装
 
-/// 生体で個人鍵を開ける口(shared/app の `BiometricUnlock`)。Face ID(LAContext)に成功したときだけ鍵を返す。
+/// 生体で個人鍵を開ける口(shared/app の `BiometricUnlock`)。秘密は Keychain の項目のアクセス制御(`.biometryCurrentSet`)で守り、
+/// 読み出しのときに OS が Face ID を確かめる。アプリ側の `evaluatePolicy` は、取り消し・ロックアウトを区別して
+/// プロンプトを 1 回にするための前段で、その成功だけでは鍵を返さない。
 /// 失敗・取り消し・生体登録の変更では nil を返し、呼び出し側(`UnlockGate`)は解錠しない。
-/// 鍵の置き場は Keychain。生体登録の変更は `evaluatedPolicyDomainState` の変化で検知して鍵を捨てる。
+/// 生体登録の変更は OS が項目を無効にする(読み出しが `errSecItemNotFound`)。`evaluatedPolicyDomainState` の比較は、
+/// 認証の前に再設定の案内を出すための補助。
 final class FaceIDBiometricUnlock: NSObject, BiometricUnlock {
     static let shared = FaceIDBiometricUnlock()
 
@@ -130,7 +169,7 @@ final class FaceIDBiometricUnlock: NSObject, BiometricUnlock {
 
     private func domainKey(_ memberId: String) -> String { "gkx.biometricDomain.\(memberId)" }
 
-    /// 保存時と今で生体の登録が違うか。違えば鍵を捨てて記録する。
+    /// 保存時と今で生体の登録が違うか(案内のための補助。OS も同じ変更で項目を無効にしている)。違えば鍵を捨てて記録する。
     /// 今の状態が取れないとき(ロックアウトなど一時的に使えない)は、登録が変わったとは判断しない。
     private func discardIfEnrollmentChanged(memberId: String) -> Bool {
         guard store.exists(account: memberId), let current = authenticator.domainState() else { return false }
@@ -151,24 +190,42 @@ final class FaceIDBiometricUnlock: NSObject, BiometricUnlock {
         store.exists(account: memberId) && !discardIfEnrollmentChanged(memberId: memberId) && authenticator.canEvaluate()
     }
 
+    /// 端末にパスコードが無い・生体が未登録などで守れないときは保存しない(次回は `isAvailable` が false になり、パスワードでの解錠になる)。
     func save(memberId: String, personalSecretKey: KotlinByteArray, adminSignSeed: KotlinByteArray?) {
         guard authenticator.canEvaluate(), let state = authenticator.domainState() else { return }
         let payload = SecretPayload.encode(personal: personalSecretKey.toData(), admin: adminSignSeed?.toData())
-        guard store.write(payload, account: memberId) else { return }
+        guard store.write(payload, account: memberId) else {
+            defaults.removeObject(forKey: domainKey(memberId))
+            return
+        }
         defaults.set(state, forKey: domainKey(memberId))
         BiometricInvalidation.set(false, memberId: memberId, defaults: defaults)
     }
 
     func load(memberId: String) async throws -> BiometricSecrets? {
         guard store.exists(account: memberId), !discardIfEnrollmentChanged(memberId: memberId) else { return nil }
-        guard await authenticator.authenticate(reason: reason) == .success else { return nil }
-        // 認証の最中に登録が変わった場合に備えて、もう一度確かめる
-        if discardIfEnrollmentChanged(memberId: memberId) { return nil }
-        guard let data = store.read(account: memberId), let parts = SecretPayload.decode(data) else { return nil }
-        return BiometricSecrets(
-            personalSecretKey: KotlinByteArray(data: parts.personal),
-            adminSignSeed: parts.admin.map { KotlinByteArray(data: $0) }
-        )
+        let context = LAContext()
+        context.localizedFallbackTitle = "" // パスワードでの解錠は画面側に用意してある
+        context.localizedReason = reason // 評価済みの context が切れていて OS が改めて求める場合の文言
+        guard await authenticator.authenticate(reason: reason, context: context) == .success else { return nil }
+        // 評価済みの context を渡すので通常は画面が二重に出ない。OS が項目のアクセス制御で Face ID を確かめる。
+        // SecItemCopyMatching は OS の画面を待つ間スレッドを止めうるので、呼び出し元のスレッドの外で行う
+        let store = self.store
+        let read = await Task.detached { store.read(account: memberId, context: context) }.value
+        context.invalidate()
+        switch read {
+        case .data(let data):
+            guard let parts = SecretPayload.decode(data) else { return nil }
+            return BiometricSecrets(
+                personalSecretKey: KotlinByteArray(data: parts.personal),
+                adminSignSeed: parts.admin.map { KotlinByteArray(data: $0) }
+            )
+        case .invalidated:
+            invalidate(memberId: memberId)
+            return nil
+        case .cancelled, .failed:
+            return nil
+        }
     }
 
     func remove(memberId: String) {

@@ -1,4 +1,5 @@
 import GkxApp
+import LocalAuthentication
 import XCTest
 @testable import GilKaxa
 
@@ -11,14 +12,32 @@ private final class MockAuthenticator: BiometricAuthenticating {
     var authCount = 0
     func canEvaluate() -> Bool { enrolled }
     func domainState() -> Data? { enrolled ? domain : nil }
-    func authenticate(reason: String) async -> BiometricAuthResult { authCount += 1; return result }
+    var lastContext: LAContext?
+    func authenticate(reason: String, context: LAContext) async -> BiometricAuthResult {
+        authCount += 1
+        lastContext = context
+        return result
+    }
 }
 
+/// Keychain の代わり。`readOverride` で OS の応答(無効化・取り消し・不一致)を再現する。
 private final class MemoryStore: BiometricSecretStore {
     var items: [String: Data] = [:]
+    var writable = true
+    var readOverride: BiometricSecretRead?
+    var readContexts: [LAContext] = []
     func exists(account: String) -> Bool { items[account] != nil }
-    func write(_ data: Data, account: String) -> Bool { items[account] = data; return true }
-    func read(account: String) -> Data? { items[account] }
+    func write(_ data: Data, account: String) -> Bool {
+        items[account] = nil
+        guard writable else { return false }
+        items[account] = data
+        return true
+    }
+    func read(account: String, context: LAContext) -> BiometricSecretRead {
+        readContexts.append(context)
+        if let readOverride { return readOverride }
+        return items[account].map { .data($0) } ?? .invalidated
+    }
     func delete(account: String) { items[account] = nil }
 }
 
@@ -97,18 +116,69 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
         XCTAssertTrue(bio.isAvailable(memberId: member))
     }
 
-    func testEnrollmentChangeDuringPromptReturnsNil() async throws {
-        final class Flip: BiometricAuthenticating {
-            var domain = Data([1])
-            func canEvaluate() -> Bool { true }
-            func domainState() -> Data? { domain }
-            func authenticate(reason: String) async -> BiometricAuthResult { domain = Data([2]); return .success }
-        }
-        let auth = Flip(), store = MemoryStore()
-        let bio = FaceIDBiometricUnlock(authenticator: auth, store: store, defaults: defaults)
+    /// アプリ側の評価に使った LAContext を、そのまま Keychain の読み出しに渡す(OS の Face ID の画面を二重に出さない)。
+    func testEvaluatedContextIsPassedToKeychainRead() async throws {
+        let auth = MockAuthenticator(), store = MemoryStore()
+        let bio = make(auth, store)
         bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        _ = try await bio.load(memberId: member)
+        XCTAssertEqual(store.readContexts.count, 1)
+        XCTAssertTrue(store.readContexts.first === auth.lastContext)
+    }
+
+    /// アプリ側の評価が失敗・取り消しなら、Keychain を読みにいかない。
+    func testKeychainIsNotReadWhenEvaluationFails() async throws {
+        let auth = MockAuthenticator(), store = MemoryStore()
+        let bio = make(auth, store)
+        bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        auth.result = .cancelled
+        _ = try await bio.load(memberId: member)
+        XCTAssertTrue(store.readContexts.isEmpty)
+    }
+
+    /// アプリ側の評価が成功しても、OS(Keychain のアクセス制御)が拒めば鍵を返さない(evaluatePolicy をフックされた場合に相当)。
+    func testKeychainRefusalWinsOverAppSideSuccess() async throws {
+        for (r, keeps) in [(BiometricSecretRead.failed, true), (.cancelled, true)] {
+            let auth = MockAuthenticator(), store = MemoryStore()
+            let bio = make(auth, store)
+            bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+            store.readOverride = r
+            let s = try await bio.load(memberId: member)
+            XCTAssertNil(s, "\(r) では鍵を返さない")
+            XCTAssertEqual(store.exists(account: member), keeps, "\(r) では項目を残す(もう一度試せる)")
+            XCTAssertFalse(BiometricInvalidation.isInvalidated(memberId: member, defaults: defaults))
+        }
+    }
+
+    /// 生体の登録の変更で OS が項目を無効にした(errSecItemNotFound)ら、再設定が必要として記録する。
+    /// domainState の比較で気付けなかった場合(認証の最中に変わった等)も、OS の判定で止まる。
+    func testOSInvalidationFlagsReenrollAndPasswordResetupRestores() async throws {
+        let auth = MockAuthenticator(), store = MemoryStore()
+        let bio = make(auth, store)
+        bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        store.readOverride = .invalidated
         let s = try await bio.load(memberId: member)
         XCTAssertNil(s)
+        XCTAssertFalse(store.exists(account: member))
+        XCTAssertTrue(BiometricInvalidation.isInvalidated(memberId: member, defaults: defaults))
+        XCTAssertFalse(bio.isAvailable(memberId: member))
+        // パスワード + SK で解錠したあとの再設定(save)で戻る
+        store.readOverride = nil
+        bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        XCTAssertFalse(BiometricInvalidation.isInvalidated(memberId: member, defaults: defaults))
+        XCTAssertTrue(bio.isAvailable(memberId: member))
+        let again = try await bio.load(memberId: member)
+        XCTAssertEqual(again?.personalSecretKey.toData(), bytes(32).toData())
+    }
+
+    /// パスコードが無いなどで Keychain に守って置けなければ、生体の解錠は有効にならない。
+    func testSaveFailureLeavesBiometricsDisabled() {
+        let auth = MockAuthenticator(), store = MemoryStore()
+        store.writable = false
+        let bio = make(auth, store)
+        bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        XCTAssertFalse(store.exists(account: member))
+        XCTAssertFalse(bio.isAvailable(memberId: member))
     }
 
     func testPayloadRoundTripAndRejectsGarbage() {
@@ -120,14 +190,43 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
         XCTAssertNil(SecretPayload.decode(Data([1, 5, 1])))
     }
 
-    /// 実物の Keychain にも書き込み・読み出し・削除ができる(アプリをホストにした環境)。
-    func testKeychainSecretStoreRoundTrip() {
+    /// 実物の Keychain(アプリをホストにした環境)。項目に生体のアクセス制御(`WhenPasscodeSetThisDeviceOnly` + `.biometryCurrentSet`)が付く。
+    /// シミュレータの Keychain はアクセス制御を強制しない(Face ID なしでも読める)ので、強制されることは実機だけで確かめる(T52 #13)。
+    func testKeychainSecretStoreAttachesBiometryAccessControl() throws {
         let store = KeychainSecretStore(service: "app.gilkaxa.test.\(UUID().uuidString)")
+        defer { store.delete(account: "a") }
         XCTAssertFalse(store.exists(account: "a"))
-        XCTAssertTrue(store.write(Data([1, 2]), account: "a"))
-        XCTAssertEqual(store.read(account: "a"), Data([1, 2]))
+        guard store.write(Data([1, 2]), account: "a") else {
+            // パスコード・生体の登録が無い端末。アクセス制御なしで置かれていないこと(平文の項目が残らないこと)を確かめて終わる
+            XCTAssertFalse(store.exists(account: "a"), "保存できなければ項目を残さない")
+            return
+        }
+        XCTAssertTrue(store.exists(account: "a"), "属性の問い合わせは Face ID なしで通る")
+
+        // 属性: 保護クラスとアクセス制御が付いている
+        let silent = LAContext()
+        silent.interactionNotAllowed = true
+        var q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: store.service,
+            kSecAttrAccount as String: "a", kSecReturnAttributes as String: true,
+        ]
+        q[kSecUseAuthenticationContext as String] = silent
+        var out: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(q as CFDictionary, &out), errSecSuccess)
+        let attrs = out as? [String: Any]
+        XCTAssertEqual(attrs?[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly as String)
+        XCTAssertNotNil(attrs?[kSecAttrAccessControl as String], "アクセス制御が付いている")
+
+        // 上書きしても(消してから足す)アクセス制御は付いたまま、中身は新しい値
+        XCTAssertTrue(store.write(Data([3]), account: "a"))
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(store.read(account: "a", context: LAContext()), .data(Data([3])))
+        #else
+        // 実機: Face ID を評価していない context で画面も出させずに読む = SecItemCopyMatching を直接呼ぶのと同じ。中身は出ない
+        XCTAssertNotEqual(store.read(account: "a", context: silent), .data(Data([3])), "Face ID なしでは中身が出ない")
+        #endif
         store.delete(account: "a")
-        XCTAssertNil(store.read(account: "a"))
+        XCTAssertFalse(store.exists(account: "a"))
     }
 }
 
