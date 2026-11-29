@@ -6,9 +6,7 @@ struct PrivacyCoverView: View {
         ZStack {
             Theme.Palette.background.ignoresSafeArea()
             VStack(spacing: Theme.Spacing.m) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 44))
-                    .foregroundStyle(Theme.Palette.secondaryText)
+                HeroIcon(systemName: "lock.fill", color: Theme.Palette.secondaryText)
                 Text("GilKaxa")
                     .font(.title2.bold())
                     .foregroundStyle(Theme.Palette.primaryText)

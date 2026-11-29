@@ -13,6 +13,7 @@ struct ItemListContent: View {
     @EnvironmentObject private var router: AppRouter
     @StateObject private var model: ItemListViewModel
     @State private var showRestore = false
+    @State private var showNewItem = false
 
     init(model: ItemListViewModel) { _model = StateObject(wrappedValue: model) }
 
@@ -35,21 +36,21 @@ struct ItemListContent: View {
             }
             if model.showsPasswordReviewEntry {
                 Section {
-                    Button { router.push(.passwordReview) } label: { PasswordReviewEntry(count: model.passwordReviewCount) }
-                        .buttonStyle(.plain)
+                    NavigationLink(value: MainRoute.passwordReview) { PasswordReviewEntry(count: model.passwordReviewCount) }
                         .accessibilityIdentifier("items.passwordReview")
                 }
             }
             Section {
                 ForEach(rows) { item in
-                    Button { router.push(.itemDetail(id: item.itemId)) } label: { ItemRow(item: item) }
-                        .buttonStyle(.plain)
+                    NavigationLink(value: MainRoute.itemDetail(id: item.itemId)) { ItemRow(item: item) }
                         .accessibilityIdentifier("items.row.\(item.itemId)")
                 }
             }
         }
         .overlay {
-            if rows.isEmpty && !model.awaitingApproval {
+            if !model.loaded {
+                ProgressView().accessibilityIdentifier("items.loading")
+            } else if rows.isEmpty && !model.awaitingApproval {
                 if model.items.isEmpty {
                     ContentUnavailableView {
                         Label("アイテムがありません", systemImage: "key")
@@ -68,11 +69,14 @@ struct ItemListContent: View {
         .searchable(text: $model.query, prompt: "タイトル・URL・ユーザー名")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("追加", systemImage: "plus") { router.push(.itemEdit(id: nil)) }
+                Button("追加", systemImage: "plus") { showNewItem = true }
                     .accessibilityIdentifier("items.add")
             }
             // 管理者のみに表示する(一般メンバーには何も出ない)。T54 の入口。
             ToolbarItem(placement: .topBarLeading) { AdminEntryButton() }
+        }
+        .sheet(isPresented: $showNewItem, onDismiss: { model.reload() }) {
+            NavigationStack { ItemEditView(itemId: nil) }
         }
         .sheet(isPresented: $showRestore, onDismiss: { model.reload() }) {
             NavigationStack { RestoreMarkedListContent(model: model.makeRestoreModel()) }
@@ -84,12 +88,13 @@ struct ItemListContent: View {
 
 private struct ItemRow: View {
     let item: ItemSummary
+    @ScaledMetric private var iconWidth: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
             Image(systemName: item.kind.symbol)
                 .foregroundStyle(Theme.Palette.accent)
-                .frame(width: 28)
+                .frame(width: iconWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text(item.name).font(.body).foregroundStyle(Theme.Palette.primaryText)
@@ -97,7 +102,6 @@ private struct ItemRow: View {
             }
             Spacer(minLength: 0)
             Badges(item: item)
-            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(Theme.Palette.secondaryText)
         }
         .contentShape(Rectangle())
     }
@@ -120,15 +124,15 @@ struct Badges: View {
                     .accessibilityLabel("未送信").accessibilityIdentifier("items.badge.pending.\(item.itemId)")
             }
             if item.integrityWarning {
-                Image(systemName: "exclamationmark.shield.fill").foregroundStyle(Theme.Palette.danger)
+                Image(systemName: Theme.Symbol.securityWarning).foregroundStyle(Theme.Palette.danger)
                     .accessibilityLabel("改ざんの疑い").accessibilityIdentifier("items.badge.integrity.\(item.itemId)")
             }
             if item.restoreMarked {
-                Image(systemName: "clock.arrow.circlepath").foregroundStyle(Color(.systemOrange))
+                Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.Palette.warning)
                     .accessibilityLabel("復元前の版あり").accessibilityIdentifier("items.badge.restore.\(item.itemId)")
             }
             if item.issue != nil {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color(.systemOrange))
+                Image(systemName: Theme.Symbol.failure).foregroundStyle(Theme.Palette.warning)
                     .accessibilityLabel("開けません").accessibilityIdentifier("items.badge.issue.\(item.itemId)")
             }
         }

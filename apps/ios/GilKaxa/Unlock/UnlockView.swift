@@ -22,63 +22,64 @@ struct UnlockForm: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Theme.Spacing.l) {
-                header
-                if model.needsBiometricReenroll { reenrollNotice }
-                if model.canUseBiometrics { biometricButton }
-                if model.showsPasswordForm { passwordForm }
-                if let failure = model.failure {
-                    Text(failure.message)
+        Form {
+            Section { header }
+                .listRowBackground(Color.clear)
+            if model.needsBiometricReenroll { Section { reenrollNotice } }
+            if model.canUseBiometrics {
+                Section { biometricButton }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+            }
+            if model.showsPasswordForm { passwordSections }
+            if let failure = model.failure {
+                Section {
+                    Label(failure.message, systemImage: Theme.Symbol.failure)
                         .font(.footnote)
                         .foregroundStyle(Theme.Palette.danger)
-                        .multilineTextAlignment(.center)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(failure.message)
                         .accessibilityIdentifier("unlock.error")
                 }
-                if model.canUseBiometrics && !model.showsPasswordForm {
-                    Button("パスワードで解錠する") { model.revealPasswordForm() }
-                        .font(.footnote)
+            }
+            if model.canUseBiometrics && !model.showsPasswordForm {
+                Section {
+                    Button("パスワードで解錠") { model.revealPasswordForm() }
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .accessibilityIdentifier("unlock.usePassword")
                 }
+                .listRowBackground(Color.clear)
             }
-            .padding(Theme.Spacing.m)
-            .frame(maxWidth: 480)
-            .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Theme.Palette.groupedBackground)
         .task { await model.promptBiometricsOnAppear() }
         .accessibilityIdentifier("unlock.root")
     }
 
     private var header: some View {
         VStack(spacing: Theme.Spacing.s) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(Theme.Palette.accent)
-                .accessibilityHidden(true)
+            HeroIcon(systemName: "lock.fill")
             Text("ロック中")
                 .font(.title2.bold())
                 .foregroundStyle(Theme.Palette.primaryText)
+                .accessibilityAddTraits(.isHeader)
             Text("解錠して保管庫を開きます")
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.secondaryText)
         }
+        .frame(maxWidth: .infinity)
         .padding(.top, Theme.Spacing.l)
     }
 
     private var reenrollNotice: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            Label("Face ID の登録が変わりました", systemImage: "exclamationmark.triangle.fill")
+            Label("Face ID の登録が変わりました", systemImage: Theme.Symbol.failure)
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.Palette.primaryText)
             Text("安全のため、保存していた Face ID の鍵を消しました。マスターパスワードとシークレットキーで解錠すると、Face ID を設定し直せます。")
                 .font(.footnote)
                 .foregroundStyle(Theme.Palette.secondaryText)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.Spacing.m)
-        .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("unlock.reenrollNotice")
     }
@@ -91,41 +92,37 @@ struct UnlockForm: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
+        .controlSize(.large)
         .disabled(model.isWorking)
         .accessibilityIdentifier("unlock.biometric")
     }
 
-    private var passwordForm: some View {
-        VStack(spacing: Theme.Spacing.m) {
-            VStack(spacing: 0) {
-                SecureField("シークレットキー", text: $model.secretKey)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .font(.body.monospaced())
-                    .focused($focus, equals: .secretKey)
-                    .submitLabel(.next)
-                    .onSubmit { focus = .password }
-                    .padding(Theme.Spacing.m)
-                    .accessibilityIdentifier("unlock.secretKey")
-                Divider().overlay(Theme.Palette.separator)
-                SecureField("マスターパスワード", text: $model.masterPassword)
-                    .textContentType(.password)
-                    .focused($focus, equals: .password)
-                    .submitLabel(.go)
-                    .onSubmit { Task { await model.unlockWithPassword() } }
-                    .padding(Theme.Spacing.m)
-                    .accessibilityIdentifier("unlock.password")
-            }
-            .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 12))
-
+    @ViewBuilder private var passwordSections: some View {
+        Section {
+            SecureField("シークレットキー", text: $model.secretKey)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .font(.body.monospaced())
+                .focused($focus, equals: .secretKey)
+                .submitLabel(.next)
+                .onSubmit { focus = .password }
+                .accessibilityIdentifier("unlock.secretKey")
+            SecureField("マスターパスワード", text: $model.masterPassword)
+                .textContentType(.password)
+                .focused($focus, equals: .password)
+                .submitLabel(.go)
+                .onSubmit { Task { await model.unlockWithPassword() } }
+                .accessibilityIdentifier("unlock.password")
             if model.offersBiometricEnrollment {
-                Toggle("次回から Face ID で解錠する", isOn: $model.enableBiometrics)
-                    .font(.subheadline)
+                Toggle("次回から Face ID で解錠", isOn: $model.enableBiometrics)
                     .accessibilityIdentifier("unlock.enableBiometrics")
             }
-
+        }
+        Section {
             if model.canUseBiometrics { submitButton.buttonStyle(.bordered) } else { submitButton.buttonStyle(.borderedProminent) }
         }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 
     private var submitButton: some View {
@@ -137,7 +134,9 @@ struct UnlockForm: View {
             }
             .frame(maxWidth: .infinity, minHeight: 44)
         }
+        .controlSize(.large)
         .disabled(!model.canSubmitPassword)
+        .accessibilityLabel("解錠")
         .accessibilityIdentifier("unlock.submit")
     }
 }

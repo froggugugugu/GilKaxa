@@ -37,7 +37,7 @@ enum KitDocument {
             if let qr = qrImage(kit.connectQrPayload) {
                 let y = margin + ceil(bounds.height) + 24
                 qr.draw(in: CGRect(x: margin, y: y, width: 180, height: 180))
-                ("接続 QR(サーバーへの接続情報。新しい端末の登録・復旧で読み取ります)" as NSString)
+                ("サーバー接続 QR(新しい端末の登録・復旧で読み取ります)" as NSString)
                     .draw(in: CGRect(x: margin + 192, y: y, width: width - 192, height: 60), withAttributes: attrs)
             }
         }

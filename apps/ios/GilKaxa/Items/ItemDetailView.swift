@@ -40,7 +40,7 @@ struct ItemDetailContent: View {
                 }
             }
         }
-        .alert("エラー", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+        .alert("操作できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(model.errorMessage ?? "") }
         .confirmationDialog("このアイテムを削除しますか?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -66,7 +66,7 @@ struct ItemDetailContent: View {
         List {
             if d.summary.integrityWarning {
                 Section {
-                    Label("これより新しい版は検証に失敗したため使っていません。改ざんやすり替えの疑いがあります。表示しているのは、検証に通った直近の版です。", systemImage: "exclamationmark.shield.fill")
+                    Label("これより新しい版は検証に失敗したため使っていません。改ざんやすり替えの疑いがあります。表示しているのは、検証に通った直近の版です。", systemImage: Theme.Symbol.securityWarning)
                         .foregroundStyle(Theme.Palette.danger).font(.footnote)
                         .accessibilityIdentifier("detail.integrityWarning")
                 }
@@ -81,8 +81,9 @@ struct ItemDetailContent: View {
             }
             if let issue = d.summary.issue, d.draft == nil {
                 Section {
-                    Label(issue.message, systemImage: "exclamationmark.triangle")
-                        .font(.footnote).foregroundStyle(Color(.systemOrange))
+                    Label(issue.message, systemImage: Theme.Symbol.failure)
+                        .font(.footnote).foregroundStyle(Theme.Palette.warning)
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("detail.issue")
                 }
             }
@@ -159,7 +160,7 @@ struct ItemHistoryView: View {
                     }
                     Text(model.updatedByText(for: v)).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
                     if let issue = v.issue {
-                        Text(issue.message).font(.footnote).foregroundStyle(Color(.systemOrange))
+                        Text(issue.message).font(.footnote).foregroundStyle(Theme.Palette.warning)
                     }
                     if let d = v.draft {
                         ForEach(ItemDisplayFormatter.fields(d, revealSecrets: false)) { f in
@@ -168,7 +169,8 @@ struct ItemHistoryView: View {
                     }
                     if v.draft != nil, v.id != model.history.first?.id {
                         Button("この版を新しい版として保存") { restoring = v }
-                            .font(.footnote)
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
                             .accessibilityIdentifier("history.restore.\(v.version)")
                     }
                 }
@@ -177,7 +179,7 @@ struct ItemHistoryView: View {
         }
         .navigationTitle("履歴")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("閉じる") { dismiss() } } }
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
         .alert("この版を新しい版として保存しますか?", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), presenting: restoring) { v in
             Button("保存") { _ = model.restore(v); restoring = nil }
                 .accessibilityIdentifier("history.restore.confirm")

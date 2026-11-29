@@ -33,10 +33,11 @@ struct AdminHomeView: View {
         List {
             if case .failed(let e) = model.loadState {
                 Section {
-                    Label(e.message, systemImage: "exclamationmark.triangle")
+                    Label(e.message, systemImage: Theme.Symbol.failure)
                         .foregroundStyle(Theme.Palette.danger)
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(AdminID.loadError)
-                    Button("再読み込み", systemImage: "arrow.clockwise") { Task { await model.reload() } }
+                    Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload() } }
                 }
             }
             pendingSection
@@ -60,14 +61,15 @@ struct AdminHomeView: View {
             } header: {
                 Text("サーバーの復元")
             } footer: {
-                Text("サーバーをバックアップから復元したあとに、管理者が1回だけ行います。")
+                Text("サーバーをバックアップから復元したあとに、管理者が 1 回だけ行います。")
             }
         }
         .navigationTitle("管理")
+        .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier(AdminID.root)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("再読み込み", systemImage: "arrow.clockwise") { Task { await model.reload() } }
+                Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload() } }
                     .disabled(model.loadState == .loading)
                     .accessibilityIdentifier(AdminID.refresh)
             }
@@ -81,7 +83,7 @@ struct AdminHomeView: View {
             titleVisibility: .visible,
             presenting: model.revokeCandidate
         ) { device in
-            Button("無効化する", role: .destructive) { Task { await model.confirmRevoke(device) } }
+            Button("無効化", role: .destructive) { Task { await model.confirmRevoke(device) } }
                 .accessibilityIdentifier(AdminID.revokeConfirm)
             Button("キャンセル", role: .cancel) {}
                 .accessibilityIdentifier(AdminID.revokeCancel)
@@ -130,7 +132,7 @@ struct AdminHomeView: View {
                     .accessibilityIdentifier(AdminID.pendingRow(m.id))
                 }
             } header: {
-                Label("承認待ち \(model.pending.count) 人", systemImage: "exclamationmark.circle.fill")
+                Label("承認待ち \(model.pending.count) 人", systemImage: "person.badge.clock.fill")
                     .foregroundStyle(Theme.Palette.accent)
                     .accessibilityIdentifier(AdminID.pendingSection)
             }
@@ -141,8 +143,9 @@ struct AdminHomeView: View {
     private var recoverySection: some View {
         Section {
             if let e = model.recoveryError {
-                Label("直近の復旧を読めませんでした: \(e.message)", systemImage: "exclamationmark.triangle")
+                Label("直近の復旧を読めませんでした: \(e.message)", systemImage: Theme.Symbol.failure)
                     .foregroundStyle(Theme.Palette.danger)
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier(AdminID.recoveryError)
             } else if model.recoveries.isEmpty {
                 Text("復旧の記録はありません").foregroundStyle(Theme.Palette.secondaryText)
@@ -198,12 +201,12 @@ private struct DeviceRow: View {
                 }
                 Text(subtitle).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
                 if !device.active {
-                    Label("無効化済み", systemImage: "nosign").font(.footnote).foregroundStyle(Theme.Palette.danger)
+                    Label("無効化済み", systemImage: Theme.Symbol.deviceRevoked).font(.footnote).foregroundStyle(Theme.Palette.danger)
                 }
             }
             Spacer(minLength: Theme.Spacing.s)
             if revoking {
-                ProgressView()
+                ProgressView().accessibilityLabel("無効化しています")
             } else if device.active && !device.isThisDevice {
                 // 自分の端末は無効化させない(押すと自分が締め出される。HIG 点検 2026-11-29)
                 Button("無効化", role: .destructive, action: onRevoke)

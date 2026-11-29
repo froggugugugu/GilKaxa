@@ -23,6 +23,8 @@ final class ItemListViewModel: ObservableObject {
     @Published private(set) var passwordReviewCount = 0
     /// 同期の状態が承認待ち(`AwaitingApproval`)。導入のあと解錠中に移ってからも、承認されるまで一覧の上部に案内を出し続ける。
     @Published private(set) var awaitingApproval = false
+    /// 一度でも読み込んだか(読み込む前は空状態ではなく読み込み中を出す)。
+    @Published private(set) var loaded = false
 
     private let gateway: ItemsGateway
     private let source: SyncStatusSource?
@@ -49,6 +51,7 @@ final class ItemListViewModel: ObservableObject {
         items = gateway.list().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         restoreMarkedCount = gateway.restoreMarkedItems().count
         passwordReviewCount = gateway.passwordChangeReview().count
+        loaded = true
     }
 
     /// 検索中は一覧の上の入口を隠す(検索の結果だけを見せる)。
@@ -169,8 +172,12 @@ final class ItemEditViewModel: ObservableObject {
 
     let itemId: String?
     private let gateway: ItemsGateway
+    /// 読み込んだ(新規なら空の)内容。変更の有無の判定に使う。
+    private var original: ItemDraft
 
     var isNew: Bool { itemId == nil }
+    /// 保存していない変更がある(閉じるときに破棄の確認を出す)。
+    var hasChanges: Bool { draft != original }
     /// 保存先(既定は個人保管庫。M1 は個人保管庫のみ)。
     let destinationName = "個人保管庫"
 
@@ -178,6 +185,7 @@ final class ItemEditViewModel: ObservableObject {
         self.itemId = itemId
         self.gateway = gateway
         self.draft = ItemDraft(kind: .login)
+        self.original = ItemDraft(kind: .login)
         if itemId == nil { loaded = true }
     }
 
@@ -191,6 +199,7 @@ final class ItemEditViewModel: ObservableObject {
         }
         if let draft = d.draft {
             self.draft = draft
+            self.original = draft
         } else {
             failure = d.summary.issue?.message ?? ItemReadIssue.invalidContent.message
         }

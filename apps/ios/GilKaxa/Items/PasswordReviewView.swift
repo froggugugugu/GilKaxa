@@ -26,8 +26,7 @@ struct PasswordReviewContent: View {
             }
             Section("個人保管庫のログイン(\(model.items.count) 件)") {
                 ForEach(model.items) { item in
-                    Button { router.push(.itemDetail(id: item.itemId)) } label: { PasswordReviewRow(item: item) }
-                        .buttonStyle(.plain)
+                    NavigationLink(value: MainRoute.itemDetail(id: item.itemId)) { PasswordReviewRow(item: item) }
                         .accessibilityIdentifier("passwordReview.row.\(item.itemId)")
                 }
             }
@@ -52,19 +51,19 @@ struct PasswordReviewContent: View {
 /// 一覧の上部の入口(件数が 0 のときは出さない)。
 struct PasswordReviewEntry: View {
     let count: Int
+    @ScaledMetric private var iconWidth: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
-            Image(systemName: "exclamationmark.shield")
+            Image(systemName: Theme.Symbol.securityWarning)
                 .foregroundStyle(Theme.Palette.accent)
-                .frame(width: 28)
+                .frame(width: iconWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text("\(PasswordReviewText.title)(\(count) 件)").font(.body).foregroundStyle(Theme.Palette.primaryText)
                 Text("端末をなくしたとき・無効化されたときに確認します").font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(Theme.Palette.secondaryText)
         }
         .contentShape(Rectangle())
     }
@@ -72,19 +71,19 @@ struct PasswordReviewEntry: View {
 
 private struct PasswordReviewRow: View {
     let item: PasswordReviewModel
+    @ScaledMetric private var iconWidth: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
             Image(systemName: ItemKind.login.symbol)
                 .foregroundStyle(Theme.Palette.accent)
-                .frame(width: 28)
+                .frame(width: iconWidth)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text(item.name).font(.body).foregroundStyle(Theme.Palette.primaryText)
                 if let sub = subtitle { Text(sub).font(.footnote).foregroundStyle(Theme.Palette.secondaryText) }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(Theme.Palette.secondaryText)
         }
         .contentShape(Rectangle())
     }

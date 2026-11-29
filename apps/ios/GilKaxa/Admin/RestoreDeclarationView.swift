@@ -33,13 +33,11 @@ struct RestoreDeclarationView: View {
 
     private func unavailable(_ e: AdminFailure) -> some View {
         VStack(spacing: Theme.Spacing.m) {
-            Image(systemName: e.isSecurityWarning ? "exclamationmark.octagon.fill" : "info.circle")
-                .font(.system(size: 48))
-                .foregroundStyle(e.isSecurityWarning ? Theme.Palette.danger : Theme.Palette.secondaryText)
-                .accessibilityHidden(true)
+            HeroIcon(systemName: e.isSecurityWarning ? Theme.Symbol.securityWarning : "info.circle",
+                     color: e.isSecurityWarning ? Theme.Palette.danger : Theme.Palette.secondaryText)
             Text(e.message).multilineTextAlignment(.center)
                 .accessibilityIdentifier(AdminID.restoreUnavailable)
-            Button("もう一度確認する") { Task { await model.prepare() } }
+            Button("再試行") { Task { await model.prepare() } }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier(AdminID.restoreRetry)
         }
@@ -109,7 +107,7 @@ struct RestoreDeclarationView: View {
 
             if let e = model.error {
                 Section {
-                    Label(e.message, systemImage: e.isSecurityWarning ? "exclamationmark.octagon.fill" : "exclamationmark.triangle")
+                    Label(e.message, systemImage: e.isSecurityWarning ? Theme.Symbol.securityWarning : Theme.Symbol.failure)
                         .foregroundStyle(Theme.Palette.danger)
                         .accessibilityIdentifier(AdminID.restoreError)
                 }
@@ -126,6 +124,7 @@ struct RestoreDeclarationView: View {
                         Spacer()
                     }
                 }
+                .accessibilityLabel("復元を宣言する")
                 .disabled(!model.canDeclare)
                 .accessibilityIdentifier(AdminID.restoreDeclare)
             } footer: {
@@ -139,7 +138,7 @@ struct RestoreDeclarationView: View {
         var missing: [String] = []
         if !model.codeComplete { missing.append("確認コード(16 文字)の入力") }
         if !model.allChecked { missing.append("確認項目のチェック") }
-        return missing.isEmpty ? "宣言すると、管理者の署名で登録され、この端末も1回同期します。" : "あと必要なもの: " + missing.joined(separator: "、")
+        return missing.isEmpty ? "宣言すると、管理者の署名で登録され、この端末も1 回同期します。" : "あと必要なもの: " + missing.joined(separator: "、")
     }
 
     @ViewBuilder private func lossRow(_ loss: RestoreLossInfo) -> some View {
@@ -212,11 +211,11 @@ private struct CheckboxToggleStyle: ToggleStyle {
 private extension RestoreDeclarationView {
     func done(_ outcome: RestoreOutcome) -> some View {
         VStack(spacing: Theme.Spacing.m) {
-            Image(systemName: "checkmark.seal.fill").font(.system(size: 56)).foregroundStyle(Theme.Palette.accent)
-                .accessibilityHidden(true)
+            HeroIcon(systemName: Theme.Symbol.verified)
             Text("復元を宣言しました").font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(AdminID.restoreDone)
-            Text("宣言時刻: " + outcome.declaredAt.formatted(date: .abbreviated, time: .standard))
+            Text("宣言時刻: " + outcome.declaredAt.formatted(date: .abbreviated, time: .shortened))
                 .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
             Text(outcome.syncedThisDevice ? "この端末も同期して、宣言を受け入れました。" : "この端末の同期は、次の同期で行われます。")
             Text("家族の端末は、次の同期で自動的に宣言を受け入れて同期を再開します。確認項目で読んだ管理操作(端末の無効化など)のやり直しを忘れずに行ってください。")

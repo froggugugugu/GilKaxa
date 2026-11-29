@@ -24,7 +24,7 @@ struct ApprovalView: View {
             }
             if let e = model.error {
                 Section {
-                    Label(e.message, systemImage: e.isSecurityWarning ? "exclamationmark.octagon.fill" : "exclamationmark.triangle")
+                    Label(e.message, systemImage: e.isSecurityWarning ? Theme.Symbol.securityWarning : Theme.Symbol.failure)
                         .foregroundStyle(Theme.Palette.danger)
                         .accessibilityIdentifier(e.isSecurityWarning ? AdminID.approvalWarning : AdminID.approvalError)
                     if model.stale {
@@ -34,7 +34,7 @@ struct ApprovalView: View {
             }
             if model.approved {
                 Section {
-                    Label("承認しました", systemImage: "checkmark.seal.fill").font(.headline)
+                    Label("承認しました", systemImage: Theme.Symbol.verified).font(.headline)
                         .accessibilityIdentifier(AdminID.approvalDone)
                     Button("一覧に戻る") { onFinished(); dismiss() }
                 }
@@ -52,6 +52,7 @@ struct ApprovalView: View {
                             Spacer()
                         }
                     }
+                    .accessibilityLabel("このメンバーを承認する")
                     .disabled(!model.canApprove)
                     .accessibilityIdentifier(AdminID.approvalApprove)
                 } footer: {

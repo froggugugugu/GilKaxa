@@ -10,10 +10,6 @@ struct RestoreMarkedListContent: View {
 
     var body: some View {
         List {
-            if model.items.isEmpty {
-                Text("確認が必要なアイテムはありません").foregroundStyle(Theme.Palette.secondaryText)
-                    .accessibilityIdentifier("restore.empty")
-            }
             ForEach(model.items) { m in
                 Section {
                     Text("現在の版: " + (m.current?.name ?? "なし(削除済み)")).font(.subheadline)
@@ -22,8 +18,9 @@ struct RestoreMarkedListContent: View {
                             Text("復元前の版 \(p.version.version)").font(.subheadline.weight(.semibold))
                             Text(UpdatedByText.text(author: p.version.authorMember, currentMemberId: model.currentMemberId, at: p.version.updatedAt, pending: false))
                                 .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
-                            Button(p.version.deleted ? "削除として送る" : "この版を新しい版として送る") { model.restore(orphanId: p.orphanId) }
-                                .font(.footnote)
+                            Button(p.version.deleted ? "削除として保存" : "この版を新しい版として保存") { model.restore(orphanId: p.orphanId) }
+                                .font(.subheadline)
+                                .frame(minHeight: 44)
                                 .accessibilityIdentifier("restore.send.\(p.orphanId)")
                         }
                     }
@@ -32,15 +29,21 @@ struct RestoreMarkedListContent: View {
                 } header: { Text(m.current?.name ?? m.itemId) }
             }
         }
+        .overlay {
+            if model.items.isEmpty {
+                ContentUnavailableView("確認が必要なアイテムはありません", systemImage: Theme.Symbol.done)
+                    .accessibilityIdentifier("restore.empty")
+            }
+        }
         .navigationTitle("復元前の版")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("閉じる") { dismiss() } } }
-        .alert("復元前の版を消しますか?", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), presenting: keeping) { m in
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
+        .confirmationDialog("復元前の版を消しますか?", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }), titleVisibility: .visible, presenting: keeping) { m in
             Button("復元前の版を消す", role: .destructive) { model.keepCurrent(itemId: m.itemId); keeping = nil }
                 .accessibilityIdentifier("restore.keep.confirm")
             Button("キャンセル", role: .cancel) { keeping = nil }
         } message: { _ in Text("復元前の版は端末から消え、元に戻せません。") }
-        .alert("エラー", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+        .alert("操作できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(model.errorMessage ?? "") }
         .onAppear { model.reload() }

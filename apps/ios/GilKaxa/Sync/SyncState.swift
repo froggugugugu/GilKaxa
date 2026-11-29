@@ -71,13 +71,13 @@ struct SyncPresentation: Equatable {
             return .init(tone: .info, symbol: "arrow.triangle.2.circlepath", barText: "同期中…", title: "同期しています",
                          message: "サーバーと変更をやり取りしています。", canSyncNow: false)
         case .idle(let last):
-            return .init(tone: .ok, symbol: "checkmark.circle", barText: "同期済み", title: "同期済み",
+            return .init(tone: .ok, symbol: Theme.Symbol.done, barText: "同期済み", title: "同期済み",
                          message: "最後の同期: \(time(last))。送れていない変更はありません。", canSyncNow: true)
         case .incomplete(let last, let rejected, let deferred):
             var parts: [String] = []
             if rejected > 0 { parts.append("サーバーに拒否された変更が \(rejected) 件(再送か破棄を選べます)") }
             if deferred > 0 { parts.append("次回に回した変更が \(deferred) 件") }
-            return .init(tone: .warning, symbol: "exclamationmark.triangle", barText: "一部が未送信", title: "一部の変更が送れていません",
+            return .init(tone: .warning, symbol: Theme.Symbol.failure, barText: "一部が未送信", title: "一部の変更が送れていません",
                          message: "最後の同期: \(time(last))。" + parts.joined(separator: "、") + "。", canSyncNow: true)
         case .offline:
             return .init(tone: .warning, symbol: "wifi.slash", barText: "オフライン — オフラインでも使えます", title: "オフライン",
@@ -86,23 +86,23 @@ struct SyncPresentation: Equatable {
             return .init(tone: .warning, symbol: "hourglass", barText: "承認待ち", title: "管理者の承認を待っています",
                          message: "この端末はまだ承認されていません。変更はこの端末に残り、承認後の同期で送られます。管理者に承認を依頼してください。", canSyncNow: true)
         case .memberDisabled:
-            return .init(tone: .error, symbol: "person.fill.xmark", barText: "無効化されています", title: "この端末は無効化されています",
-                         message: "管理者がこの端末(メンバー)を無効にしました。変更は端末に残りますが、再び有効になるまで同期されません。", canSyncNow: true)
+            return .init(tone: .error, symbol: Theme.Symbol.memberDisabled, barText: "メンバーが無効です", title: "このメンバーは無効にされています",
+                         message: "管理者があなた(このメンバー)を無効にしました。変更は端末に残りますが、再び有効になるまで同期されません。", canSyncNow: true)
         case .updateRequired(let serverIsTooOld, let serverProto, let minProto):
             if serverIsTooOld {
-                return .init(tone: .error, symbol: "exclamationmark.octagon", barText: "サーバーの更新が必要", title: "サーバーの更新が必要です",
+                return .init(tone: .error, symbol: Theme.Symbol.failure, barText: "サーバーの更新が必要", title: "サーバーの更新が必要です",
                              message: "このアプリはサーバーより新しい通信規約を使っています(サーバー: \(serverProto))。サーバーを更新してください。同期は止まっていますが、端末内の閲覧・編集は続けられます。", canSyncNow: true)
             }
-            return .init(tone: .error, symbol: "exclamationmark.octagon", barText: "アプリの更新が必要", title: "アプリの更新が必要です",
+            return .init(tone: .error, symbol: Theme.Symbol.failure, barText: "アプリの更新が必要", title: "アプリの更新が必要です",
                          message: "サーバーはこのアプリより新しい通信規約(\(minProto) 以上)を求めています。アプリを更新してください。同期は止まっていますが、端末内の閲覧・編集は続けられます。", canSyncNow: true)
         case .tlsPinMismatch:
             return .init(tone: .error, symbol: "lock.trianglebadge.exclamationmark", barText: "接続先の指紋が一致しません", title: "接続先の指紋が一致しません",
                          message: "サーバーの証明書の指紋が、導入時に固定したものと違うため、通信を止めました。なりすましの可能性があります。管理者に確認してください(自動では再試行しません)。", canSyncNow: false)
         case .authFailed(let code):
-            return .init(tone: .error, symbol: "key.slash", barText: "認証に失敗しました", title: "認証に失敗しました",
+            return .init(tone: .error, symbol: "person.badge.key", barText: "認証に失敗しました", title: "認証に失敗しました",
                          message: "サーバーがこの端末の署名を受け付けませんでした(\(code))。端末の時刻が大きくずれていないか確認し、直らなければ管理者に連絡してください。", canSyncNow: true)
         case .deviceRevoked:
-            return .init(tone: .error, symbol: "iphone.slash", barText: "この端末は無効化されました", title: "この端末は無効化されました",
+            return .init(tone: .error, symbol: Theme.Symbol.deviceRevoked, barText: "この端末は無効化されました", title: "この端末は無効化されました",
                          message: "この端末は管理者によって無効化されました。管理者に連絡して、再度招待を受けてください。端末に保存した内容は閲覧できますが、変更はサーバーに送られません。", canSyncNow: false)
         case .rollbackSuspected(let kind, _):
             return .init(tone: .error, symbol: "arrow.uturn.backward.circle", barText: "巻き戻しの疑い", title: "サーバーの巻き戻しの疑い",
@@ -111,7 +111,7 @@ struct SyncPresentation: Equatable {
             return .init(tone: .warning, symbol: "clock.arrow.circlepath", barText: "復元の確認待ち", title: "サーバーの復元の確認待ち",
                          message: "サーバーが復元されたようです。管理者の復元の宣言が登録されるまで同期を止めています。閲覧・編集は続けられ、変更はこの端末に溜まります。", canSyncNow: true)
         case .failed:
-            return .init(tone: .error, symbol: "xmark.octagon", barText: "同期に失敗しました", title: "同期に失敗しました",
+            return .init(tone: .error, symbol: Theme.Symbol.failure, barText: "同期に失敗しました", title: "同期に失敗しました",
                          message: "予期しないエラーで同期できませんでした。しばらくしてからやり直し、直らなければ管理者に連絡してください。", canSyncNow: true)
         }
     }

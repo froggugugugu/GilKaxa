@@ -24,7 +24,7 @@ enum KitAccessMode: String, Identifiable {
 /// キットの入口の口。本番は `AppSetup` を包む。テストは差し替える。
 @MainActor
 protocol KitAccessBackend: AnyObject {
-    /// 接続情報 QR として解釈できればサーバーの URL(表示用)。通信しない。
+    /// サーバー接続 QR として解釈できればサーバーの URL(表示用)。通信しない。
     func serverUrl(ofConnectQr text: String) -> String?
     func enroll(connectQr: String, secretKey: String, masterPassword: String, deviceName: String) async -> OnboardingFailure?
     func recover(connectQr: String, secretKey: String, recoveryCode: String, newPassword: String, deviceName: String) async -> OnboardingFailure?
@@ -79,7 +79,7 @@ final class KitAccessViewModel: ObservableObject {
     @Published var passwordConfirm = ""
     @Published var deviceName: String
     #if DEBUG
-    /// DEBUG のテスト用: 接続情報 QR の文字列を貼る欄(本番ビルドには無い)。
+    /// DEBUG のテスト用: サーバー接続 QR の文字列を貼る欄(本番ビルドには無い)。
     @Published var pastedQr = ""
     #endif
 
@@ -114,7 +114,7 @@ final class KitAccessViewModel: ObservableObject {
         rejectedCode = nil
     }
 
-    /// カメラまたは(DEBUG の)貼り付けから届いた文字列。接続情報 QR なら次の入力へ進む。
+    /// カメラまたは(DEBUG の)貼り付けから届いた文字列。サーバー接続 QR なら次の入力へ進む。
     func handleScannedCode(_ text: String) {
         guard connectQr == nil, !isBusy, text != rejectedCode else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -187,74 +187,74 @@ struct KitAccessContent: View {
     @State private var camera: CameraStatus = .checking
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("キャンセル", action: onCancel)
-                    .disabled(model.isBusy || model.succeeded)
-                    .accessibilityIdentifier("kitAccess.cancel")
-                Spacer()
-                Text(model.mode.title).font(.headline).foregroundStyle(Theme.Palette.primaryText)
-                    .accessibilityIdentifier("kitAccess.title")
-                Spacer()
-            }
-            .padding(.horizontal, Theme.Spacing.m)
-            .padding(.vertical, Theme.Spacing.s)
-            .frame(minHeight: 44)
-            .background(Theme.Palette.background)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                    if let f = model.failure { FailureBanner(failure: f, kit: true) { model.dismissFailure() } }
-                    if model.connectQr == nil { scanStep } else { formStep }
+        NavigationStack {
+            Form {
+                if let f = model.failure {
+                    Section { FailureBanner(failure: f, kit: true) { model.dismissFailure() } }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
                 }
-                .padding(Theme.Spacing.m)
+                if model.connectQr == nil { scanSections } else { formSections }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル", action: onCancel)
+                        .disabled(model.isBusy || model.succeeded)
+                        .accessibilityIdentifier("kitAccess.cancel")
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(model.mode.title).font(.headline).foregroundStyle(Theme.Palette.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("kitAccess.title")
+                }
             }
         }
-        .background(Theme.Palette.groupedBackground)
         .overlay {
             if model.isBusy { BusyOverlay() }
-            if model.succeeded { ProgressView("解錠しています…").accessibilityIdentifier("kitAccess.succeeded") }
+            if model.succeeded { BusyOverlay(text: "解錠しています…").accessibilityIdentifier("kitAccess.succeeded") }
         }
     }
 
     // MARK: 1. キットの QR
 
-    private var scanStep: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("キットの「サーバー接続 QR」を読み取る").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
-                .accessibilityAddTraits(.isHeader)
-            Text(scanHint).font(.body).foregroundStyle(Theme.Palette.secondaryText)
+    @ViewBuilder private var scanSections: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                Text("サーバー接続 QR を読み取る").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+                Text(scanHint).font(.body).foregroundStyle(Theme.Palette.secondaryText)
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
+        Section {
             scanner
                 .frame(height: 280)
                 .frame(maxWidth: .infinity)
-                .background(Theme.Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .accessibilityLabel("キットの QR の読み取り枠")
+                .accessibilityLabel("サーバー接続 QR の読み取り枠")
                 .accessibilityIdentifier("kitAccess.scanner")
-            #if DEBUG
-            VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                Text("テスト用(DEBUG ビルドのみ)").font(.caption.bold()).foregroundStyle(Theme.Palette.secondaryText)
-                TextField("接続情報 QR の文字列を貼り付け", text: $model.pastedQr, axis: .vertical)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(Theme.Spacing.s)
-                    .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityIdentifier("kitAccess.debug.qrText")
-                Button("この QR を使う") { model.handleScannedCode(model.pastedQr) }
-                    .buttonStyle(.bordered)
-                    .disabled(model.pastedQr.isEmpty)
-                    .accessibilityIdentifier("kitAccess.debug.qrSubmit")
-            }
-            #endif
         }
+        .listRowInsets(EdgeInsets())
+        #if DEBUG
+        Section("テスト用(DEBUG ビルドのみ)") {
+            TextField("サーバー接続 QR の文字列を貼り付け", text: $model.pastedQr, axis: .vertical)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("kitAccess.debug.qrText")
+            Button("この QR を使う") { model.handleScannedCode(model.pastedQr) }
+                .disabled(model.pastedQr.isEmpty)
+                .accessibilityIdentifier("kitAccess.debug.qrSubmit")
+        }
+        #endif
     }
 
     private var scanHint: String {
         switch model.mode {
         case .newDevice:
-            return "マスターパスワードを覚えている場合の手順です。印刷したリカバリーキットの QR にカメラを向けてください。サーバーの URL は入力しません。"
+            return "マスターパスワードを覚えている場合の手順です。印刷したリカバリーキットのサーバー接続 QR にカメラを向けてください。サーバーの URL は入力しません。"
         case .recover:
-            return "印刷したリカバリーキットの QR にカメラを向けてください。復旧には、キットのシークレットキーと復旧コードが要ります。管理者の承認は要りませんが、復旧したことは管理者の画面に記録されます。"
+            return "印刷したリカバリーキットのサーバー接続 QR にカメラを向けてください。復旧には、キットのシークレットキーと復旧コードが要ります。管理者の承認は要りませんが、復旧したことは管理者の画面に記録されます。"
         }
     }
 
@@ -275,58 +275,69 @@ struct KitAccessContent: View {
 
     // MARK: 2. キットの値とパスワード
 
-    private var formStep: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("接続先: \(model.serverHost)").font(.subheadline).foregroundStyle(Theme.Palette.secondaryText)
+    @ViewBuilder private var formSections: some View {
+        Section {
+            Text("接続先: \(model.serverHost)").foregroundStyle(Theme.Palette.primaryText)
                 .accessibilityIdentifier("kitAccess.serverHost")
-            Text("接続先の指紋は、登録のときにキットの値と照合します。一致しなければ接続を中止します。")
-                .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
             Button("QR を読み直す") { model.rescan() }
                 .disabled(model.isBusy || model.succeeded)
                 .accessibilityIdentifier("kitAccess.rescan")
+        } footer: {
+            Text("接続先の指紋は、登録のときにキットの値と照合します。一致しなければ接続を中止します。")
+        }
 
-            secretField("シークレットキー(キットの表記どおり)", text: $model.secretKey, id: "kitAccess.secretKey")
+        Section {
+            secretField("シークレットキー", text: $model.secretKey, id: "kitAccess.secretKey")
             if model.mode == .recover {
-                secretField("復旧コード(キットの表記どおり)", text: $model.recoveryCode, id: "kitAccess.recoveryCode")
+                secretField("復旧コード", text: $model.recoveryCode, id: "kitAccess.recoveryCode")
             }
-            plainField("この端末の名前", text: $model.deviceName, id: "kitAccess.deviceName")
+        } header: {
+            Text("リカバリーキット")
+        } footer: {
+            Text("キットの表記どおりに入力してください(ハイフンは省いてもかまいません)。最後の 1 文字は確認用の記号で、* ~ $ = U のこともあります。")
+        }
 
+        Section {
+            TextField("この端末の名前", text: $model.deviceName)
+                .accessibilityIdentifier("kitAccess.deviceName")
+        }
+
+        Section {
+            SecureField(model.mode == .recover ? "新しいマスターパスワード" : "マスターパスワード", text: $model.password)
+                .textContentType(model.mode == .recover ? .newPassword : .password)
+                .accessibilityIdentifier("kitAccess.password")
+            if model.needsConfirm {
+                SecureField("もう一度入力(確認)", text: $model.passwordConfirm)
+                    .textContentType(.newPassword)
+                    .accessibilityIdentifier("kitAccess.passwordConfirm")
+            }
+        } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                SecureField(model.mode == .recover ? "新しいマスターパスワード" : "マスターパスワード", text: $model.password)
-                    .textContentType(model.mode == .recover ? .newPassword : .password)
-                    .padding(Theme.Spacing.s)
-                    .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityIdentifier("kitAccess.password")
                 if model.mode == .recover {
                     Text("強度の目安: \(model.strength.label)。\(model.strength.hint)")
-                        .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
                         .accessibilityIdentifier("kitAccess.strength")
                 }
-            }
-            if model.needsConfirm {
-                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                    SecureField("もう一度入力(確認)", text: $model.passwordConfirm)
-                        .textContentType(.newPassword)
-                        .padding(Theme.Spacing.s)
-                        .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                        .accessibilityIdentifier("kitAccess.passwordConfirm")
-                    if !model.passwordConfirm.isEmpty && !model.passwordsMatch {
-                        Text("確認用の入力が一致しません。").font(.footnote).foregroundStyle(Theme.Palette.danger)
-                            .accessibilityIdentifier("kitAccess.passwordMismatch")
-                    }
+                if model.needsConfirm && !model.passwordConfirm.isEmpty && !model.passwordsMatch {
+                    Text("確認用の入力が一致しません。").foregroundStyle(Theme.Palette.danger)
+                        .accessibilityIdentifier("kitAccess.passwordMismatch")
                 }
-                Text("復旧すると、古いマスターパスワードは使えなくなります。他の端末でも、次の解錠から新しいパスワードを使います。")
-                    .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                if model.needsConfirm {
+                    Text("復旧すると、古いマスターパスワードは使えなくなります。他の端末でも、次の解錠から新しいパスワードを使います。")
+                }
             }
+        }
 
+        Section {
             Button { Task { await model.submit() } } label: {
-                Text(model.mode == .recover ? "復旧する" : "この端末を登録する").frame(maxWidth: .infinity)
+                Text(model.mode == .recover ? "復旧する" : "この端末を登録する").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!model.canSubmit)
             .accessibilityIdentifier("kitAccess.submit")
         }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 
     private func secretField(_ title: String, text: Binding<String>, id: String) -> some View {
@@ -334,15 +345,6 @@ struct KitAccessContent: View {
             .textInputAutocapitalization(.characters)
             .autocorrectionDisabled()
             .font(.body.monospaced())
-            .padding(Theme.Spacing.s)
-            .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityIdentifier(id)
-    }
-
-    private func plainField(_ title: String, text: Binding<String>, id: String) -> some View {
-        TextField(title, text: text)
-            .padding(Theme.Spacing.s)
-            .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityIdentifier(id)
     }
 }

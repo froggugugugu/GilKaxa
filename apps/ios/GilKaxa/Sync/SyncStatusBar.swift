@@ -3,9 +3,9 @@ import SwiftUI
 extension SyncTone {
     var color: Color {
         switch self {
-        case .ok: return Color(.systemGreen)
+        case .ok: return Theme.Palette.success
         case .info: return Theme.Palette.secondaryText
-        case .warning: return Color(.systemOrange)
+        case .warning: return Theme.Palette.warning
         case .error: return Theme.Palette.danger
         }
     }
@@ -38,7 +38,7 @@ struct SyncStatusBarContent: View {
                     .foregroundStyle(Theme.Palette.primaryText)
                     .accessibilityIdentifier("sync.bar.label")
                 if model.rejected.count > 0 || !model.restoreMarked.isEmpty {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color(.systemOrange)).imageScale(.small)
+                    Image(systemName: Theme.Symbol.failure).foregroundStyle(Theme.Palette.warning).imageScale(.small)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(Theme.Palette.secondaryText)
@@ -109,7 +109,7 @@ struct SyncStatusDetailContent: View {
                     Button {
                         router.push(.admin)
                     } label: {
-                        Label("復元の宣言へ進む", systemImage: "checkmark.seal")
+                        Label("復元の宣言へ進む", systemImage: Theme.Symbol.verified)
                     }
                     .accessibilityIdentifier("sync.restoreDeclaration")
                 }
@@ -120,6 +120,7 @@ struct SyncStatusDetailContent: View {
                         if model.isSyncing { ProgressView() } else { Label("今すぐ同期", systemImage: "arrow.triangle.2.circlepath") }
                     }
                     .disabled(model.isSyncing)
+                    .accessibilityLabel("今すぐ同期")
                     .accessibilityIdentifier("sync.syncNow")
                 }
             }
@@ -131,13 +132,13 @@ struct SyncStatusDetailContent: View {
                             Text(change.kind == .delete ? "削除の変更" : "追加・編集の変更").font(.subheadline.weight(.semibold))
                             Text(change.reasonText).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
                             HStack {
-                                Button("再送", systemImage: "arrow.clockwise") { model.retry(change) }
+                                Button("再送", systemImage: Theme.Symbol.reload) { model.retry(change) }
                                     .accessibilityIdentifier("sync.retry.\(change.id)")
                                 Button("破棄", systemImage: "trash", role: .destructive) { discarding = change }
                                     .accessibilityIdentifier("sync.discard.\(change.id)")
                             }
                             .buttonStyle(.bordered)
-                            .font(.footnote)
+                            .controlSize(.regular)
                         }
                         .accessibilityIdentifier("sync.rejected.row.\(change.id)")
                     }
@@ -165,7 +166,7 @@ struct SyncStatusDetailContent: View {
                     .accessibilityIdentifier("sync.offlineNote")
             }
         }
-        .alert("変更を破棄しますか?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { change in
+        .confirmationDialog("変更を破棄しますか?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), titleVisibility: .visible, presenting: discarding) { change in
             Button("破棄", role: .destructive) { model.discard(change); discarding = nil }
                 .accessibilityIdentifier("sync.discard.confirm")
             Button("キャンセル", role: .cancel) { discarding = nil }

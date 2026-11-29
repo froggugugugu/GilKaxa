@@ -20,9 +20,9 @@ struct OnboardingView: View {
 struct OnboardingUnavailableView: View {
     var body: some View {
         VStack(spacing: Theme.Spacing.m) {
-            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(Theme.Palette.danger)
-                .accessibilityHidden(true)
-            Text("導入を始められません").font(.title3.bold()).foregroundStyle(Theme.Palette.primaryText)
+            HeroIcon(systemName: Theme.Symbol.failure, color: Theme.Palette.danger)
+            Text("導入を始められません").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
+                .accessibilityAddTraits(.isHeader)
             Text("アプリを再起動してください。直らないときは管理者に連絡してください。")
                 .font(.body).foregroundStyle(Theme.Palette.secondaryText).multilineTextAlignment(.center)
         }
@@ -52,39 +52,37 @@ struct OnboardingContent: View {
     @State private var kitMode: KitAccessMode?
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                    UnrecoverableNotice()
-                    if let f = model.failure { FailureBanner(failure: f) { model.dismissFailure() } }
-                    stepBody
+        NavigationStack {
+            Form {
+                Section { UnrecoverableNotice() }
+                if let f = model.failure {
+                    Section { FailureBanner(failure: f) { model.dismissFailure() } }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
                 }
-                .padding(Theme.Spacing.m)
+                stepSections
+            }
+            // 段が変わったら先頭から表示する(Form は前の段のスクロール位置を引き継ぐ)
+            .id(progressText)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if model.canGoBack {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { model.goBack() } label: { Label("戻る", systemImage: "chevron.backward") }
+                            .accessibilityIdentifier("onboarding.back")
+                    }
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(progressText).font(.subheadline).foregroundStyle(Theme.Palette.secondaryText)
+                        .accessibilityIdentifier("onboarding.progress")
+                }
             }
         }
-        .background(Theme.Palette.groupedBackground)
         .overlay { if model.isBusy { BusyOverlay() } }
         .animation(.default, value: model.step)
         .fullScreenCover(item: $kitMode) { mode in
             if let kitBackend { KitAccessView(mode: mode, backend: kitBackend) { kitMode = nil } }
         }
-    }
-
-    private var header: some View {
-        HStack {
-            if model.canGoBack {
-                Button { model.goBack() } label: { Label("戻る", systemImage: "chevron.backward") }
-                    .accessibilityIdentifier("onboarding.back")
-            }
-            Spacer()
-            Text(progressText).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
-                .accessibilityIdentifier("onboarding.progress")
-        }
-        .padding(.horizontal, Theme.Spacing.m)
-        .padding(.vertical, Theme.Spacing.s)
-        .frame(minHeight: 44)
-        .background(Theme.Palette.background)
     }
 
     private var progressText: String {
@@ -96,33 +94,49 @@ struct OnboardingContent: View {
         }
     }
 
-    @ViewBuilder private var stepBody: some View {
+    @ViewBuilder private var stepSections: some View {
         switch model.step {
         case .awaitingInvite:
             InviteScanStep(model: model)
             if kitBackend != nil { KitAccessEntry { kitMode = $0 } }
         case .connected(let c): PasswordStep(model: model, info: c)
         case .savingKit(let p): KitStep(model: model, progress: p)
-        case .awaitingApproval: AwaitingApprovalView()
-        case .finished: FinishedStep()
+        case .awaitingApproval: Section { AwaitingApprovalView() }
+        case .finished: Section { FinishedStep() }.listRowBackground(Color.clear)
         }
     }
 }
 
 // MARK: - 共通部品
 
-/// 全画面で出す(FR-009)。
+/// 各段の見出しと説明(フォームの最初の行。背景なし)。
+struct StepHeading: View {
+    let title: String
+    var detail: String?
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+                Text(title).font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
+                    .accessibilityAddTraits(.isHeader)
+                if let detail { Text(detail).font(.body).foregroundStyle(Theme.Palette.secondaryText) }
+            }
+        }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: Theme.Spacing.s, leading: Theme.Spacing.xs, bottom: Theme.Spacing.s, trailing: Theme.Spacing.xs))
+    }
+}
+
+/// 全画面で出す(FR-009)。フォームの行として置く。
 struct UnrecoverableNotice: View {
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.Spacing.s) {
-            Image(systemName: "exclamationmark.shield").foregroundStyle(Theme.Palette.danger).accessibilityHidden(true)
+        Label {
             Text("マスターパスワードとリカバリーキットの両方をなくすと、データは復旧できません。")
                 .font(.footnote.bold()).foregroundStyle(Theme.Palette.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: Theme.Symbol.securityWarning).foregroundStyle(Theme.Palette.danger)
         }
-        .padding(Theme.Spacing.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("onboarding.unrecoverableNotice")
     }
@@ -136,10 +150,11 @@ struct FailureBanner: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            Label(failure.title, systemImage: "xmark.octagon").font(.headline).foregroundStyle(Theme.Palette.danger)
+            Label(failure.title, systemImage: Theme.Symbol.failure).font(.headline).foregroundStyle(Theme.Palette.danger)
             Text(kit ? failure.kitMessage : failure.message).font(.subheadline).foregroundStyle(Theme.Palette.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("閉じる", action: onDismiss).font(.subheadline)
+            Button("閉じる", action: onDismiss)
+                .frame(minHeight: 44)
                 .accessibilityIdentifier("onboarding.error.dismiss")
         }
         .padding(Theme.Spacing.m)
@@ -152,8 +167,10 @@ struct FailureBanner: View {
 }
 
 struct BusyOverlay: View {
+    var text = "通信しています…"
+
     var body: some View {
-        ProgressView("通信中…")
+        ProgressView(text)
             .padding(Theme.Spacing.l)
             .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 12))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -169,24 +186,19 @@ struct InviteScanStep: View {
     @State private var camera: CameraStatus = .checking
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("招待 QR を読み取る").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
-                .accessibilityAddTraits(.isHeader)
-            Text("管理者の端末に表示された招待 QR にカメラを向けてください。サーバーの URL は入力しません(QR から自動で設定されます)。")
-                .font(.body).foregroundStyle(Theme.Palette.secondaryText)
-
+        StepHeading(title: "招待 QR を読み取る",
+                    detail: "管理者の端末に表示された招待 QR にカメラを向けてください。サーバーの URL は入力しません(QR から自動で設定されます)。")
+        Section {
             scanner
                 .frame(height: 280)
                 .frame(maxWidth: .infinity)
-                .background(Theme.Palette.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel("招待 QR の読み取り枠")
                 .accessibilityIdentifier("onboarding.scanner")
-
-            #if DEBUG
-            DebugInvitePaste(model: model)
-            #endif
         }
+        .listRowInsets(EdgeInsets())
+        #if DEBUG
+        DebugInvitePaste(model: model)
+        #endif
     }
 
     @ViewBuilder private var scanner: some View {
@@ -208,23 +220,20 @@ struct KitAccessEntry: View {
     let onSelect: (KitAccessMode) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            Text("すでに登録したことがある場合").font(.headline).foregroundStyle(Theme.Palette.primaryText)
-                .accessibilityAddTraits(.isHeader)
-            Text("招待は要りません。印刷したリカバリーキットを手元に用意してください。")
-                .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+        Section {
             Button { onSelect(.newDevice) } label: {
-                Label(KitAccessMode.newDevice.title, systemImage: "iphone.and.arrow.forward").frame(maxWidth: .infinity, alignment: .leading)
+                Label(KitAccessMode.newDevice.title, systemImage: "iphone.and.arrow.forward")
             }
-            .buttonStyle(.bordered)
             .accessibilityIdentifier("onboarding.kitAccess.newDevice")
             Button { onSelect(.recover) } label: {
-                Label(KitAccessMode.recover.title, systemImage: "key.horizontal").frame(maxWidth: .infinity, alignment: .leading)
+                Label(KitAccessMode.recover.title, systemImage: "key.horizontal")
             }
-            .buttonStyle(.bordered)
             .accessibilityIdentifier("onboarding.kitAccess.recover")
+        } header: {
+            Text("すでに登録したことがある場合").accessibilityAddTraits(.isHeader)
+        } footer: {
+            Text("招待は要りません。印刷したリカバリーキットを手元に用意してください。")
         }
-        .padding(.top, Theme.Spacing.m)
     }
 }
 
@@ -253,16 +262,12 @@ private struct DebugInvitePaste: View {
     @ObservedObject var model: OnboardingViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            Text("テスト用(DEBUG ビルドのみ)").font(.caption.bold()).foregroundStyle(Theme.Palette.secondaryText)
+        Section("テスト用(DEBUG ビルドのみ)") {
             TextField("招待 QR の文字列を貼り付け", text: $model.pastedInvite, axis: .vertical)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .padding(Theme.Spacing.s)
-                .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityIdentifier("onboarding.debug.inviteText")
             Button("この招待を使う") { Task { await model.handleScannedCode(model.pastedInvite) } }
-                .buttonStyle(.bordered)
                 .disabled(model.pastedInvite.isEmpty || model.isBusy)
                 .accessibilityIdentifier("onboarding.debug.inviteSubmit")
         }
@@ -277,70 +282,61 @@ struct PasswordStep: View {
     let info: ConnectedInfo
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("マスターパスワードを決める").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
-                .accessibilityAddTraits(.isHeader)
+        StepHeading(title: "マスターパスワードを決める")
+        Section {
             Text("接続先: \(info.serverHost)(\(info.role == .admin ? "管理者として登録" : "メンバーとして登録"))")
-                .font(.subheadline).foregroundStyle(Theme.Palette.secondaryText)
+                .foregroundStyle(Theme.Palette.primaryText)
                 .accessibilityIdentifier("onboarding.serverHost")
-
-            if info.registrationUnconfirmed {
+        }
+        if info.registrationUnconfirmed {
+            Section {
                 Text("登録の応答を受け取れませんでした。登録できたか確かめるまで、この画面から戻れません。")
-                    .font(.subheadline).foregroundStyle(Theme.Palette.primaryText)
-                Button("通信を確認して再試行") { Task { await model.retryRegistration() } }
-                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Theme.Palette.primaryText)
+                Button("再試行") { Task { await model.retryRegistration() } }
                     .accessibilityIdentifier("onboarding.retryRegistration")
-            } else {
-                form
             }
+        } else {
+            formSections
         }
     }
 
-    private var form: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            field("表示名(家族に見える名前)", text: $model.displayName, id: "onboarding.displayName")
-            field("この端末の名前", text: $model.deviceName, id: "onboarding.deviceName")
+    @ViewBuilder private var formSections: some View {
+        Section {
+            TextField("表示名(家族に見える名前)", text: $model.displayName)
+                .accessibilityIdentifier("onboarding.displayName")
+            TextField("この端末の名前", text: $model.deviceName)
+                .accessibilityIdentifier("onboarding.deviceName")
+        }
 
+        Section {
+            SecureField("マスターパスワード", text: $model.password)
+                .textContentType(.newPassword)
+                .accessibilityIdentifier("onboarding.password")
+            strengthMeter
+            SecureField("もう一度入力(確認)", text: $model.passwordConfirm)
+                .textContentType(.newPassword)
+                .accessibilityIdentifier("onboarding.passwordConfirm")
+        } footer: {
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                SecureField("マスターパスワード", text: $model.password)
-                    .textContentType(.newPassword)
-                    .padding(Theme.Spacing.s)
-                    .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityIdentifier("onboarding.password")
-                strengthMeter
-            }
-
-            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-                SecureField("もう一度入力(確認)", text: $model.passwordConfirm)
-                    .textContentType(.newPassword)
-                    .padding(Theme.Spacing.s)
-                    .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityIdentifier("onboarding.passwordConfirm")
                 if !model.passwordConfirm.isEmpty && !model.passwordsMatch {
-                    Text("確認用の入力が一致しません。").font(.footnote).foregroundStyle(Theme.Palette.danger)
+                    Text("確認用の入力が一致しません。").foregroundStyle(Theme.Palette.danger)
                         .accessibilityIdentifier("onboarding.passwordMismatch")
                 }
+                Text("このパスワードは端末にもサーバーにも平文では保存されません。忘れた場合は、リカバリーキットでしか復旧できません。")
             }
+        }
 
-            Text("このパスワードは端末にもサーバーにも平文では保存されません。忘れた場合は、リカバリーキットでしか復旧できません。")
-                .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
-
+        Section {
             Button { Task { await model.submitPassword() } } label: {
-                Text("登録してキットを作る").frame(maxWidth: .infinity)
+                Text("登録してキットを作る").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
             .disabled(!model.canSubmitPassword)
             .accessibilityIdentifier("onboarding.passwordSubmit")
         }
-    }
-
-    private func field(_ title: String, text: Binding<String>, id: String) -> some View {
-        TextField(title, text: text)
-            .padding(Theme.Spacing.s)
-            .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityLabel(title)
-            .accessibilityIdentifier(id)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 
     private var strengthMeter: some View {
@@ -367,18 +363,21 @@ struct KitStep: View {
     @State private var exportError = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("リカバリーキットを保存する").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
-                .accessibilityAddTraits(.isHeader)
-
-            kitCard
-            warning
-
-            switch progress.stage {
-            case .presented: saveActions
-            case .savedClaimed(let sk, let rc): confirmForm(secretKeyMismatch: sk, recoveryCodeMismatch: rc)
-            case .confirmed: confirmed
+        StepHeading(title: "リカバリーキットを保存する")
+        Section {
+            labeled("シークレットキー", progress.kit.secretKey, id: "onboarding.kit.secretKey")
+            labeled("復旧コード", progress.kit.recoveryCode, id: "onboarding.kit.recoveryCode")
+            if let qr = KitDocument.qrImage(progress.kit.connectQrPayload) {
+                Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+                    .frame(maxWidth: 160, maxHeight: 160)
+                    .padding(Theme.Spacing.s)
+                    .background(Theme.Palette.qrBackground)
+                    .accessibilityLabel("サーバー接続 QR")
+                    .accessibilityIdentifier("onboarding.kit.connectQr")
+                    .modifier(DebugAccessibilityValue(value: progress.kit.connectQrPayload))
             }
+        } footer: {
+            Text("最後の 1 文字は確認用の記号で、* ~ $ = U のこともあります。")
         }
         .sheet(item: Binding(get: { pdfURL.map(PDFItem.init) }, set: { pdfURL = $0?.url })) { item in
             KitPDFExporter(url: item.url) { saved in
@@ -386,27 +385,22 @@ struct KitStep: View {
                 if saved { model.markKitSaved(.file) }
             }
         }
-        .alert("PDF を作れませんでした", isPresented: $exportError) { Button("閉じる", role: .cancel) {} }
+        .alert("PDF を作れませんでした", isPresented: $exportError) {
+            Button("閉じる", role: .cancel) {}
+        } message: {
+            Text("もう一度お試しください。うまくいかないときは、印刷するか書き写して保存してください。")
+        }
+
+        Section { warning }
+
+        switch progress.stage {
+        case .presented: saveActions
+        case .savedClaimed(let sk, let rc): confirmSections(secretKeyMismatch: sk, recoveryCodeMismatch: rc)
+        case .confirmed: confirmed
+        }
     }
 
     private struct PDFItem: Identifiable { let url: URL; var id: URL { url } }
-
-    private var kitCard: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            labeled("シークレットキー", progress.kit.secretKey, id: "onboarding.kit.secretKey")
-            labeled("復旧コード", progress.kit.recoveryCode, id: "onboarding.kit.recoveryCode")
-            if let qr = KitDocument.qrImage(progress.kit.connectQrPayload) {
-                Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
-                    .frame(maxWidth: 160, maxHeight: 160)
-                    .accessibilityLabel("接続 QR(サーバーへの接続情報)")
-                    .accessibilityIdentifier("onboarding.kit.connectQr")
-                    .modifier(DebugAccessibilityValue(value: progress.kit.connectQrPayload))
-            }
-        }
-        .padding(Theme.Spacing.m)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 12))
-    }
 
     private func labeled(_ title: String, _ value: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
@@ -433,77 +427,89 @@ struct KitStep: View {
         .accessibilityIdentifier("onboarding.kit.warning")
     }
 
-    private var saveActions: some View {
-        VStack(spacing: Theme.Spacing.s) {
-            Button { KitPrinter.present(progress.kit) { done in if done { model.markKitSaved(.printed) } } } label: {
-                Label("印刷する", systemImage: "printer").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large)
-            .accessibilityIdentifier("onboarding.kit.print")
+    @ViewBuilder private var saveActions: some View {
+        Section {
+            VStack(spacing: Theme.Spacing.s) {
+                Button { KitPrinter.present(progress.kit) { done in if done { model.markKitSaved(.printed) } } } label: {
+                    Label("印刷する", systemImage: "printer").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .accessibilityIdentifier("onboarding.kit.print")
 
-            Button {
-                do { pdfURL = try KitDocument.writePDF(progress.kit) } catch { exportError = true }
-            } label: {
-                Label("PDF をファイルに保存", systemImage: "doc").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered).controlSize(.large)
-            .accessibilityIdentifier("onboarding.kit.pdf")
+                Button {
+                    do { pdfURL = try KitDocument.writePDF(progress.kit) } catch { exportError = true }
+                } label: {
+                    Label("PDF をファイルに保存", systemImage: "doc").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered).controlSize(.large)
+                .accessibilityIdentifier("onboarding.kit.pdf")
 
-            Button("書き写すなど、別の方法で保存した") { model.markKitSaved(.other) }
-                .font(.subheadline)
-                .accessibilityIdentifier("onboarding.kit.savedOther")
+                Button("書き写すなど、別の方法で保存した") { model.markKitSaved(.other) }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("onboarding.kit.savedOther")
+            }
         }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 
-    private func confirmForm(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Text("保存したキットを見ながら、シークレットキーと復旧コードを入力し直してください。両方が合うまで先へ進めません。")
-                .font(.subheadline).foregroundStyle(Theme.Palette.primaryText)
+    @ViewBuilder private func confirmSections(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool) -> some View {
+        Section {
             entry("シークレットキー", text: $model.enteredSecretKey, id: "onboarding.kit.enterSecretKey", mismatch: secretKeyMismatch)
             entry("復旧コード", text: $model.enteredRecoveryCode, id: "onboarding.kit.enterRecoveryCode", mismatch: recoveryCodeMismatch)
-
-            Button { model.confirmKit() } label: { Text("確認する").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(!model.canConfirmKit)
-                .accessibilityIdentifier("onboarding.kit.confirm")
-
-            Button("保存からやり直す") { model.restartKit() }
-                .font(.subheadline)
-                .accessibilityIdentifier("onboarding.kit.restart")
+        } header: {
+            Text("保存したキットの確認")
+        } footer: {
+            Text("保存したキットを見ながら、シークレットキーと復旧コードを入力し直してください。両方が合うまで先へ進めません。")
         }
-    }
-
-    private func entry(_ title: String, text: Binding<String>, id: String, mismatch: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            TextField(title, text: text)
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .padding(Theme.Spacing.s)
-                .background(Theme.Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(mismatch ? Theme.Palette.danger : Theme.Palette.separator, lineWidth: 1))
-                .accessibilityLabel(title)
-                .accessibilityIdentifier(id)
-            if mismatch {
-                Text("\(title)が保存したキットと一致しません。見直してください。")
-                    .font(.footnote).foregroundStyle(Theme.Palette.danger)
-                    .accessibilityIdentifier("\(id).mismatch")
+        Section {
+            VStack(spacing: Theme.Spacing.s) {
+                Button { model.confirmKit() } label: { Text("確認する").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(!model.canConfirmKit)
+                    .accessibilityIdentifier("onboarding.kit.confirm")
+                Button("保存からやり直す") { model.restartKit() }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("onboarding.kit.restart")
             }
         }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 
-    private var confirmed: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Label("キットの保存を確認しました", systemImage: "checkmark.seal").font(.headline).foregroundStyle(Theme.Palette.primaryText)
+    @ViewBuilder private func entry(_ title: String, text: Binding<String>, id: String, mismatch: Bool) -> some View {
+        TextField(title, text: text)
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+            .font(.body.monospaced())
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(id)
+        if mismatch {
+            Label("\(title)が保存したキットと一致しません。見直してください。", systemImage: Theme.Symbol.failure)
+                .font(.footnote).foregroundStyle(Theme.Palette.danger)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(title)が保存したキットと一致しません。見直してください。")
+                .accessibilityIdentifier("\(id).mismatch")
+        }
+    }
+
+    @ViewBuilder private var confirmed: some View {
+        Section {
+            Label("キットの保存を確認しました", systemImage: Theme.Symbol.verified).font(.headline).foregroundStyle(Theme.Palette.primaryText)
                 .accessibilityIdentifier("onboarding.kit.confirmed")
             if progress.role == .member {
                 Text("このあと、管理者の承認を待ちます。承認されるまで、他の人の保存内容は見られません。")
                     .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
             }
-            Button { Task { await model.finish() } } label: { Text("導入を完了する").frame(maxWidth: .infinity) }
+        }
+        Section {
+            Button { Task { await model.finish() } } label: { Text("導入を完了する").frame(maxWidth: .infinity, minHeight: 44) }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(!model.canFinish)
                 .accessibilityIdentifier("onboarding.finish")
         }
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets())
     }
 }
 
@@ -513,7 +519,7 @@ struct KitStep: View {
 struct AwaitingApprovalView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-            Image(systemName: "hourglass").font(.largeTitle).foregroundStyle(Theme.Palette.accent).accessibilityHidden(true)
+            HeroIcon(systemName: "hourglass")
             Text("管理者の承認を待っています").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
                 .accessibilityAddTraits(.isHeader)
             Text("導入は完了しました。管理者があなたの端末を承認すると、家族の保存内容が見られるようになります。承認されるまでの間に追加した内容は端末に残り、承認後に送られます。管理者に承認を依頼してください。")

@@ -90,6 +90,12 @@ extension XCUIElement {
 
     /// キーボードなどに隠れていたら画面を上へ送ってから押す。
     func tapVisible(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        // Form / List は画面の外の行を作らないので、要素ができるまで下へスクロールする
+        var scrolls = 0
+        while !waitForExistence(timeout: scrolls == 0 ? 2 : 1) && scrolls < 6 {
+            app.swipeUp(velocity: .slow)
+            scrolls += 1
+        }
         wait(UIWait.normal, file: file, line: line)
         var tries = 0
         while !isHittable && tries < 5 {

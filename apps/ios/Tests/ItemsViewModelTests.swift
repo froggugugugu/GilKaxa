@@ -18,6 +18,26 @@ final class ItemsViewModelTests: XCTestCase {
         return g
     }
 
+    /// 保存していない変更の有無(閉じるときの破棄の確認に使う)。読み込んだ内容に戻せば変更なし。
+    func testHasChangesTracksUnsavedEdits() throws {
+        let g = InMemoryItemsGateway(memberId: "me")
+        let new = ItemEditViewModel(itemId: nil, gateway: g)
+        XCTAssertFalse(new.hasChanges, "開いた直後の新規は変更なし")
+        new.draft.name = "A"
+        XCTAssertTrue(new.hasChanges)
+
+        new.draft = .login(name: "A", username: "u", password: "p")
+        XCTAssertTrue(new.save())
+        let id = try XCTUnwrap(g.list().first?.itemId)
+        let edit = ItemEditViewModel(itemId: id, gateway: g)
+        edit.load()
+        XCTAssertFalse(edit.hasChanges, "読み込んだ直後は変更なし")
+        edit.draft.username = "u2"
+        XCTAssertTrue(edit.hasChanges)
+        edit.draft.username = "u"
+        XCTAssertFalse(edit.hasChanges, "元に戻せば変更なし")
+    }
+
     // 作成・閲覧・編集・削除
     func testCreateViewEditDelete() throws {
         let g = InMemoryItemsGateway(memberId: "me")

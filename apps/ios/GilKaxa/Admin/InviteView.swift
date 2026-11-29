@@ -18,14 +18,14 @@ struct InviteView: View {
                     Text("招待を受ける本人の iPhone の GilKaxa で、この QR を読み取ってもらいます。他の人には見せないでください。読み取り後は、本人と「承認」の画面で指紋を確かめます。")
                         .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
                 } else {
-                    Image(systemName: "qrcode").font(.system(size: 64)).foregroundStyle(Theme.Palette.secondaryText)
-                        .accessibilityHidden(true)
+                    HeroIcon(systemName: "qrcode", color: Theme.Palette.secondaryText)
                     Text("家族に新しいメンバーとして参加してもらうための QR を作ります。作った QR には有効期限があります。")
                         .font(.body).multilineTextAlignment(.center)
                 }
                 if let e = model.inviteError {
-                    Label(e.message, systemImage: "exclamationmark.triangle")
+                    Label(e.message, systemImage: Theme.Symbol.failure)
                         .foregroundStyle(Theme.Palette.danger)
+                        .accessibilityElement(children: .combine)
                         .accessibilityIdentifier(AdminID.inviteError)
                 }
                 Button {
@@ -33,6 +33,7 @@ struct InviteView: View {
                 } label: {
                     if model.inviteBusy { ProgressView() } else { Text(model.invite == nil ? "招待 QR を作る" : "作り直す") }
                 }
+                .accessibilityLabel(model.invite == nil ? "招待 QR を作る" : "作り直す")
                 .buttonStyle(.borderedProminent)
                 .disabled(model.inviteBusy)
                 .accessibilityIdentifier(AdminID.inviteCreate)
@@ -61,7 +62,7 @@ private struct QRCard: View {
         }
         .padding(Theme.Spacing.m)
         .frame(maxWidth: 320)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.Palette.qrBackground, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityIdentifier(AdminID.inviteQR)
     }
 }

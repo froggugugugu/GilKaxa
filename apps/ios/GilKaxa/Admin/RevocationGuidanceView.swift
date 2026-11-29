@@ -10,7 +10,7 @@ struct RevocationGuidanceView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("「\(info.deviceName)」を無効化しました", systemImage: "checkmark.circle")
+                    Label("「\(info.deviceName)」を無効化しました", systemImage: Theme.Symbol.done)
                         .font(.headline)
                 }
                 Section("次にやること: パスワードの変更を促す") {
@@ -21,7 +21,7 @@ struct RevocationGuidanceView: View {
                     Label {
                         Text(info.dataNotErasableNotice)
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.Palette.danger)
+                        Image(systemName: Theme.Symbol.failure).foregroundStyle(Theme.Palette.danger)
                     }
                     .accessibilityIdentifier(AdminID.revokeGuidanceNotice)
                 }
@@ -29,7 +29,7 @@ struct RevocationGuidanceView: View {
             .navigationTitle("無効化の案内")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("閉じる", action: onClose).accessibilityIdentifier(AdminID.revokeGuidanceClose)
                 }
             }

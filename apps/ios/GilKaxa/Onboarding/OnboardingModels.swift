@@ -89,7 +89,7 @@ enum OnboardingFailure: Equatable {
     case corruptedResponse
     case invalidState
     // ---- キットで新しい端末を登録・パスワードを忘れたときの復旧 ----
-    /// 接続情報 QR(リカバリーキットの QR)として読めない。
+    /// サーバー接続 QR(リカバリーキットの QR)として読めない。
     case invalidConnectQr
     case invalidSecretKey
     case invalidRecoveryCode
@@ -104,8 +104,8 @@ enum OnboardingFailure: Equatable {
     var kitMessage: String {
         switch self {
         case .tlsPinMismatch:
-            return "サーバーの証明書の指紋がキットの QR と一致しません。接続先がすり替えられている可能性があるため、接続を中止しました。管理者にサーバーの状態を確認してもらってください。"
-        case .serverIdMismatch: return "接続先のサーバーがキットの QR のものと違います。正しいキットか確認してください。"
+            return "サーバーの証明書の指紋がサーバー接続 QR と一致しません。接続先がすり替えられている可能性があるため、接続を中止しました。管理者にサーバーの状態を確認してもらってください。"
+        case .serverIdMismatch: return "接続先のサーバーがサーバー接続 QR のものと違います。正しいキットか確認してください。"
         case .conflict: return "この端末はすでに登録されています。アプリを入れ直してから、もう一度お試しください。"
         case .registrationUnconfirmed: return "登録できたかどうか確認できませんでした。通信を確かめてから、もう一度お試しください。"
         default: return message
@@ -122,7 +122,7 @@ enum OnboardingFailure: Equatable {
         case .serverUpdateRequired: return "サーバーの更新が必要です"
         case .registrationUnconfirmed: return "登録の確認ができていません"
         case .invalidInvite: return "招待 QR を読み取れません"
-        case .invalidConnectQr: return "キットの QR を読み取れません"
+        case .invalidConnectQr: return "サーバー接続 QR を読み取れません"
         case .wrongCredentials: return "登録できません"
         case .recoveryFailed: return "復旧できません"
         case .memberDisabled: return "このメンバーは無効です"
@@ -155,7 +155,7 @@ enum OnboardingFailure: Equatable {
         case .wrongCredentials:
             return "マスターパスワードかシークレットキーが違います。パスワードを忘れた場合は、最初の画面の「マスターパスワードを忘れた」から復旧してください。"
         case .recoveryFailed:
-            return "復旧コード・シークレットキー・キットの QR のどれかが違います。3 つとも同じキット(自分のキット)のものか確かめて、もう一度入力してください。"
+            return "復旧コード・シークレットキー・サーバー接続 QR のどれかが違います。3 つとも同じキット(自分のキット)のものか確かめて、もう一度入力してください。"
         case .memberDisabled: return "このメンバーは管理者によって無効にされています。管理者に連絡してください。"
         case .other: return "予期しないエラーが発生しました。もう一度お試しください。"
         }

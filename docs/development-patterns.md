@@ -58,7 +58,7 @@
 
 ## 5. UI 規約
 
-§2 のとおり。色は `Theme/Theme.swift` のトークンを使う。
+§2 のとおり。色は `Theme/Theme.swift` のトークンを使う。文言・アイコン・配置・画面の構造は `docs/ui-glossary.md`(HIG 点検で決めた標準)に合わせる。
 
 ---
 
@@ -75,7 +75,7 @@
 
 ## 7. デザインシステム
 
-`apps/ios/GilKaxa/Theme/Theme.swift` と `Assets.xcassets` が正。詳細な規約は必要になった時点で追記する。
+`apps/ios/GilKaxa/Theme/Theme.swift`(`Palette` / `Symbol` / `Spacing`、`HeroIcon`)と `Assets.xcassets` が正。用語とアイコンの標準は `docs/ui-glossary.md`。アプリのアイコンは `apps/ios/scripts/render-app-icon.swift` の `cube`(鍵の箱。採用)で描く。原図は `apps/ios/design/AppIcon.svg`。
 
 ---
 
@@ -113,6 +113,8 @@
 | libsodium を ionspin で使おうとして保守が不安 | 保守者が実質 1 人。`String` パスワードもゼロ化できない | 採用しない(ADR-002)。公式 tarball を minisign 検証して自前ビルドし、JVM は JNA、iOS は cinterop(S-1b) |
 | amd64 のイメージを Apple Silicon で起動すると TLS が `bad decrypt` で壊れる | qemu のエミュレーションの問題(`GODEBUG=cpu.all=off` で動く) | x86_64 の確認は CI のネイティブのランナー(`server-image-amd64`)で行う。回避策は CI に入れない |
 | XCUITest で List の行の識別子が見つからない | `Section { ... }.accessibilityIdentifier(x)` は中の行すべてに x を付け、行の識別子を上書きする | 節の識別子は見出し(`header:` の `Text`)に付ける(`AdminView.swift`) |
+| XCUITest で Form の下のほうの欄が見つからない | `Form` / `List` は画面の外の行を作らない(要素が存在しない) | `tapVisible` は要素ができるまで下へスクロールしてから押す(`UITests/Support/UITestSupport.swift`)。段が変わる画面は `.id(段)` で先頭から表示する |
+| アイコン付きの `Label` に識別子を付けると、読み上げ・XCUITest のラベルが「警告」などアイコン名になる | 識別子が子のアイコン側の要素に付く | `.accessibilityElement(children: .combine)`(または `.ignore` + `.accessibilityLabel(文言)`)を識別子の前に付ける |
 | シミュレータでキットの接続 QR を読めない | カメラが無い。QR は画像だけ | DEBUG ビルドだけ要素の値に文字列を載せる(`DebugAccessibilityValue`)。招待・キットの QR は DEBUG の貼り付け欄で入れる |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 

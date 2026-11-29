@@ -14,6 +14,30 @@ enum Theme {
         static let accent = Color.accentColor
         /// Asset Catalog の Danger(Light / Dark)。破壊的操作とエラー。
         static let danger = Color("Danger")
+        /// 注意(確認が必要・開けない版など)。システムのオレンジ。
+        static let warning = Color(.systemOrange)
+        /// 成功(同期済みなど)。システムの緑。
+        static let success = Color(.systemGreen)
+        /// QR の地(読み取りのため、ダーク表示でも白)。
+        static let qrBackground = Color.white
+    }
+
+    /// アイコンの標準(HIG 点検 2026-11-29。`output/reports/review/HIG_COMPLIANCE_20261129.md` §4)。
+    enum Symbol {
+        /// 操作の失敗・入力エラー・開けない
+        static let failure = "exclamationmark.triangle.fill"
+        /// セキュリティの警告(改ざん・すり替えの疑い)
+        static let securityWarning = "exclamationmark.shield.fill"
+        /// 操作の完了
+        static let done = "checkmark.circle.fill"
+        /// 検証・承認の完了
+        static let verified = "checkmark.seal.fill"
+        /// 端末の無効化
+        static let deviceRevoked = "iphone.slash"
+        /// メンバーの無効化
+        static let memberDisabled = "person.fill.xmark"
+        /// 再読み込み・再送
+        static let reload = "arrow.clockwise"
     }
 
     enum Spacing {
@@ -21,6 +45,20 @@ enum Theme {
         static let s: CGFloat = 8
         static let m: CGFloat = 16
         static let l: CGFloat = 24
+    }
+}
+
+/// 画面の上部の大きなアイコン。Dynamic Type に合わせて大きくなる(基準 44pt)。読み上げない。
+struct HeroIcon: View {
+    let systemName: String
+    var color: Color = Theme.Palette.accent
+    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 44
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: size))
+            .foregroundStyle(color)
+            .accessibilityHidden(true)
     }
 }
 
