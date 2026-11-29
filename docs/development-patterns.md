@@ -103,6 +103,7 @@
 | iOS のリンクで sqlite3 のシンボルが見つからない | SQLDelight のネイティブドライバは system の sqlite3 を使う | iOS の `binaries` に `linkerOpts("-lsqlite3")`(`shared/app/build.gradle.kts`) |
 | KDoc を書いただけでコンパイルエラーになる | KDoc の中に `/*` があると、Kotlin はコメントの入れ子を数えて閉じない(例: パスの `a/*`) | KDoc に `/*` を書かない(言い換えるか `*` の前に空白を入れる) |
 | アイテムの JSON の未知のキーが再保存で消える | `ItemContent` / `ItemSchema` は未知のキーを読み飛ばす(前方互換だが保持しない) | 新しいキーを足すときは古い端末が編集すると落ちることを前提にする(`shared/domain` の `ItemContent.kt`) |
+| `make deps-scan` が到達しない脆弱性で失敗する | osv-scanner はロックファイル全体を見る(到達解析は govulncheck だけ) | 配布物に入らない・到達しないと確認できたものだけ `osv-scanner.toml` に理由と `ignoreUntil` を付けて除外する。期限が来たら見直す |
 | gosec / govulncheck が `make server-vet` で失敗する | `server-vet` は go vet + govulncheck + gosec(`GOSEC_VERSION`)をまとめて実行する | 指摘は直す。到達しない脆弱性は理由を記録する |
 | ログに秘密が出る | slog に任意の属性を渡せる | `ops.NewLogger` は許可リストの属性だけ値を出す。新しい属性は `logAllowedKeys` に足し、秘密を含まないことをレビューで確認する |
 | 復元したサーバーに端末が黙って巻き戻される | 宣言なしで `restore_id` の変化を受け入れた | `restore_id` が変わったら同期を止め(`RestorePending`)、管理者署名の宣言を端末が検証してから巻き戻す(`RestoreAcceptance`)。巻き戻しで消える版は `restore_orphan` に退避して送り直す |

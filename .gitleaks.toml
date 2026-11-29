@@ -1,0 +1,13 @@
+# gitleaks の設定(tools/secrets-scan.sh / make secrets-scan)。既定の規則に、確認済みの偽陽性の場所だけを足す。
+# 判断の出典: output/reports/security/SECURITY_20261129_M1.md(INFO: gitleaks の検出はすべて偽陽性)
+[extend]
+useDefault = true
+
+[allowlist]
+description = "公開のテストベクタ・テスト用の固定値・libsodium の minisign 公開鍵"
+paths = [
+  '''^protocol/vectors/''',
+  '''/commonTest/''',
+  '''_test\.go$''',
+  '''(^|/)build-libsodium\.sh$''',
+]

@@ -98,6 +98,19 @@ jobs:
       - run: xcrun simctl list devices available | grep -i iphone | head
       - run: make ios-test
 
+  # 目安: 2〜4 分(ubuntu)。シークレットの検出(履歴の全体を見るので fetch-depth: 0)と、
+  # Gradle / Go の依存の既知の脆弱性(server の govulncheck は到達解析、こちらはロックファイル全体)。
+  security-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: make secrets-scan
+      - run: make deps-scan
+
   # 目安: 5〜10 分(ubuntu)。再生成して差分があれば失敗
   lockfiles:
     runs-on: ubuntu-24.04

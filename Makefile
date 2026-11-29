@@ -26,10 +26,10 @@ FUZZ_ALL_TIME ?= 60s
 IMAGE_TAG   ?= gilkaxa-server:dev
 IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
 
-.PHONY: help check-layers shared-check-layers test-tools server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all
+.PHONY: help check-layers shared-check-layers test-tools secrets-scan deps-scan server-test server-vet server-build server-image server-image-load server-up server-fuzz server-fuzz-all
 
 help:
-	@echo "検査:   check-layers shared-check-layers test-tools"
+	@echo "検査:   check-layers shared-check-layers test-tools secrets-scan deps-scan"
 	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
 	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
@@ -47,6 +47,14 @@ shared-check-layers:
 test-tools:
 	@tools/tests/check-layers_test.sh
 	@tools/tests/check-ios-rules_test.sh
+
+# secrets-scan: Git の履歴のシークレット検出(gitleaks。偽陽性の場所は .gitleaks.toml)
+secrets-scan:
+	@tools/secrets-scan.sh
+
+# deps-scan: Gradle のロックファイルと server/go.mod の既知の脆弱性(osv-scanner。除外は理由付きで osv-scanner.toml)
+deps-scan:
+	@tools/deps-scan.sh
 
 # --- サーバー(server/go.mod が前提) ---
 define require_server

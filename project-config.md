@@ -110,7 +110,9 @@ flowchart LR
 # 検査・テスト(Docker のみ)
 make check-layers                 # UI から暗号への import + サーバー(Go)の依存方向(go list -deps。CI=true で Docker が無ければ失敗)
 make shared-check-layers          # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
-make test-tools                   # tools/ のテスト(5 件)
+make test-tools                   # tools/ のテスト(check-layers と check-ios-rules)
+make secrets-scan                 # Git の履歴のシークレット検出(gitleaks。偽陽性の場所は .gitleaks.toml)
+make deps-scan                    # Gradle ロックファイルと server/go.mod の既知の脆弱性(osv-scanner。除外は osv-scanner.toml)
 make server-test                  # go test ./...(リポジトリを読み取り専用で /repo にマウント)
 make server-vet                   # go vet + govulncheck + gosec
 make server-fuzz FUZZ_PKG=./internal/auth FUZZ_TARGET=FuzzParseHeaders FUZZ_TIME=30s

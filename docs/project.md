@@ -19,6 +19,8 @@ GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成
 make check-layers        # UI から暗号への import + サーバー(Go)の依存方向(Docker の go list -deps。CI=true で Docker が無ければ失敗)
 make shared-check-layers # shared/* の依存方向・暗号プリミティブの置き場・ユースケース間 import(Gradle)
 make test-tools          # tools/ のテスト
+make secrets-scan        # Git の履歴のシークレット検出(gitleaks。偽陽性の場所は .gitleaks.toml)
+make deps-scan           # Gradle ロックファイルと server/go.mod の既知の脆弱性(osv-scanner。除外は理由と期限付きで osv-scanner.toml)
 make server-test         # go test ./...(Docker)
 make server-vet          # go vet + govulncheck + gosec(Docker)
 make server-build        # dist/gilkaxad-linux-{amd64,arm64}
@@ -57,7 +59,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | サーバー | Go 1.26、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr` |
 | 共通部 | Kotlin 2.4.21(KMP)、libsodium 1.0.22(JVM は JNA、iOS は cinterop)、Ktor、SQLDelight、Coroutines |
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`) |
-| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ) |
+| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `security-scan` |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 

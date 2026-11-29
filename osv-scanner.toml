@@ -1,0 +1,17 @@
+# osv-scanner の除外(tools/deps-scan.sh / make deps-scan)。各項目に理由と見直し期限(ignoreUntil)を書く。
+# 期限が過ぎると再び検出されるので、そのときに更新するか理由を見直す。判断の出典: output/reports/security/SECURITY_20261129_M1.md(INFO)
+
+[[IgnoredVulns]]
+id = "GO-2026-5932"
+ignoreUntil = 2027-02-28
+reason = "golang.org/x/crypto/openpgp は保守終了。サーバーは openpgp を使わず、govulncheck も到達なしと判定。修正版は疑似版のみなので、次の正式版で上げる"
+
+[[IgnoredVulns]]
+id = "GHSA-ccrj-gw8r-854m"
+ignoreUntil = 2027-02-28
+reason = "io.opentelemetry:opentelemetry-api は Kotlin のビルド用ツールのクラスパス(swiftExportClasspathResolvable)だけに入り、XCFramework とサーバーには含まれない。Kotlin Gradle プラグインの更新で追随する"
+
+[[IgnoredVulns]]
+id = "GHSA-rcgg-9c38-7xpx"
+ignoreUntil = 2027-02-28
+reason = "同上(opentelemetry-api はビルド用ツールのクラスパスのみ)"
