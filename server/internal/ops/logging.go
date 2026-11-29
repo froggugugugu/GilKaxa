@@ -23,6 +23,8 @@ var logAllowedKeys = map[string]struct{}{
 	slog.TimeKey: {}, slog.LevelKey: {}, slog.MessageKey: {}, slog.SourceKey: {},
 	// 共通
 	"err": {}, "method": {}, "endpoint": {}, "server_id": {}, "addr": {}, "tls": {}, "count": {}, "created": {},
+	// 初代管理者の招待の期限(時刻のみ。招待トークンは含まない)
+	"expires_at": {},
 	// TLS(公開鍵の指紋は公開してよい)
 	"spki_sha256_base64": {},
 	// バックアップ(パスはサーバーの設定値。内容は含まない)

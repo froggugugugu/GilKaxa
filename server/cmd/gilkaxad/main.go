@@ -128,10 +128,12 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		if opts.OnConnectInfo != nil {
 			opts.OnConnectInfo(info)
 		}
-		if err := printConnectQR(stdout, info); err != nil {
+		expiresAt := clock.Now().Add(ops.BootstrapInviteTTL).UTC()
+		if err := printConnectQR(stdout, info, expiresAt); err != nil {
 			return err
 		}
-		log.Info("初代管理者の招待を発行し、接続 QR を標準出力に表示しました(再表示はできません)", "server_id", serverID)
+		log.Info("初代管理者の招待を発行し、接続 QR を標準出力に表示しました(再表示はできません。期限を過ぎたら gilkaxad を再起動すると発行し直します)",
+			"server_id", serverID, "expires_at", expiresAt.Format(time.RFC3339))
 	}
 
 	// 5. 署名認証(全モジュールで 1 つを共用)→ バージョン交換 → ルーター(T12〜T18)
@@ -222,11 +224,12 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 
 // printConnectQR は接続情報(URL・指紋・サーバー ID)と QR を w に書く。
 // QR は招待トークンを含むので、構造化ログには出さず標準出力にだけ書く。
-func printConnectQR(w io.Writer, info ops.ConnectInfo) error {
+func printConnectQR(w io.Writer, info ops.ConnectInfo, expiresAt time.Time) error {
 	fmt.Fprintf(w, "\n=== GilKaxa 初回接続 QR(初代管理者の招待。再表示できません)===\n")
 	fmt.Fprintf(w, "サーバー URL : %s\n", info.URL)
 	fmt.Fprintf(w, "SPKI 指紋    : %s\n", info.Fingerprint)
-	fmt.Fprintf(w, "サーバー ID  : %s\n\n", info.ServerID)
+	fmt.Fprintf(w, "サーバー ID  : %s\n", info.ServerID)
+	fmt.Fprintf(w, "有効期限     : %s(UTC。過ぎたら gilkaxad を再起動すると発行し直す)\n\n", expiresAt.Format(time.RFC3339))
 	if err := ops.RenderQR(w, info.Payload()); err != nil {
 		return err
 	}

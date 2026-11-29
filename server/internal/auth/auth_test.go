@@ -423,6 +423,8 @@ func TestRevokedAndUnknownDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.expect(e.do(e.newReq(nonceN(2))), 401, CodeDeviceRevoked)
+	// 無効化された端末の正しい署名の要求はノンスを消費しない(同じノンスで送り直しても nonce_reused にならない)
+	e.expect(e.do(e.newReq(nonceN(2))), 401, CodeDeviceRevoked)
 	// 署名が不正なら、無効化された端末でも bad_signature(状態を教えない)
 	bad := e.newReq(nonceN(4))
 	bad.mutate = func(hd http.Header) { hd.Set(HeaderSig, base64.StdEncoding.EncodeToString(make([]byte, 64))) }
@@ -552,8 +554,8 @@ func TestPreAuthLimitCountsBadSignatures(t *testing.T) {
 	}
 	rec := e.do(e.newReq(nonceN(9)))
 	e.expect(rec, 429, CodeRateLimited)
-	if rec.Header().Get("Retry-After") == "" {
-		t.Error("Retry-After が無い")
+	if ra, err := strconv.Atoi(rec.Header().Get("Retry-After")); err != nil || ra < 1 || ra > 60 {
+		t.Errorf("Retry-After = %q(1〜60 秒の整数)", rec.Header().Get("Retry-After"))
 	}
 	e.clock.set(nowUnix + 61)
 	r := e.newReq(nonceN(10))
