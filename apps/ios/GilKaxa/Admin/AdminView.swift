@@ -140,7 +140,11 @@ struct AdminHomeView: View {
     /// 直近の復旧(パスワード忘却からの復旧。FR-009)。承認は要らないので、管理者はここで知る。
     private var recoverySection: some View {
         Section {
-            if model.recoveries.isEmpty {
+            if let e = model.recoveryError {
+                Label("直近の復旧を読めませんでした: \(e.message)", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(Theme.Palette.danger)
+                    .accessibilityIdentifier(AdminID.recoveryError)
+            } else if model.recoveries.isEmpty {
                 Text("復旧の記録はありません").foregroundStyle(Theme.Palette.secondaryText)
             }
             ForEach(Array(model.recoveries.enumerated()), id: \.offset) { _, r in

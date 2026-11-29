@@ -68,10 +68,13 @@ final class AdminViewModelTests: XCTestCase {
         await vm.reload()
         XCTAssertEqual(vm.loadState, .loaded)
         XCTAssertEqual(vm.recoveries, [rec])
-        // 直近の復旧を読めないときは、黙って空にせず読み込みの失敗にする
+        XCTAssertNil(vm.recoveryError)
+        // 直近の復旧を読めないときは、黙って空にせずその節に失敗を出す。承認待ち・端末の一覧は出したまま
         g.recoveriesResult = .failure(.communication)
         await vm.reload()
-        XCTAssertEqual(vm.loadState, .failed(.communication))
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertEqual(vm.recoveryError, .communication)
+        XCTAssertEqual(vm.recoveries, [])
     }
 
     func testReloadLoadsPendingMembersAndDevices() async {

@@ -36,6 +36,7 @@ enum AdminID {
     static let deviceSection = "admin.devices.section"
     static let recoverySection = "admin.recovery.section"
     static let recoveryRow = "admin.recovery.row"
+    static let recoveryError = "admin.recovery.error"
     static func deviceRow(_ id: String) -> String { "admin.device.row.\(id)" }
     static func deviceRevoke(_ id: String) -> String { "admin.device.revoke.\(id)" }
     static let revokeConfirm = "admin.revoke.confirm"

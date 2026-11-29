@@ -130,12 +130,14 @@ struct UnrecoverableNotice: View {
 
 struct FailureBanner: View {
     let failure: OnboardingFailure
+    /// キットの画面なら true(招待 QR 前提の文言を差し替える)。
+    var kit = false
     let onDismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.s) {
             Label(failure.title, systemImage: "xmark.octagon").font(.headline).foregroundStyle(Theme.Palette.danger)
-            Text(failure.message).font(.subheadline).foregroundStyle(Theme.Palette.primaryText)
+            Text(kit ? failure.kitMessage : failure.message).font(.subheadline).foregroundStyle(Theme.Palette.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Button("閉じる", action: onDismiss).font(.subheadline)
                 .accessibilityIdentifier("onboarding.error.dismiss")

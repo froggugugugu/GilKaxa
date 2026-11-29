@@ -15,6 +15,8 @@ final class AdminViewModel: ObservableObject {
     @Published private(set) var pending: [PendingMemberInfo] = []
     @Published private(set) var devices: [DeviceInfo] = []
     @Published private(set) var recoveries: [RecoveryRecordInfo] = []
+    /// 直近の復旧を読めなかった(補助の情報なので、承認待ち・端末の一覧は出したまま、この節だけ失敗を出す)。
+    @Published private(set) var recoveryError: AdminFailure?
 
     // 招待
     @Published private(set) var invite: InviteInfo?
@@ -41,13 +43,16 @@ final class AdminViewModel: ObservableObject {
         let p = await gateway.pendingMembers()
         let d = await gateway.devices()
         let r = await gateway.recentRecoveries()
-        switch (p, d, r) {
-        case (.success(let members), .success(let devs), .success(let recs)):
+        switch r {
+        case .success(let recs): recoveries = recs; recoveryError = nil
+        case .failure(let e): recoveries = []; recoveryError = e
+        }
+        switch (p, d) {
+        case (.success(let members), .success(let devs)):
             pending = members
             devices = devs
-            recoveries = recs
             loadState = .loaded
-        case (.failure(let e), _, _), (_, .failure(let e), _), (_, _, .failure(let e)):
+        case (.failure(let e), _), (_, .failure(let e)):
             loadState = .failed(e)
         }
     }

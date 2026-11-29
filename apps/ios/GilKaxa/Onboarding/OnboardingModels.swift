@@ -100,6 +100,18 @@ enum OnboardingFailure: Equatable {
     case memberDisabled
     case other
 
+    /// キットの画面(新しい端末の登録・復旧)で出す文言。招待 QR を前提にした文言だけを差し替え、残りは [message] と同じ。
+    var kitMessage: String {
+        switch self {
+        case .tlsPinMismatch:
+            return "サーバーの証明書の指紋がキットの QR と一致しません。接続先がすり替えられている可能性があるため、接続を中止しました。管理者にサーバーの状態を確認してもらってください。"
+        case .serverIdMismatch: return "接続先のサーバーがキットの QR のものと違います。正しいキットか確認してください。"
+        case .conflict: return "この端末はすでに登録されています。アプリを入れ直してから、もう一度お試しください。"
+        case .registrationUnconfirmed: return "登録できたかどうか確認できませんでした。通信を確かめてから、もう一度お試しください。"
+        default: return message
+        }
+    }
+
     var title: String {
         switch self {
         case .tlsPinMismatch: return "接続先を確認できません"
@@ -143,7 +155,7 @@ enum OnboardingFailure: Equatable {
         case .wrongCredentials:
             return "マスターパスワードかシークレットキーが違います。パスワードを忘れた場合は、最初の画面の「マスターパスワードを忘れた」から復旧してください。"
         case .recoveryFailed:
-            return "復旧コード・シークレットキー・キットの QR のどれかが違います。キットの表記を確かめて、もう一度入力してください。"
+            return "復旧コードかキットの QR が違います。キットの表記を確かめて、もう一度入力してください。"
         case .memberDisabled: return "このメンバーは管理者によって無効にされています。管理者に連絡してください。"
         case .other: return "予期しないエラーが発生しました。もう一度お試しください。"
         }

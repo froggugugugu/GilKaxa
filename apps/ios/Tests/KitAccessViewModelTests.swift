@@ -98,6 +98,31 @@ final class KitAccessViewModelTests: XCTestCase {
         XCTAssertEqual(m.password, "")
     }
 
+    func testScansAfterConfirmationAreIgnoredAndRetryAfterFailureIsPossible() async {
+        let (m, backend) = makeModel(.newDevice)
+        m.handleScannedCode(qr)
+        m.handleScannedCode("gkx://connect?other")
+        XCTAssertEqual(m.connectQr, qr, "確定した QR はカメラが別のコードを返しても変えない")
+        backend.result = .wrongCredentials
+        fill(m, recover: false)
+        await m.submit()
+        XCTAssertEqual(m.failure, .wrongCredentials)
+        backend.result = nil
+        m.password = "the right password"
+        XCTAssertTrue(m.canSubmit, "失敗の後はパスワードを入れ直して送り直せる")
+        await m.submit()
+        XCTAssertTrue(m.succeeded)
+        XCTAssertEqual(backend.enrolled?.masterPassword, "the right password")
+    }
+
+    func testKitScreenDoesNotShowInviteWording() {
+        for f in [OnboardingFailure.tlsPinMismatch, .serverIdMismatch, .conflict, .registrationUnconfirmed] {
+            XCTAssertFalse(f.kitMessage.contains("招待"), "\(f): \(f.kitMessage)")
+        }
+        XCTAssertEqual(OnboardingFailure.network.kitMessage, OnboardingFailure.network.message)
+        XCTAssertFalse(OnboardingFailure.recoveryFailed.message.contains("シークレットキー"), "SK の誤りは復旧の失敗の理由にならない")
+    }
+
     func testFailureMessagesForKitErrors() {
         for f in [OnboardingFailure.invalidConnectQr, .invalidSecretKey, .invalidRecoveryCode, .wrongCredentials, .recoveryFailed, .memberDisabled] {
             XCTAssertFalse(f.message.isEmpty, "\(f)")

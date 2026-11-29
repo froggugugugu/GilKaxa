@@ -1,5 +1,6 @@
 package gkx.app.wiring
 
+import gkx.crypto.RecoveryCodeCodec
 import gkx.app.admin.AdminResult
 import gkx.app.onboarding.KitSaveMethod
 import gkx.app.onboarding.MEMBER_TOKEN
@@ -21,6 +22,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -217,11 +219,15 @@ class AppFactoryTest {
         val phone = testFactory(dir, server, keys).launch()
         val setup = assertIs<AppState.NotEnrolled>(phone.currentState).setup
         val newPassword = "a brand new passphrase"
-        // 復旧コードの誤りは理由を区別しない 1 種類の失敗。状態は未導入のまま
-        val wrongRc = kit.recoveryCodeDisplay.reversed()
+        // 形式は正しいが違う復旧コードは、理由を区別しない 1 種類の失敗(RecoveryFailed)。状態は未導入のまま
+        val wrongRc = RecoveryCodeCodec.encode(ByteArray(RecoveryCodeCodec.RECOVERY_CODE_BYTES) { 7 })
+        assertNotEquals(kit.recoveryCodeDisplay, wrongRc)
         val bad = runSync { setup.recoverWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, wrongRc, newPassword, "新しい iPhone") }
-        assertIs<AppError.Onboarding>(assertIs<AppResult.Err>(bad).error)
+        assertEquals(AppError.Onboarding(OnboardingError.RecoveryFailed), assertIs<AppResult.Err>(bad).error)
         assertIs<AppState.NotEnrolled>(phone.currentState)
+        // 形式の誤り(チェック文字が合わない)は別の失敗
+        val malformed = runSync { setup.recoverWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, "XXXX", newPassword, "d") }
+        assertEquals(AppError.Onboarding(OnboardingError.InvalidRecoveryCode), assertIs<AppResult.Err>(malformed).error)
         assertNull(setup.connectQrServerUrl("gkx://nope"))
         assertTrue(setup.connectQrServerUrl(kit.connectQrPayload())!!.startsWith("https://"))
         val badQr = runSync { setup.recoverWithKit("gkx://nope", kit.secretKeyDisplay, kit.recoveryCodeDisplay, newPassword, "x") }
