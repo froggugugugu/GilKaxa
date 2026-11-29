@@ -202,3 +202,14 @@ enum ItemsGatewayError: Error, Equatable {
         }
     }
 }
+
+/// 「パスワード変更を促す一覧」の 1 件(FR-011。Kotlin の `ReviewLogin` の写し)。パスワードは含めない。
+/// どのアイテムを載せるか(個人保管庫のログインだけ・名前順)は Kotlin の `PasswordChangeReview` が決める。
+struct PasswordReviewModel: Equatable, Identifiable {
+    let itemId: String
+    let name: String
+    let username: String
+    let url: String?
+
+    var id: String { itemId }
+}

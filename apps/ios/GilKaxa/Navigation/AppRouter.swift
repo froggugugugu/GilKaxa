@@ -15,6 +15,8 @@ enum MainRoute: Hashable {
     case itemEdit(id: String?)
     case admin
     case syncStatus
+    /// 「パスワード変更を促す一覧」(FR-011。本人の端末)。
+    case passwordReview
 }
 
 @MainActor

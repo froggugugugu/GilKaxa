@@ -33,6 +33,13 @@ struct ItemListContent: View {
                     .accessibilityIdentifier("items.restoreBanner")
                 }
             }
+            if model.showsPasswordReviewEntry {
+                Section {
+                    Button { router.push(.passwordReview) } label: { PasswordReviewEntry(count: model.passwordReviewCount) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("items.passwordReview")
+                }
+            }
             Section {
                 ForEach(rows) { item in
                     Button { router.push(.itemDetail(id: item.itemId)) } label: { ItemRow(item: item) }

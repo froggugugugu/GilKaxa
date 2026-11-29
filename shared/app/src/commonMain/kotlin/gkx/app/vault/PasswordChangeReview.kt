@@ -11,6 +11,9 @@ class ReviewLogin(val itemId: String, val name: String, val username: String, va
  * (管理者側の案内は admin 側の `DeviceAdmin.revoke` が返す)。
  */
 object PasswordChangeReview {
+    /** 画面の名前。管理者の案内(admin 側の `RevocationNotices.passwordChangePrompt`)もこの名前で指す(wiring のテストで照合する)。 */
+    const val TITLE: String = "パスワード変更を促す一覧"
+
     fun forPersonalVault(repo: ItemRepository): List<ReviewLogin> =
         repo.list(repo.personalVaultId()).mapNotNull { v ->
             (v.content as? LoginItem)?.let { ReviewLogin(v.itemId, it.name, it.username, it.url) }

@@ -37,6 +37,7 @@ struct MainView: View {
                     case .itemEdit(let id): ItemEditView(itemId: id)
                     case .admin: AdminView()
                     case .syncStatus: SyncStatusDetailView()
+                    case .passwordReview: PasswordReviewView()
                     }
                 }
         }

@@ -60,6 +60,8 @@ final class LoopbackHarness: ObservableObject {
     @Published private(set) var secondDeviceId = ""
     /// 2 台目の端末の同期状態(バーと同じ文言)。
     @Published private(set) var secondSync = ""
+    /// 2 台目の端末(本人)の「パスワード変更を促す一覧」(`<件数>:<名前,…>`。FR-011 の本人側の確認)。
+    @Published private(set) var secondReview = ""
 
     private var secondRuntime: AppRuntime?
     private var secondVault: UnlockedVault?
@@ -123,6 +125,26 @@ final class LoopbackHarness: ObservableObject {
         }
         refresh()
     }
+
+    /// ボタンを押した時点で同期中にする(XCUITest が前の結果を完了と見誤らないように)。
+    func markSecondSyncStarted() { secondSync = "syncing" }
+
+    /// 2 台目の端末で同期して個人保管庫を受け取り、ログインを 1 件作って送る(承認のあとに使う)。
+    func addLoginOnSecondDevice() async {
+        guard let vault = secondVault else { secondSync = "no-device"; return }
+        // 承認の前は個人保管庫が届いていないので、先に 1 回同期して受け取る
+        _ = try? await vault.syncNow()
+        let form = ItemForm.companion.login(name: "子の銀行", username: "ko", password: "second-device-secret", url: "https://bank.example", notes: "")
+        if let err = vault.createItem(form: form) as? AppResultErr { secondSync = "error:create \(err.error)"; return }
+        await syncSecondDevice()
+    }
+
+    /// 2 台目の端末(本人)の「パスワード変更を促す一覧」を読む。無効化のあとも端末内のデータから作れる。
+    func readSecondReview() {
+        guard let vault = secondVault else { secondReview = "no-device"; return }
+        let list = vault.passwordChangeReview()
+        secondReview = "\(list.count):" + list.map(\.name).joined(separator: ",")
+    }
 }
 
 /// 操作パネルを開くボタン(画面の左下)。`-gkxLoopback 1` のときだけ出す。
@@ -175,9 +197,14 @@ private struct LoopbackDebugPanel: View {
                         .accessibilityIdentifier("debug.loopback.enrollSecond")
                     Text("second=\(harness.secondStatus)").accessibilityIdentifier("debug.loopback.second")
                     Text(harness.secondDeviceId).font(.caption.monospaced()).accessibilityIdentifier("debug.loopback.secondDeviceId")
-                    Button("2 台目で同期") { Task { await harness.syncSecondDevice() } }
+                    Button("2 台目で同期") { harness.markSecondSyncStarted(); Task { await harness.syncSecondDevice() } }
                         .accessibilityIdentifier("debug.loopback.syncSecond")
                     Text("secondSync=\(harness.secondSync)").accessibilityIdentifier("debug.loopback.secondSync")
+                    Button("2 台目にログインを追加") { harness.markSecondSyncStarted(); Task { await harness.addLoginOnSecondDevice() } }
+                        .accessibilityIdentifier("debug.loopback.addSecondLogin")
+                    Button("2 台目の変更を促す一覧を読む") { harness.readSecondReview() }
+                        .accessibilityIdentifier("debug.loopback.readSecondReview")
+                    Text("secondReview=\(harness.secondReview)").accessibilityIdentifier("debug.loopback.secondReview")
                 }
             }
             .navigationTitle("Loopback(DEBUG)")

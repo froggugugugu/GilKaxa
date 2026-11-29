@@ -22,10 +22,12 @@ import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
 import gkx.app.vault.ItemView
 import gkx.app.vault.NoPersonalVaultException
+import gkx.app.vault.PasswordChangeReview
 import gkx.app.vault.PreRestoreVersion
 import gkx.app.vault.PreRestoreVersionNotFoundException
 import gkx.app.vault.RejectedChange
 import gkx.app.vault.RestoreMarkedItem
+import gkx.app.vault.ReviewLogin
 import gkx.app.vault.SessionLockedException
 import gkx.app.vault.VaultPermissionException
 import gkx.app.vault.LocalSyncStore
@@ -461,6 +463,19 @@ class UnlockedVault internal constructor(
 
     /** 「復元前の版を新しい版として送る」。印の付いた版でなければ [AppError.NotFound]、開けなければ [AppError.Unreadable]。 */
     fun restorePreRestoreVersion(orphanId: Long): AppResult<Unit> = guarded { items.restorePreRestoreVersion(orphanId) }.afterWrite()
+
+    /**
+     * 「パスワード変更を促す一覧」(FR-011。[PasswordChangeReview])。自分の個人保管庫のログインだけを名前順で返し、パスワードは含めない。
+     * 管理者が端末を無効化したあと、本人がこの端末で開く(管理者の案内 `RevocationNotices.passwordChangePrompt` が指す一覧)。
+     * 個人保管庫がまだ無い(初回の同期の前)・ロック中は空。
+     */
+    fun passwordChangeReview(): List<ReviewLogin> = readOr(emptyList()) {
+        try {
+            PasswordChangeReview.forPersonalVault(items)
+        } catch (e: NoPersonalVaultException) {
+            emptyList()
+        }
+    }
 
     /** 書き込みに成功したら、少し待って同期する(続けて書けば 1 回にまとまる)。 */
     private fun <T> AppResult<T>.afterWrite(): AppResult<T> {

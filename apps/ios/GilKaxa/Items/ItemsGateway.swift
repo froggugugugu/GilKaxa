@@ -28,6 +28,9 @@ protocol ItemsGateway: AnyObject {
     @discardableResult func keepCurrentVersion(itemId: String) -> Int
     /// 「復元前の版を新しい版として送る」。
     func restorePreRestoreVersion(orphanId: Int64) throws
+
+    /// 「パスワード変更を促す一覧」(FR-011)。端末が無効化されたとき、本人がこの端末で見る。
+    func passwordChangeReview() -> [PasswordReviewModel]
 }
 
 /// コピーの口(本番は `GuardedClipboardCopier`。テストは差し替える)。
@@ -68,6 +71,7 @@ final class UnavailableItemsGateway: ItemsGateway {
     func preRestoreVersions(itemId: String) -> [PreRestoreVersionModel] { [] }
     func keepCurrentVersion(itemId: String) -> Int { 0 }
     func restorePreRestoreVersion(orphanId: Int64) throws { throw ItemsGatewayError.locked }
+    func passwordChangeReview() -> [PasswordReviewModel] { [] }
 }
 
 /// メモリ上の実装。ViewModel のテストの差し替えと、DEBUG の画面確認(`-gkxDemoItems 1`。T55 の XCUITest 用)に使う。
@@ -218,5 +222,12 @@ final class InMemoryItemsGateway: ItemsGateway {
             return
         }
         throw ItemsGatewayError.notFound
+    }
+
+    /// 差し替え用の写し(本物の規則は Kotlin の `PasswordChangeReview`: 個人保管庫のログインだけ・名前順)。この口の項目はすべて個人保管庫。
+    func passwordChangeReview() -> [PasswordReviewModel] {
+        list().filter { $0.kind == .login }
+            .map { PasswordReviewModel(itemId: $0.itemId, name: $0.name, username: $0.username ?? "", url: $0.url) }
+            .sorted { $0.name < $1.name }
     }
 }

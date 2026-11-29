@@ -195,13 +195,38 @@ final class LoopbackUITests: XCTestCase {
 
     func testAdminRevokesSecondDeviceAndSeesGuidance() {
         onboardAsAdmin()
+        let items = ItemsScreen(app: app)
         let panel = LoopbackPanel(app: app)
+
+        // 本人の端末の「パスワード変更を促す一覧」: ログインが無いうちは入口を出さない
+        items.list.wait()
+        XCTAssertFalse(items.passwordReviewEntry.exists, "個人保管庫にログインが無ければ入口を出さない")
+        items.add().fillLogin(name: "家の銀行", username: "haha", password: "home-secret", url: "https://bank.example")
+        ItemEditScreen(app: app).save()
+        items.add().fillSecureNote(name: "金庫の番号", body: "1234")
+        ItemEditScreen(app: app).save()
+        items.row(named: "金庫の番号").wait()
+        items.passwordReviewEntry.wait().waitForLabel("CONTAINS", "パスワード変更を促す一覧(1 件)")
+        let review = items.openPasswordReview()
+        XCTAssertEqual(review.rowCount, 1, "ログインだけを出す(セキュアメモは出さない)")
+        XCTAssertFalse(app.element(containing: "home-secret").exists, "一覧にパスワードは出さない")
+        let detail = review.open(named: "家の銀行")
+        detail.password.wait(UIWait.normal, "一覧から詳細へ進める")
+        review.back() // 詳細 → 一覧
+        app.element("passwordReview.list").wait()
+        review.back() // 一覧 → アイテム一覧
+        items.list.wait()
+
         var secondId = ""
         panel.with { secondId = $0.enrollSecondDevice() }
         XCTAssertFalse(secondId.isEmpty)
 
-        let admin = ItemsScreen(app: app).openAdmin()
+        let admin = items.openAdmin()
         admin.approvePending(named: "子")
+        // 承認のあと、2 台目(子の端末)の個人保管庫にログインを 1 件作っておく
+        var added = ""
+        panel.with { added = $0.addLoginOnSecondDevice() }
+        XCTAssertEqual(added, "同期済み", "承認のあと 2 台目は書き込んで同期できる")
         admin.revoke(deviceId: secondId)
         app.staticTexts["admin.revoke.guidance.prompt"].wait().waitForLabel("CONTAINS", "子さん")
         app.element("admin.revoke.guidance.notice").wait()
@@ -218,5 +243,11 @@ final class LoopbackUITests: XCTestCase {
         panel.with { secondSync = $0.syncSecondDevice() }
         // 401 device_revoked は専用の案内(時刻のずれを疑わせる「認証に失敗しました」ではない)
         XCTAssertEqual(secondSync, "この端末は無効化されました", "無効化した端末には専用の文言が出る")
+
+        // 本人(子)の端末では、管理者の案内が指す「パスワード変更を促す一覧」に自分の個人保管庫のログインが出る。
+        // 2 台目は画面を持たない(プロセス内の 2 つ目の組み立て)ので、一覧は同じ口(UnlockedVault.passwordChangeReview)で読む
+        var secondReview = ""
+        panel.with { secondReview = $0.secondDeviceReview() }
+        XCTAssertEqual(secondReview, "1:子の銀行", "本人の端末の一覧には自分の個人保管庫のログインだけが出る")
     }
 }

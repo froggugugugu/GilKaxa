@@ -175,6 +175,43 @@ final class ItemsViewModelTests: XCTestCase {
         l.stop()
     }
 
+    // MARK: パスワード変更を促す一覧(FR-011)
+
+    func testPasswordReviewEntryCountsLoginsAndHidesWhenNoneOrSearching() {
+        let empty = ItemListViewModel(gateway: InMemoryItemsGateway()); empty.reload()
+        XCTAssertEqual(empty.passwordReviewCount, 0)
+        XCTAssertFalse(empty.showsPasswordReviewEntry, "該当が無いときは入口を出さない")
+
+        let onlyNote = InMemoryItemsGateway(); onlyNote.seed(.secureNote(name: "Wi-Fi", body: "x"))
+        let n = ItemListViewModel(gateway: onlyNote); n.reload()
+        XCTAssertFalse(n.showsPasswordReviewEntry, "セキュアメモは数えない")
+
+        let l = ItemListViewModel(gateway: gateway()); l.reload()
+        XCTAssertEqual(l.passwordReviewCount, 2)
+        XCTAssertTrue(l.showsPasswordReviewEntry)
+        l.query = "銀行"
+        XCTAssertFalse(l.showsPasswordReviewEntry, "検索中は入口を隠す")
+        l.query = "  "
+        XCTAssertTrue(l.showsPasswordReviewEntry)
+    }
+
+    func testPasswordReviewListsLoginsWithoutPasswordsAndFollowsChanges() throws {
+        let g = gateway()
+        let m = PasswordReviewViewModel(gateway: g)
+        m.reload()
+        XCTAssertEqual(m.items.map(\.name), ["GitHub", "銀行"])
+        XCTAssertEqual(m.items.map(\.username), ["taro", "hanako"])
+        XCTAssertEqual(m.items.first?.url, "https://github.com")
+        XCTAssertFalse(String(describing: m.items).contains("pw-1"), "パスワードは含めない")
+        // 各行の itemId で詳細が開ける
+        XCTAssertEqual(g.detail(itemId: m.items[1].itemId)?.draft?.name, "銀行")
+        // 削除したアイテムは読み直しで消える
+        try g.delete(itemId: m.items[0].itemId)
+        m.reload()
+        XCTAssertEqual(m.items.map(\.name), ["銀行"])
+        XCTAssertTrue(UnavailableItemsGateway().passwordChangeReview().isEmpty, "解錠中でなければ空")
+    }
+
     // MARK: Kotlin の型からの変換(ItemView / RejectedChange など)
 
     func testKotlinMapping() {
@@ -194,5 +231,10 @@ final class ItemsViewModelTests: XCTestCase {
         let withForm = KotlinItemsGateway.summary(from: v, form: ItemForm.companion.login(name: "銀行", username: "hanako", password: "p", url: "https://bank.example", notes: ""))
         XCTAssertEqual(withForm.name, "銀行"); XCTAssertEqual(withForm.username, "hanako"); XCTAssertEqual(withForm.url, "https://bank.example")
         XCTAssertEqual(KotlinItemsGateway.issue(ItemReadFailure.noVaultKey), .noVaultKey)
+        let review = KotlinItemsGateway.review(from: ReviewLogin(itemId: "i", name: "銀行", username: "hanako", url: nil))
+        XCTAssertEqual(review, PasswordReviewModel(itemId: "i", name: "銀行", username: "hanako", url: nil))
+        // 画面の名前は Kotlin が正(管理者の案内もこの名前で指す)
+        XCTAssertEqual(PasswordReviewText.title, "パスワード変更を促す一覧")
+        XCTAssertTrue(RevocationNotices.shared.passwordChangePrompt(memberDisplayName: "子").contains("「\(PasswordReviewText.title)」"))
     }
 }

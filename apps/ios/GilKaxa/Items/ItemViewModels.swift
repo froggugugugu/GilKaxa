@@ -19,6 +19,8 @@ final class ItemListViewModel: ObservableObject {
     @Published private(set) var items: [ItemSummary] = []
     @Published var query = ""
     @Published private(set) var restoreMarkedCount = 0
+    /// 「パスワード変更を促す一覧」の件数(0 なら入口を出さない)。
+    @Published private(set) var passwordReviewCount = 0
     /// 同期の状態が承認待ち(`AwaitingApproval`)。導入のあと解錠中に移ってからも、承認されるまで一覧の上部に案内を出し続ける。
     @Published private(set) var awaitingApproval = false
 
@@ -46,7 +48,11 @@ final class ItemListViewModel: ObservableObject {
     func reload() {
         items = gateway.list().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         restoreMarkedCount = gateway.restoreMarkedItems().count
+        passwordReviewCount = gateway.passwordChangeReview().count
     }
+
+    /// 検索中は一覧の上の入口を隠す(検索の結果だけを見せる)。
+    var showsPasswordReviewEntry: Bool { passwordReviewCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     /// 同期の状態が変わるたびに(pull で内容が変わりうるので)読み直す。
     func start() {
@@ -261,4 +267,18 @@ final class RestoreResolveViewModel: ObservableObject {
         }
         reload()
     }
+}
+
+// MARK: - パスワード変更を促す一覧(FR-011)
+
+/// 端末が無効化されたとき、本人がこの端末で見る一覧。載せるアイテムは Kotlin の `PasswordChangeReview` が決める
+/// (自分の個人保管庫のログインだけ・名前順・パスワードは含めない)。各行から詳細へ進み、そこで編集してパスワードを変える。
+@MainActor
+final class PasswordReviewViewModel: ObservableObject {
+    @Published private(set) var items: [PasswordReviewModel] = []
+    private let gateway: ItemsGateway
+
+    init(gateway: ItemsGateway) { self.gateway = gateway }
+
+    func reload() { items = gateway.passwordChangeReview() }
 }

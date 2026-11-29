@@ -63,6 +63,11 @@ extension ItemsGatewayError {
     }
 }
 
+/// 「パスワード変更を促す一覧」の画面の名前(Kotlin の `PasswordChangeReview.TITLE`。管理者の案内もこの名前で指す)。
+enum PasswordReviewText {
+    static var title: String { PasswordChangeReview.shared.TITLE }
+}
+
 // MARK: - Gateway
 
 /// `UnlockedVault`(Kotlin)の Swift 向けの口(`createItem` / `updateItem` / `itemForm` など。例外は投げず `AppResult` で返る)を
@@ -117,6 +122,10 @@ final class KotlinItemsGateway: ItemsGateway {
             id: r.id, kind: r.kind === SyncPendingKind.delete_ ? .delete : .put, itemId: r.itemId,
             reason: r.reason, attempts: r.attempts, createdAt: date(r.createdAt)
         )
+    }
+
+    static func review(from r: ReviewLogin) -> PasswordReviewModel {
+        PasswordReviewModel(itemId: r.itemId, name: r.name, username: r.username, url: r.url)
     }
 
     static func preRestore(from p: PreRestoreVersion, form: ItemForm?) -> PreRestoreVersionModel {
@@ -191,4 +200,6 @@ final class KotlinItemsGateway: ItemsGateway {
     func restorePreRestoreVersion(orphanId: Int64) throws {
         try unwrap(vault.restorePreRestoreVersion(orphanId: orphanId))
     }
+
+    func passwordChangeReview() -> [PasswordReviewModel] { vault.passwordChangeReview().map(Self.review(from:)) }
 }

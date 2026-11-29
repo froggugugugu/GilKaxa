@@ -205,6 +205,45 @@ class SwiftBridgeApiTest {
         assertEquals(0, d.db.outbox.size())
     }
 
+    // ---- パスワード変更を促す一覧(FR-011。本人の端末) ----
+
+    @Test
+    fun passwordChangeReviewListsOwnPersonalLoginsOnly() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        assertTrue(v.passwordChangeReview().isEmpty(), "ログインが無ければ空(入口を出さない)")
+        val bank = assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.login("銀行", "haha", "s3cret", "https://bank.example", ""))).value
+        assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.login("Amazon", "haha@example.com", "pw-2", "", "")))
+        assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.secureNote("暗証", "1234")))
+        d.repo.create(LoginItem("共有 Netflix", "family", "secret-3"), SHARED)
+        // 個人保管庫のログインだけ・名前順・パスワードは含めない
+        val review = v.passwordChangeReview()
+        assertEquals(listOf("Amazon", "銀行"), review.map { it.name })
+        val first = review.single { it.itemId == bank }
+        assertEquals("haha" to "https://bank.example", first.username to first.url)
+        assertNull(review.first().url, "空の URL は null")
+        assertTrue(review.none { it.toString().contains("s3cret") || it.toString().contains("pw-2") })
+        // 削除したアイテムは出ない
+        assertIs<AppResult.Ok<Unit>>(v.deleteItem(assertNotNull(v.personalVaultIdOrNull()), bank))
+        assertEquals(listOf("Amazon"), v.passwordChangeReview().map { it.name })
+        // ロック中は空
+        v.lock()
+        assertTrue(v.passwordChangeReview().isEmpty())
+    }
+
+    @Test
+    fun passwordChangeReviewWithoutPersonalVaultIsEmpty() {
+        val v = vaultOf(Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false))
+        assertTrue(v.passwordChangeReview().isEmpty())
+    }
+
+    @Test
+    fun adminRevocationPromptNamesTheReviewScreen() {
+        // 管理者の案内(admin)が指す画面の名前と、本人の端末の一覧(vault)の名前を揃える
+        assertTrue(gkx.app.admin.RevocationNotices.passwordChangePrompt("子").contains("「${gkx.app.vault.PasswordChangeReview.TITLE}」"))
+        assertTrue(gkx.app.admin.RevocationNotices.passwordChangePrompt(null).contains(gkx.app.vault.PasswordChangeReview.TITLE))
+    }
+
     // ---- 自動ロックの時間 ----
 
     private fun onboardAdmin(setup: AppSetup, invite: String): Pair<UnlockedVault, RecoveryKit> {

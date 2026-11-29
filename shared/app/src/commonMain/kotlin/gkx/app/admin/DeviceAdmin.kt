@@ -24,8 +24,8 @@ class RevocationGuidance(
 object RevocationNotices {
     fun passwordChangePrompt(memberDisplayName: String?): String {
         val who = memberDisplayName?.let { "${it}さん" } ?: "メンバー"
-        return "${who}の端末を無効化しました。この端末に保存されていた可能性のあるログインのパスワードを、" +
-            "${who}自身のアプリの「パスワード変更を促す一覧」で確認し、重要なものから変更するよう伝えてください。"
+        return "${who}の端末を無効化しました。${who}自身のアプリで、アイテム一覧の上にある「パスワード変更を促す一覧」を開き、" +
+            "この端末に保存されていた可能性のあるログインのうち、重要なものからパスワードを変更するよう伝えてください。"
     }
 
     const val DATA_NOT_ERASABLE: String =

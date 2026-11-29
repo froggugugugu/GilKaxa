@@ -135,6 +135,16 @@ struct ItemsScreen {
         return ItemDetailScreen(app: app)
     }
 
+    /// 一覧の上部の「パスワード変更を促す一覧」の入口(該当が無ければ出ない)。
+    var passwordReviewEntry: XCUIElement { app.buttons["items.passwordReview"] }
+
+    /// 入口から「パスワード変更を促す一覧」を開く。
+    func openPasswordReview() -> PasswordReviewScreen {
+        passwordReviewEntry.wait(UIWait.normal, "個人保管庫にログインがあれば入口が出る").tap()
+        app.element("passwordReview.list").wait()
+        return PasswordReviewScreen(app: app)
+    }
+
     func openAdmin() -> AdminScreen {
         app.buttons["admin.entry"].wait(UIWait.normal, "管理者には管理の入口が出る").tap()
         app.element("admin.root").wait()
@@ -256,6 +266,23 @@ struct AdminScreen {
     }
 }
 
+/// 「パスワード変更を促す一覧」(FR-011。本人の端末)。
+struct PasswordReviewScreen {
+    let app: XCUIApplication
+
+    func row(named name: String) -> XCUIElement { app.button(prefix: "passwordReview.row.", containing: name) }
+
+    var rowCount: Int { app.count(prefix: "passwordReview.row.") }
+
+    /// 行から詳細へ進む。
+    func open(named name: String) -> ItemDetailScreen {
+        row(named: name).wait().tap()
+        return ItemDetailScreen(app: app)
+    }
+
+    func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
+}
+
 /// DEBUG の Loopback 操作パネル(`-gkxLoopback 1` のときだけ)。
 struct LoopbackPanel {
     let app: XCUIApplication
@@ -300,9 +327,37 @@ struct LoopbackPanel {
         return app.staticTexts["debug.loopback.secondDeviceId"].label
     }
 
+    /// 2 台目の端末にログインを 1 件作って同期し、同期状態の文言を返す。
+    func addLoginOnSecondDevice() -> String {
+        waitForSecondSync(after: "debug.loopback.addSecondLogin")
+    }
+
+    /// 2 台目の端末(本人)の「パスワード変更を促す一覧」(`<件数>:<名前,…>`)。
+    func secondDeviceReview() -> String {
+        scrollIntoView(app.buttons["debug.loopback.readSecondReview"]).tapVisible(in: app)
+        let text = app.staticTexts["debug.loopback.secondReview"]
+        text.waitForLabel("!=", "secondReview=")
+        return text.label.replacingOccurrences(of: "secondReview=", with: "")
+    }
+
     /// 2 台目の端末で同期し、同期状態の文言を返す。
     func syncSecondDevice() -> String {
-        app.buttons["debug.loopback.syncSecond"].tap()
+        waitForSecondSync(after: "debug.loopback.syncSecond")
+    }
+
+    /// パネルの List は画面外の行を作らないので、要素が出るまで上へ送る。
+    private func scrollIntoView(_ element: XCUIElement) -> XCUIElement {
+        var tries = 0
+        while !element.exists && tries < 5 {
+            app.swipeUp(velocity: .slow)
+            tries += 1
+        }
+        return element
+    }
+
+    /// ボタンを押し、2 台目の同期が終わるのを待つ(押した時点でパネルが `syncing` にするので、前の結果を完了と見誤らない)。
+    private func waitForSecondSync(after button: String) -> String {
+        scrollIntoView(app.buttons[button]).tapVisible(in: app)
         let text = app.staticTexts["debug.loopback.secondSync"]
         let exp = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "label BEGINSWITH 'secondSync=' AND NOT (label IN {'secondSync=', 'secondSync=syncing'})"), object: text
