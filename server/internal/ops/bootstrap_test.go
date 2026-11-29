@@ -100,7 +100,7 @@ func TestIssueBootstrapInviteReissuesAfterExpiry(t *testing.T) {
 		t.Fatalf("新しい招待: %+v %v", inv, err)
 	}
 	// 新しい招待が生きている間はまた発行しない。
-	if _, issued, err := IssueBootstrapInvite(ctx, st, now.Add(time.Hour), rand.Reader); err != nil || issued {
+	if _, issued, err := IssueBootstrapInvite(ctx, st, now.Add(BootstrapInviteTTL-time.Second), rand.Reader); err != nil || issued {
 		t.Fatalf("再々発行しない: %v %v", issued, err)
 	}
 }
@@ -123,5 +123,12 @@ func TestIssueBootstrapInviteExpiredButAdminExistsDoesNotTouchInvites(t *testing
 	}
 	if _, err := st.R.GetInvite(ctx, store.HashInviteToken(old)); err != nil {
 		t.Fatalf("管理者が居るときは招待を掃除しない: %v", err)
+	}
+}
+
+// 招待は docker logs に残るので、有効期間は短く保つ(L-5)。延ばすならセキュリティの判断を経る。
+func TestBootstrapInviteTTLIsShort(t *testing.T) {
+	if BootstrapInviteTTL > time.Hour {
+		t.Fatalf("BootstrapInviteTTL = %v(1 時間以下にする)", BootstrapInviteTTL)
 	}
 }

@@ -13,8 +13,9 @@ import (
 	"gilkaxa/server/internal/store"
 )
 
-// BootstrapInviteTTL は初代管理者の招待の有効期間【仮定】7 日(OpenAPI の expires_in 上限と同じ)。
-const BootstrapInviteTTL = 7 * 24 * time.Hour
+// BootstrapInviteTTL は初代管理者の招待の有効期間【仮定】1 時間。招待は標準出力(docker logs)に残るので短くする
+// (セキュリティスキャン L-5)。期限切れで未使用なら、次の起動(docker compose restart)で発行し直す。
+const BootstrapInviteTTL = time.Hour
 
 // EnsureServerID は meta 行を無ければ作り(server_id は初回にランダム生成)、保存済みの server_id を返す。
 // 新しい DB には系統の識別子 restore_id(16 バイト乱数)も同時に作る(付録 B.3a)。
