@@ -17,6 +17,9 @@ services:
       - /dev/net/tun:/dev/net/tun
     cap_add:
       - net_admin
+    security_opt:
+      # NET_ADMIN が要るので cap_drop はできないが、setuid などでの権限の上昇は止める(セキュリティスキャン INFO)
+      - no-new-privileges:true
     sysctls:
       # nonroot の gilkaxad が 443 に bind できるようにする(名前空間はこのコンテナが持つ)
       net.ipv4.ip_unprivileged_port_start: "0"
