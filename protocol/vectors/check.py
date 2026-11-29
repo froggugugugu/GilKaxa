@@ -210,21 +210,28 @@ def rc_keys(rc, account_id):
     return rcm, kdf(rcm, 1, "GKXrcwr1", 32), kdf(rcm, 2, "GKXrcau1", 32)
 
 
+def rcsk_key(k_rc_wrap, sk):
+    return gh(b"GKX-RCSK-v1" + sk, 32, k_rc_wrap)
+
+
 for v in docs["recovery_wrap"]["vectors"]:
     i, e = v["input"], v["expected"]
     if v["mode"] == "derive_and_wrap":
-        rcm, kw, ka = rc_keys(H(i["recovery_code_hex"]), i["account_id"])
+        rcm, krc, ka = rc_keys(H(i["recovery_code_hex"]), i["account_id"])
+        kw = rcsk_key(krc, H(i["secret_key_hex"]))
         env = H(e["recovery_wrap_hex"])
         ad = AD_RECOVERY + i["account_id"].encode()
         _, psk = box_kp(H(i["personal_seed_hex"]))
         pt = psk + (H(i["admin_sign_seed_hex"]) if "admin_sign_seed_hex" in i else b"")
-        got = dict(rc_master_hex=rcm.hex(), k_rc_wrap_hex=kw.hex(), k_rc_auth_seed_hex=ka.hex(), recovery_auth_pk_hex=ed_pk(ka).hex(),
+        got = dict(rc_master_hex=rcm.hex(), k_rc_wrap_hex=krc.hex(), k_rcsk_wrap_hex=kw.hex(), k_rc_auth_seed_hex=ka.hex(), recovery_auth_pk_hex=ed_pk(ka).hex(),
                    personal_pk_hex=box_kp(H(i["personal_seed_hex"]))[0].hex(), plaintext_hex=pt.hex(), ad_hex=ad.hex())
         for k, x in got.items():
             if x != e[k]:
                 fail(f"{v['id']}: {k} 不一致")
         if aead_open(env[24:], ad, env[:24], kw) != pt or env[:24].hex() != i["wrap_nonce_hex"] or len(env) != e["recovery_wrap_length"]:
             fail(f"{v['id']}: recovery_wrap を開けない / 長さ")
+        if aead_open(env[24:], ad, env[:24], krc) is not None:
+            fail(f"{v['id']}: SK を混ぜる前の鍵で開けてしまった")
         if kw == ka or base64.b64encode(env).decode() != e["recovery_wrap_b64"]:
             fail(f"{v['id']}: 鍵の分離 / b64")
     else:

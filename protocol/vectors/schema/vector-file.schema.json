@@ -246,10 +246,11 @@
             "mode": { "const": "derive_and_wrap" },
             "input": {
               "type": "object",
-              "required": ["recovery_code_hex", "account_id", "personal_seed_hex", "wrap_nonce_hex"],
+              "required": ["recovery_code_hex", "secret_key_hex", "account_id", "personal_seed_hex", "wrap_nonce_hex"],
               "additionalProperties": false,
               "properties": {
                 "recovery_code_hex": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+                "secret_key_hex": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
                 "account_id": { "$ref": "#/$defs/uuid" },
                 "personal_seed_hex": { "$ref": "#/$defs/hex32" },
                 "admin_sign_seed_hex": { "$ref": "#/$defs/hex32" },
@@ -258,11 +259,12 @@
             },
             "expected": {
               "type": "object",
-              "required": ["rc_master_hex", "k_rc_wrap_hex", "k_rc_auth_seed_hex", "recovery_auth_pk_hex", "personal_pk_hex", "plaintext_hex", "ad_hex", "recovery_wrap_hex", "recovery_wrap_b64", "recovery_wrap_length"],
+              "required": ["rc_master_hex", "k_rc_wrap_hex", "k_rcsk_wrap_hex", "k_rc_auth_seed_hex", "recovery_auth_pk_hex", "personal_pk_hex", "plaintext_hex", "ad_hex", "recovery_wrap_hex", "recovery_wrap_b64", "recovery_wrap_length"],
               "additionalProperties": false,
               "properties": {
                 "rc_master_hex": { "$ref": "#/$defs/hex32" },
                 "k_rc_wrap_hex": { "$ref": "#/$defs/hex32" },
+                "k_rcsk_wrap_hex": { "$ref": "#/$defs/hex32" },
                 "k_rc_auth_seed_hex": { "$ref": "#/$defs/hex32" },
                 "recovery_auth_pk_hex": { "$ref": "#/$defs/hex32" },
                 "personal_pk_hex": { "$ref": "#/$defs/hex32" },

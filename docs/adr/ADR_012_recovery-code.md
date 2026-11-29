@@ -42,5 +42,6 @@ FR-009 は「リカバリーキットだけで復旧」を求める。マスタ�
 
 - ADR-001
 - ADR-004
+- ADR-016(`recovery_wrap` の鍵に SK を混ぜる改訂)
 
 出典: `output/design/ARCH_GilKaxa.md` 付録 A.2a / A.4。実装は `shared/app/onboarding/RecoverUseCase.kt`

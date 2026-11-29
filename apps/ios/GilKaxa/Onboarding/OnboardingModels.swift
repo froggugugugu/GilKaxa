@@ -155,7 +155,7 @@ enum OnboardingFailure: Equatable {
         case .wrongCredentials:
             return "マスターパスワードかシークレットキーが違います。パスワードを忘れた場合は、最初の画面の「マスターパスワードを忘れた」から復旧してください。"
         case .recoveryFailed:
-            return "復旧コードかキットの QR が違います。キットの表記を確かめて、もう一度入力してください。"
+            return "復旧コード・シークレットキー・キットの QR のどれかが違います。3 つとも同じキット(自分のキット)のものか確かめて、もう一度入力してください。"
         case .memberDisabled: return "このメンバーは管理者によって無効にされています。管理者に連絡してください。"
         case .other: return "予期しないエラーが発生しました。もう一度お試しください。"
         }

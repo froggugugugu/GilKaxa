@@ -100,11 +100,11 @@ class OnboardingFlowTest {
         f.next()
         val account = f.account()!!
         val rcBytes = RecoveryCodeCodec.decode(kit.recoveryCodeDisplay)!!
-        val rcKeys = Kdf.deriveRecoveryKeys(rcBytes, kit.accountId)
+        val rcKeys = Kdf.deriveRecoveryKeys(rcBytes, skBytes, kit.accountId)
         val secrets = mapOf(
             "RC" to rcBytes, "RC表記" to kit.recoveryCodeDisplay.encodeToByteArray(),
             "RC表記(ハイフン無し)" to kit.recoveryCodeDisplay.replace("-", "").encodeToByteArray(),
-            "RCm" to rcKeys.master, "K_rc_wrap" to rcKeys.wrapKey, "K_rc_auth" to rcKeys.authSeed,
+            "RCm" to rcKeys.master, "K_rcsk_wrap" to rcKeys.wrapKey, "K_rc_wrap" to Kdf.recoveryWrapKey(rcKeys.master), "K_rc_auth" to rcKeys.authSeed,
             "SK" to skBytes, "password" to pw, "password(raw)" to password.encodeToByteArray(), "AK" to keys.ak, "wrapKey" to keys.wrapKey,
             "authSeed" to keys.authSeed, "personal_sk" to account.personalSecretKey, "admin_seed" to account.adminSignSeed!!,
             "SK表記" to kit.secretKeyDisplay.encodeToByteArray(), "SK表記(ハイフン無し)" to kit.secretKeyDisplay.replace("-", "").encodeToByteArray(),

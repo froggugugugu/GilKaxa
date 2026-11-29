@@ -191,7 +191,7 @@ paths:
       summary: 復旧(リカバリーキット)のチャレンジを取得する(FR-009 / FR-014)
       description: |
         **署名なし**。復旧コード RC で署名するためのチャレンジ(32 バイト乱数、有効期限 120 秒、一度だけ使える)と、`recovery_wrap` を返す。
-        クライアントは `recovery_wrap` を RC 由来の `K_rc_wrap` で開いて個人秘密鍵を取り出し、新しい `E_wrap` を作ってから `recover` を呼ぶ
+        クライアントは `recovery_wrap` を RC と SK から導いた `K_rcsk_wrap` で開いて個人秘密鍵を取り出し、新しい `E_wrap` を作ってから `recover` を呼ぶ
         (新しい `E_wrap` に個人秘密鍵が要るため、`recover` の応答では遅い。ARCH 付録 A.4)。RC なしでは `recovery_wrap` は開けない。
         RC からの鍵導出は `member_id` だけで足りるため、ソルトや `kdf_params` は返さない。
         **メンバーの存在を隠す**: 未知の `member_id` にも同じ形・同じ状態コード(200)の応答を返す。チャレンジは保存せず、
@@ -928,7 +928,7 @@ components:
         memlimit: { type: integer, minimum: 8192, description: バイト, examples: [268435456] }
     RecoveryWrap:
       description: |
-        個人秘密鍵(X25519、32 バイト。管理者は続けて管理者署名鍵の Ed25519 種 32 バイト)を `K_rc_wrap` で包んだもの。
+        個人秘密鍵(X25519、32 バイト。管理者は続けて管理者署名鍵の Ed25519 種 32 バイト)を `K_rcsk_wrap`(RC と SK から。ARCH 付録 A.2a、ADR-016)で包んだもの。
         `nonce(24) ‖ XChaCha20-Poly1305(ad = "GKX-RECOVERY-v1" ‖ accountId の ASCII)` の Base64(member 72 バイト / admin 104 バイト)。
         E_wrap・admin_sign_wrap とは AD が違う。ベクタ `recovery_wrap`。
       allOf:

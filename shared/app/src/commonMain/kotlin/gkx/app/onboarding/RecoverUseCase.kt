@@ -28,11 +28,12 @@ import gkx.platform.SystemClock
  * キット(SK + 復旧コード RC)と**新しい**マスターパスワードだけで、旧パスワードも既存の端末も要らない。
  *
  * 1. キットの接続情報で接続を固定(`hello`) → 署名なしの `recovery-challenge`(challenge と `recovery_wrap`)。
- * 2. RC から `K_rc_wrap` / `K_rc_auth`(A.2a)→ `recovery_wrap` を開いて個人秘密鍵(管理者は署名鍵の種も)。**開けなければここで中止**(以降は何も送らない)。
+ * 2. RC と SK から `K_rcsk_wrap`、RC から `K_rc_auth`(A.2a。ADR-016)→ `recovery_wrap` を開いて個人秘密鍵(管理者は署名鍵の種も)。
+ *    **開けなければここで中止**(以降は何も送らない)。RC の誤りも、別のキットの SK もここで止まる。
  * 3. 新しいソルトで新しい AK(既存の SK + 新パスワード)→ 新しい `E_wrap`(管理者は `admin_sign_wrap` も)と `account_auth` の鍵。
  * 4. 新しい端末鍵を作り、`K_rc_auth` で署名して `recover`(署名は新しい資格情報のハッシュを束縛する)。
  *
- * RC の誤り・未知のメンバー・署名不正はすべて [OnboardingError.RecoveryFailed] の 1 種類(区別できない)。
+ * RC の誤り・SK の誤り(チェック文字は合うが別のキットの値)・未知のメンバー・署名不正はすべて [OnboardingError.RecoveryFailed] の 1 種類(区別できない)。
  * サーバーへ送るのは公開鍵・暗号文・署名・ソルト等だけで、SK / RC / AK / パスワードは含まれない。
  * RC は端末に保存しない(この関数の中でゼロ化する)。
  */
@@ -102,12 +103,12 @@ class RecoverUseCase(
             is ApiResult.Failure -> return fail(mapRecoverError(r.error))
             is ApiResult.Ok -> r.value
         }
-        val rcKeys = Kdf.deriveRecoveryKeys(rc, kit.memberId)
+        val rcKeys = Kdf.deriveRecoveryKeys(rc, sk, kit.memberId)
         var payload: RecoveryPayload? = null
         var deviceId: String? = null
         var handedOver = false
         try {
-            // RC が違う・メンバーが未知(サーバーの偽の recovery_wrap)なら開けない。ここで中止し、サーバーには何も送らない。
+            // RC が違う・SK が別のキットのもの・メンバーが未知(サーバーの偽の recovery_wrap)なら開けない。ここで中止し、サーバーには何も送らない。
             val opened = RecoveryEnvelope.unwrap(rcKeys.wrapKey, kit.memberId, ch.recoveryWrap) ?: return fail(OnboardingError.RecoveryFailed)
             payload = opened
             val personalSk = opened.personalSecretKey

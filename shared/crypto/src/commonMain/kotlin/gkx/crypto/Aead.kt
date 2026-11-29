@@ -189,7 +189,7 @@ class RecoveryPayload(val personalSecretKey: ByteArray, val adminSignSeed: ByteA
 }
 
 /**
- * recovery_wrap(付録 A.3): `nonce(24) ‖ AEAD(key = K_rc_wrap, ad = Aad.recovery(accountId), pt = personal_sk 32B [‖ 管理者署名鍵の種 32B])`。
+ * recovery_wrap(付録 A.3): `nonce(24) ‖ AEAD(key = K_rcsk_wrap(RC と SK から。[Kdf.deriveRecoveryKeys]), ad = Aad.recovery(accountId), pt = personal_sk 32B [‖ 管理者署名鍵の種 32B])`。
  * member は 72 バイト、admin は 104 バイト。
  */
 object RecoveryEnvelope {

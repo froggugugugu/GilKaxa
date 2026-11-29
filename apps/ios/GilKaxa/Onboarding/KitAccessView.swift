@@ -288,10 +288,6 @@ struct KitAccessContent: View {
             secretField("シークレットキー(キットの表記どおり)", text: $model.secretKey, id: "kitAccess.secretKey")
             if model.mode == .recover {
                 secretField("復旧コード(キットの表記どおり)", text: $model.recoveryCode, id: "kitAccess.recoveryCode")
-                // 復旧では SK の正しさをサーバーも端末も確かめられない(打ち間違いはチェック文字で見つかるが、別のキットの SK は通る)
-                Text("シークレットキーは、必ず自分のキットの値を入れてください。別の人のキットの値を入れても復旧は進みますが、以後は自分のキットのシークレットキーで解錠できなくなります(その場合は、正しい値でもう一度復旧すれば直ります)。")
-                    .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
-                    .accessibilityIdentifier("kitAccess.secretKeyWarning")
             }
             plainField("この端末の名前", text: $model.deviceName, id: "kitAccess.deviceName")
 

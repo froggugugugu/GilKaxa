@@ -100,7 +100,7 @@ class CredentialChangeUseCase internal constructor(
         currentPassword: String,
     ): OnboardingResult<RecoveryKit> = withCurrent(kit, secretKeyText, deviceId, currentPassword, null) { cur, sk, _, signer, conn ->
         val rc = RecoveryCodeCodec.generate(random)
-        val rcKeys = Kdf.deriveRecoveryKeys(rc, kit.memberId)
+        val rcKeys = Kdf.deriveRecoveryKeys(rc, sk, kit.memberId)
         try {
             val kp = Signer.keyPairFromSeed(rcKeys.authSeed)
             Wipe.wipe(kp.secretKey)
@@ -135,13 +135,18 @@ class CredentialChangeUseCase internal constructor(
      */
     suspend fun confirmRecoveryCode(candidate: RecoveryKit): OnboardingResult<Boolean> {
         val rc = RecoveryCodeCodec.decode(candidate.recoveryCodeDisplay) ?: return fail(OnboardingError.InvalidRecoveryCode)
+        val sk = SecretKeyCodec.decode(candidate.secretKeyDisplay)
+        if (sk == null) {
+            Wipe.wipe(rc)
+            return fail(OnboardingError.InvalidSecretKey)
+        }
         try {
             val conn = when (val r = establish(connector, candidate.serverUrl, candidate.spkiFingerprint, candidate.serverId)) {
                 is OnboardingResult.Err -> return r
                 is OnboardingResult.Ok -> r.value
             }
             try {
-                val rcKeys = Kdf.deriveRecoveryKeys(rc, candidate.accountId)
+                val rcKeys = Kdf.deriveRecoveryKeys(rc, sk, candidate.accountId)
                 try {
                     val active = recoveryCodeActive(conn, candidate.accountId, rcKeys.wrapKey)
                         ?: return fail(OnboardingError.Network(gkx.sync.SignedCaller.NETWORK_ERROR))
@@ -154,6 +159,7 @@ class CredentialChangeUseCase internal constructor(
             }
         } finally {
             Wipe.wipe(rc)
+            Wipe.wipe(sk)
         }
     }
 

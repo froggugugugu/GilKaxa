@@ -19,9 +19,12 @@ class RecoveryVectorsTest {
             val e = v["expected"]
             val id = v["id"].str
             val acc = i["account_id"].str
-            val keys = Kdf.deriveRecoveryKeys(i["recovery_code_hex"].bytes, acc)
+            val keys = Kdf.deriveRecoveryKeys(i["recovery_code_hex"].bytes, i["secret_key_hex"].bytes, acc)
             assertEquals(e["rc_master_hex"].str, keys.master.hex(), "$id: RCm")
-            assertEquals(e["k_rc_wrap_hex"].str, keys.wrapKey.hex(), "$id: K_rc_wrap")
+            val rcWrap = Kdf.recoveryWrapKey(keys.master)
+            assertEquals(e["k_rc_wrap_hex"].str, rcWrap.hex(), "$id: K_rc_wrap(中間値)")
+            assertEquals(e["k_rcsk_wrap_hex"].str, keys.wrapKey.hex(), "$id: K_rcsk_wrap")
+            assertEquals(e["k_rcsk_wrap_hex"].str, Kdf.recoveryEnvelopeKey(rcWrap, i["secret_key_hex"].bytes).hex(), "$id: K_rcsk_wrap(段ごと)")
             assertEquals(e["k_rc_auth_seed_hex"].str, keys.authSeed.hex(), "$id: K_rc_auth")
             assertEquals(e["recovery_auth_pk_hex"].str, Signer.keyPairFromSeed(keys.authSeed).publicKey.hex(), "$id: recovery_auth_pk")
             assertEquals(e["ad_hex"].str, Aad.recovery(acc).hex(), "$id: AD")
@@ -58,7 +61,7 @@ class RecoveryVectorsTest {
             }
             n++
         }
-        assertEquals(7, n)
+        assertEquals(9, n)
     }
 
     @Test
@@ -81,14 +84,15 @@ class RecoveryVectorsTest {
             assertEquals(e["message_utf8"].str, msg.decodeToString(), "$id: message")
             assertEquals(e["message_hex"].str, msg.hex(), "$id: message_hex")
 
-            val keys = Kdf.deriveRecoveryKeys(i["recovery_code_hex"].bytes, i["member_id"].str)
-            val pk = Signer.keyPairFromSeed(keys.authSeed).publicKey
+            // 署名の鍵は RC だけから導く(SK に依存しない)
+            val authSeed = Kdf.recoveryAuthSeed(Kdf.recoveryMaster(i["recovery_code_hex"].bytes, i["member_id"].str))
+            val pk = Signer.keyPairFromSeed(authSeed).publicKey
             val sig = e["signature_hex"].bytes
             // 署名はベクタの recovery_auth_pk で検証する(`signature_verifies` が正例 / 負例を表す)
             assertEquals(e["signature_verifies"].bool, Signer.verify(sig, msg, e["recovery_auth_pk_hex"].bytes), "$id: verifies")
             if (e["signature_verifies"].bool) {
                 assertEquals(e["recovery_auth_pk_hex"].str, pk.hex(), "$id: RC から導いた公開鍵")
-                assertEquals(e["signature_hex"].str, Signer.signWithSeed(msg, keys.authSeed).hex(), "$id: 署名は決定論")
+                assertEquals(e["signature_hex"].str, Signer.signWithSeed(msg, authSeed).hex(), "$id: 署名は決定論")
             }
             n++
         }

@@ -5,6 +5,7 @@ import gkx.crypto.Kdf
 import gkx.crypto.KdfParams
 import gkx.crypto.RecoveryCodeCodec
 import gkx.crypto.RecoveryEnvelope
+import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
 import gkx.sync.ApiError
 import gkx.sync.HttpResponseData
@@ -268,7 +269,7 @@ class LostResponseTest {
 
         // 復旧: recovery_wrap に管理者の署名鍵の種が入っていない
         val rc = RecoveryCodeCodec.decode(e.kit.recoveryCodeDisplay)!!
-        val rcKeys = Kdf.deriveRecoveryKeys(rc, e.kit.accountId)
+        val rcKeys = Kdf.deriveRecoveryKeys(rc, SecretKeyCodec.decode(e.kit.secretKeyDisplay)!!, e.kit.accountId)
         m.recoveryWrap = RecoveryEnvelope.wrap(rcKeys.wrapKey, e.kit.accountId, e.account.personalSecretKey, null)
         server.lenientAdminWrap = true
         val v3 = MemoryDeviceKeyVault()

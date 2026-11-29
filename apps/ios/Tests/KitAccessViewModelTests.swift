@@ -120,7 +120,8 @@ final class KitAccessViewModelTests: XCTestCase {
             XCTAssertFalse(f.kitMessage.contains("招待"), "\(f): \(f.kitMessage)")
         }
         XCTAssertEqual(OnboardingFailure.network.kitMessage, OnboardingFailure.network.message)
-        XCTAssertFalse(OnboardingFailure.recoveryFailed.message.contains("シークレットキー"), "SK の誤りは復旧の失敗の理由にならない")
+        // 別のキットの SK は復旧の段階で断られる(ADR-016)。失敗の文言は SK も候補に挙げる
+        XCTAssertTrue(OnboardingFailure.recoveryFailed.message.contains("シークレットキー"), OnboardingFailure.recoveryFailed.message)
     }
 
     func testFailureMessagesForKitErrors() {

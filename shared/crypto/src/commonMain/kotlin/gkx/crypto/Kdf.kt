@@ -48,7 +48,10 @@ class AccountKeys(val ak: ByteArray, val wrapKey: ByteArray, val authSeed: ByteA
     }
 }
 
-/** A.2a の導出結果(復旧コード RC 由来)。使い終わったら [wipe] する。 */
+/**
+ * A.2a の導出結果(復旧コード RC 由来)。使い終わったら [wipe] する。
+ * [wrapKey] は recovery_wrap を包む鍵 `K_rcsk_wrap`(RC と SK の両方に依存する)。[authSeed] は RC だけに依存する。
+ */
 class RecoveryKeys(val master: ByteArray, val wrapKey: ByteArray, val authSeed: ByteArray) {
     fun wipe() {
         Wipe.wipe(master)
@@ -162,6 +165,7 @@ object Kdf {
     private const val RC_AUTH_SEED_ID = 2UL
     private val CTX_RC_WRAP = "GKXrcwr1".encodeToByteArray()
     private val CTX_RC_AUTH = "GKXrcau1".encodeToByteArray()
+    private val RCSK_PREFIX = "GKX-RCSK-v1".encodeToByteArray()
 
     /** 1. RCm = BLAKE2b-256(key = RC(16B), msg = "GKX-RC-v1" ‖ accountId(ASCII))。RC は生の 16 バイト。 */
     fun recoveryMaster(recoveryCode: ByteArray, accountId: String): ByteArray {
@@ -176,17 +180,35 @@ object Kdf {
     /** 3. K_rc_auth(Ed25519 の種)= kdf(RCm, id=2, "GKXrcau1")。 */
     fun recoveryAuthSeed(rcMaster: ByteArray): ByteArray = Sodium.kdfDeriveFromKey(KEY_BYTES, RC_AUTH_SEED_ID, CTX_RC_AUTH, key32(rcMaster, "RCm"))
 
-    /** 1〜3 をまとめて実行する。 */
-    fun deriveRecoveryKeys(recoveryCode: ByteArray, accountId: String): RecoveryKeys {
+    /**
+     * 4. K_rcsk_wrap = BLAKE2b-256(key = K_rc_wrap(32B), msg = "GKX-RCSK-v1" ‖ SK(16B))。recovery_wrap はこの鍵で包む(ADR-016)。
+     * 復旧コードとシークレットキーの両方が無いと開けない。別のキットの SK や RC だけの漏洩では開けない。
+     */
+    fun recoveryEnvelopeKey(rcWrapKey: ByteArray, secretKey: ByteArray): ByteArray {
+        require(secretKey.size == SECRET_KEY_BYTES) { "SK は 16 バイト" }
+        val msg = RCSK_PREFIX + secretKey
+        try {
+            return Sodium.genericHash(msg, KEY_BYTES, key32(rcWrapKey, "K_rc_wrap"))
+        } finally {
+            Wipe.wipe(msg)
+        }
+    }
+
+    /** 1〜4 をまとめて実行する。[RecoveryKeys.wrapKey] は 4 の `K_rcsk_wrap`(中間の `K_rc_wrap` は残さない)。 */
+    fun deriveRecoveryKeys(recoveryCode: ByteArray, secretKey: ByteArray, accountId: String): RecoveryKeys {
+        require(secretKey.size == SECRET_KEY_BYTES) { "SK は 16 バイト" }
         val rcm = recoveryMaster(recoveryCode, accountId)
+        var rcWrap: ByteArray? = null
         var wrap: ByteArray? = null
         var done = false
         try {
-            wrap = recoveryWrapKey(rcm)
+            rcWrap = recoveryWrapKey(rcm)
+            wrap = recoveryEnvelopeKey(rcWrap, secretKey)
             val keys = RecoveryKeys(rcm, wrap, recoveryAuthSeed(rcm))
             done = true
             return keys
         } finally {
+            rcWrap?.let { Wipe.wipe(it) }
             if (!done) {
                 Wipe.wipe(rcm)
                 wrap?.let { Wipe.wipe(it) }

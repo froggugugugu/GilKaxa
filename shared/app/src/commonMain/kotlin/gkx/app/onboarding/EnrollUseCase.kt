@@ -228,13 +228,14 @@ class EnrollUseCase(
                 vk.wipe()
             }
 
-            // 復旧コード RC(A.2a): SK とは別の乱数。K_rc_wrap で個人秘密鍵(admin は署名鍵の種も)を包み、K_rc_auth の公開鍵を登録する。
+            // 復旧コード RC(A.2a): SK とは別の乱数。RC と SK から導いた K_rcsk_wrap で個人秘密鍵(admin は署名鍵の種も)を包み(ADR-016)、
+            // K_rc_auth(RC だけから)の公開鍵を登録する。
             val rc = RecoveryCodeCodec.generate(random)
             val recoveryWrap: ByteArray
             val recoveryAuthPk: ByteArray
             val rcDisplay: String
             try {
-                val rcKeys = Kdf.deriveRecoveryKeys(rc, accountId)
+                val rcKeys = Kdf.deriveRecoveryKeys(rc, session.secretKey, accountId)
                 try {
                     recoveryWrap = RecoveryEnvelope.wrap(rcKeys.wrapKey, accountId, personalKeys.secretKey, adminSeed, random)
                     val rkp = Signer.keyPairFromSeed(rcKeys.authSeed)

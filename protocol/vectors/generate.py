@@ -447,10 +447,17 @@ def rc_derive(rc: bytes, account_id: str):
     RCm        = BLAKE2b-256(key = RC(16B), msg = "GKX-RC-v1" ‖ accountId(ASCII))
     K_rc_wrap  = crypto_kdf_derive_from_key(RCm, id=1, ctx="GKXrcwr1")      # recovery_wrap を包む鍵
     K_rc_auth  = crypto_kdf_derive_from_key(RCm, id=2, ctx="GKXrcau1")      # recovery 認証 Ed25519 の種
+    K_rc_wrap は中間値。recovery_wrap は rcsk_wrap_key で SK も混ぜた K_rcsk_wrap で包む(ADR-016)。
     """
     assert len(rc) == 16
     rcm = blake2b256(b"GKX-RC-v1" + account_id.encode("ascii"), key=rc)
     return rcm, kdf_derive(rcm, 1, "GKXrcwr1", 32), kdf_derive(rcm, 2, "GKXrcau1", 32)
+
+
+def rcsk_wrap_key(k_rc_wrap: bytes, sk: bytes) -> bytes:
+    """K_rcsk_wrap = BLAKE2b-256(key = K_rc_wrap(32B), msg = "GKX-RCSK-v1" ‖ SK(16B))。RC と SK の両方が無いと recovery_wrap を開けない(ADR-016)。"""
+    assert len(k_rc_wrap) == 32 and len(sk) == 16
+    return blake2b256(b"GKX-RCSK-v1" + sk, key=k_rc_wrap)
 
 
 AD_RECOVERY = b"GKX-RECOVERY-v1"
@@ -459,12 +466,14 @@ AD_RECOVERY = b"GKX-RECOVERY-v1"
 def recovery_vector(vid, desc, admin: bool):
     account_id = uuid(vid + ":account")
     rc = det(vid + ":recovery-code", 16)
-    rcm, k_wrap, k_auth = rc_derive(rc, account_id)
+    sk = det(vid + ":secret-key", 16)
+    rcm, k_rc_wrap, k_auth = rc_derive(rc, account_id)
+    k_wrap = rcsk_wrap_key(k_rc_wrap, sk)
     auth_pk, _ = ed_keypair(k_auth)
     personal_seed = det(vid + ":personal-seed", 32)
     ppk, psk = box_keypair(personal_seed)
     pt = psk
-    inp = {"recovery_code_hex": rc.hex(), "account_id": account_id, "personal_seed_hex": personal_seed.hex()}
+    inp = {"recovery_code_hex": rc.hex(), "secret_key_hex": sk.hex(), "account_id": account_id, "personal_seed_hex": personal_seed.hex()}
     if admin:
         asd = det(vid + ":admin-sign-seed", 32)
         pt = psk + asd
@@ -476,16 +485,17 @@ def recovery_vector(vid, desc, admin: bool):
     env = nonce + ct
     assert aead_dec(ct, ad, nonce, k_wrap) == pt
     assert len(env) == (104 if admin else 72)
-    assert k_wrap != k_auth
+    assert k_wrap != k_auth and k_wrap != k_rc_wrap
     return {
         "id": vid,
         "mode": "derive_and_wrap",
         "description": desc,
-        "source": "ARCH 付録 A.2a / A.3(2026-11-28 改訂、Phase 4 の FR-009 復旧コード)。導出式と AD は本ベクタで確定。計算はすべて libsodium",
+        "source": "ARCH 付録 A.2a / A.3(2026-11-28 改訂、Phase 4 の FR-009 復旧コード。2026-11-29 に SK を包みの鍵へ混ぜる改訂 = ADR-016)。導出式と AD は本ベクタで確定。計算はすべて libsodium",
         "input": inp,
         "expected": {
             "rc_master_hex": rcm.hex(),
-            "k_rc_wrap_hex": k_wrap.hex(),
+            "k_rc_wrap_hex": k_rc_wrap.hex(),
+            "k_rcsk_wrap_hex": k_wrap.hex(),
             "k_rc_auth_seed_hex": k_auth.hex(),
             "recovery_auth_pk_hex": auth_pk.hex(),
             "personal_pk_hex": ppk.hex(),
@@ -500,11 +510,13 @@ def recovery_vector(vid, desc, admin: bool):
 
 def gen_recovery_wrap(out):
     vs = [
-        recovery_vector("recovery-member", "member: 個人秘密鍵 32B を K_rc_wrap で包む(72 バイト)", False),
+        recovery_vector("recovery-member", "member: 個人秘密鍵 32B を K_rcsk_wrap(RC と SK から)で包む(72 バイト)", False),
         recovery_vector("recovery-admin", "admin: 個人秘密鍵 32B に続けて管理者署名鍵の種 32B を包む(104 バイト)", True),
     ]
     base = vs[0]
-    k_wrap = bytes.fromhex(base["expected"]["k_rc_wrap_hex"])
+    k_wrap = bytes.fromhex(base["expected"]["k_rcsk_wrap_hex"])
+    k_rc_only = bytes.fromhex(base["expected"]["k_rc_wrap_hex"])
+    sk = bytes.fromhex(base["input"]["secret_key_hex"])
     env = bytes.fromhex(base["expected"]["recovery_wrap_hex"])
     acc = base["input"]["account_id"]
     nonce, ct = env[:24], env[24:]
@@ -514,8 +526,9 @@ def gen_recovery_wrap(out):
     ad_rec = AD_RECOVERY + acc.encode("ascii")
     other = uuid("recovery-other-account")
     rc = bytes.fromhex(base["input"]["recovery_code_hex"])
-    _, k_other_acc, _ = rc_derive(rc, other)
-    _, k_other_rc, _ = rc_derive(det("recovery-other-rc", 16), acc)
+    k_other_acc = rcsk_wrap_key(rc_derive(rc, other)[1], sk)
+    k_other_rc = rcsk_wrap_key(rc_derive(det("recovery-other-rc", 16), acc)[1], sk)
+    k_other_sk = rcsk_wrap_key(k_rc_only, det("recovery-other-sk", 16))
     env_ewrap_ad = nonce + aead_enc(pt, ad_ewrap, nonce, k_wrap)
     tampered = bytearray(env)
     tampered[30] ^= 1
@@ -527,14 +540,18 @@ def gen_recovery_wrap(out):
     assert aead_dec(bytes(tampered[24:]), ad_rec, nonce, k_wrap) is None
     assert aead_dec(ct, ad_rec, nonce, k_other_acc) is None
     assert aead_dec(ct, ad_rec, nonce, k_other_rc) is None
+    assert aead_dec(ct, ad_rec, nonce, k_other_sk) is None
+    assert aead_dec(ct, ad_rec, nonce, k_rc_only) is None
     negs = [
         ("neg-recovery-opened-with-ewrap-ad", "recovery_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する(封筒の取り違え防止)", k_wrap, env, acc, "ewrap"),
         ("neg-recovery-opened-with-adminsign-ad", "recovery_wrap を admin_sign_wrap の AD(GKX-ADMINSIGN-v1)で開こうとすると失敗する", k_wrap, env, acc, "admin_sign"),
-        ("neg-ewrap-ad-envelope-opened-with-recovery-ad", "同じ K_rc_wrap・ノンス・平文でも E_wrap の AD で包んだ封筒は recovery の AD では開けない", k_wrap, env_ewrap_ad, acc, "recovery"),
+        ("neg-ewrap-ad-envelope-opened-with-recovery-ad", "同じ K_rcsk_wrap・ノンス・平文でも E_wrap の AD で包んだ封筒は recovery の AD では開けない", k_wrap, env_ewrap_ad, acc, "recovery"),
         ("neg-recovery-other-account", "別のアカウント ID の AD では開けない", k_wrap, env, other, "recovery"),
         ("neg-recovery-tampered", "暗号文を 1 ビット反転すると開けない", k_wrap, bytes(tampered), acc, "recovery"),
-        ("neg-recovery-key-other-account", "同じ RC でも別のアカウント ID で導いた K_rc_wrap では開けない(accountId による分離)", k_other_acc, env, acc, "recovery"),
-        ("neg-recovery-wrong-rc", "別の復旧コードから導いた K_rc_wrap では開けない(入力ミス)", k_other_rc, env, acc, "recovery"),
+        ("neg-recovery-key-other-account", "同じ RC・SK でも別のアカウント ID で導いた鍵では開けない(accountId による分離)", k_other_acc, env, acc, "recovery"),
+        ("neg-recovery-wrong-rc", "別の復旧コードから導いた鍵では開けない(入力ミス)", k_other_rc, env, acc, "recovery"),
+        ("neg-recovery-wrong-sk", "正しい RC でも別のシークレットキー(別のキットの値)から導いた鍵では開けない(ADR-016)", k_other_sk, env, acc, "recovery"),
+        ("neg-recovery-rc-only-key", "SK を混ぜる前の K_rc_wrap(RC だけ)では開けない(RC だけの漏洩では開けない)", k_rc_only, env, acc, "recovery"),
     ]
     for vid, desc, k, e, a, who in negs:
         vs.append({"id": vid, "mode": "open_fails", "description": desc,
@@ -542,10 +559,10 @@ def gen_recovery_wrap(out):
                    "input": {"wrap_key_hex": k.hex(), "envelope_hex": e.hex(), "account_id": a, "open_with_ad": who},
                    "expected": {"opens": False}})
     write(out, "recovery_wrap.json", "recovery_wrap",
-          "復旧コード RC から K_rc_wrap / K_rc_auth を導き、member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違えが開けないことの負例つき。",
+          "復旧コード RC から K_rc_wrap / K_rc_auth を導き、SK を混ぜた K_rcsk_wrap で member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違え・別の SK・RC だけの鍵で開けないことの負例つき。",
           ["output/design/ARCH_GilKaxa.md 付録 A.2a, A.3", "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
           vs,
-          ENC_COMMON + " `derive_and_wrap` は入力(RC・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。")
+          ENC_COMMON + " `derive_and_wrap` は入力(RC・SK・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。")
 
 
 # ---------------------------------------------------------------- recover_signature

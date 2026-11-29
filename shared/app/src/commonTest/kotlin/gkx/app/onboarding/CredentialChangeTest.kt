@@ -160,7 +160,7 @@ class CredentialChangeTest {
         assertNotNull(body["recovery"])
         assertNotNull(body["current_auth_sig"])
         assertEquals(104, m.recoveryWrap.size)
-        val rcKeys = Kdf.deriveRecoveryKeys(RecoveryCodeCodec.decode(newKit.recoveryCodeDisplay)!!, e.kit.accountId)
+        val rcKeys = Kdf.deriveRecoveryKeys(RecoveryCodeCodec.decode(newKit.recoveryCodeDisplay)!!, SecretKeyCodec.decode(newKit.secretKeyDisplay)!!, e.kit.accountId)
         assertContentEquals(Signer.keyPairFromSeed(rcKeys.authSeed).publicKey, m.recoveryAuthPk)
         val opened = RecoveryEnvelope.unwrap(rcKeys.wrapKey, e.kit.accountId, m.recoveryWrap)!!
         assertContentEquals(e.account.personalSecretKey, opened.personalSecretKey)

@@ -103,11 +103,11 @@ class RecoverTest {
         val rc = RecoveryCodeCodec.decode(e.kit.recoveryCodeDisplay)!!
         val m = server.members.getValue(e.kit.accountId)
         val newKeys = Kdf.deriveAccountKeys(PasswordNormalizer.toKeyBytes(newPw), sk, e.kit.accountId, m.kdfSalt, m.kdfParams)
-        val rcKeys = Kdf.deriveRecoveryKeys(rc, e.kit.accountId)
+        val rcKeys = Kdf.deriveRecoveryKeys(rc, sk, e.kit.accountId)
         val secrets = mapOf(
             "SK" to sk, "RC" to rc, "新パスワード" to newPw.encodeToByteArray(), "旧パスワード" to oldPw.encodeToByteArray(),
             "新 AK" to newKeys.ak, "新 wrapKey" to newKeys.wrapKey, "新 authSeed" to newKeys.authSeed,
-            "RCm" to rcKeys.master, "K_rc_wrap" to rcKeys.wrapKey, "K_rc_auth" to rcKeys.authSeed,
+            "RCm" to rcKeys.master, "K_rcsk_wrap" to rcKeys.wrapKey, "K_rc_wrap" to Kdf.recoveryWrapKey(rcKeys.master), "K_rc_auth" to rcKeys.authSeed,
             "personal_sk" to a.personalSecretKey, "admin_seed" to a.adminSignSeed!!,
             "SK表記" to e.kit.secretKeyDisplay.encodeToByteArray(), "RC表記" to e.kit.recoveryCodeDisplay.encodeToByteArray(),
             "RC表記(ハイフン無し)" to e.kit.recoveryCodeDisplay.replace("-", "").encodeToByteArray(),
@@ -124,13 +124,13 @@ class RecoverTest {
         }
         // 端末鍵の保管先の口(createKey / sign の引数)にも渡らない。導入時の保管先にも RC は渡っていない
         for (vault in listOf(fresh, enrollVault)) for (arg in vault.arguments) {
-            for ((name, s) in secrets.filterKeys { it in setOf("SK", "RC", "RCm", "K_rc_wrap", "K_rc_auth", "新パスワード", "旧パスワード") }) {
+            for ((name, s) in secrets.filterKeys { it in setOf("SK", "RC", "RCm", "K_rc_wrap", "K_rcsk_wrap", "K_rc_auth", "新パスワード", "旧パスワード") }) {
                 assertFalse(contains(arg, s), "$name が DeviceKeyVault に渡った")
             }
         }
         assertTrue(fresh.arguments.isNotEmpty() || enrollVault.arguments.isNotEmpty())
         // 導入時の redeem にも RC / 導出鍵は含まれない
-        for (req in server.requests.take(before)) for ((name, s) in secrets.filterKeys { it in setOf("RC", "RC表記", "RCm", "K_rc_wrap", "K_rc_auth") }) {
+        for (req in server.requests.take(before)) for ((name, s) in secrets.filterKeys { it in setOf("RC", "RC表記", "RCm", "K_rc_wrap", "K_rcsk_wrap", "K_rc_auth") }) {
             for ((form, needle) in forms(s)) assertFalse(contains(req.wireBytes(), needle), "$name($form) が導入時の ${req.path} に含まれている")
         }
     }
@@ -169,6 +169,33 @@ class RecoverTest {
         assertContentEquals(snapshot.second, m.kdfSalt)
         assertContentEquals(snapshot.third, m.accountAuthPk)
         assertNotNull(unwrapWith(e.kit, oldPw), "旧パスワードは今も有効")
+    }
+
+    /**
+     * 別のキットの SK(チェック文字は合う)では復旧できない(ADR-016)。recovery_wrap の鍵は RC と SK の両方から導くため、
+     * ここで止まり recover は送らない。資格情報は変わらず、正しい SK のキットでは今までどおり解錠・復旧できる。
+     */
+    @Test
+    fun anotherKitsSecretKeyIsRejectedBeforeRecoverAndChangesNothing() = runSync<Unit> {
+        val mine = server.onboard(MemoryDeviceKeyVault(), "member", oldPw)
+        val other = server.onboard(MemoryDeviceKeyVault(), "member", "other-password-3")
+        assertTrue(mine.kit.secretKeyDisplay != other.kit.secretKeyDisplay)
+        val m = server.members.getValue(mine.kit.accountId)
+        val snapshot = Triple(m.eWrap.copyOf(), m.kdfSalt.copyOf(), m.accountAuthPk.copyOf())
+
+        val before = server.requests.size
+        val vault = MemoryDeviceKeyVault()
+        val r = recoverUc(vault).recover(mine.kit.connectInfo(), other.kit.secretKeyDisplay, mine.kit.recoveryCodeDisplay, newPw, "d")
+        assertEquals(OnboardingError.RecoveryFailed, r.err(), "RC の誤りと同じ 1 種類")
+        assertEquals(listOf("GET /v1/hello", "POST /v1/auth/recovery-challenge"), server.requests.drop(before).map { it.method + " " + it.path })
+        assertContentEquals(snapshot.first, m.eWrap)
+        assertContentEquals(snapshot.second, m.kdfSalt)
+        assertContentEquals(snapshot.third, m.accountAuthPk)
+        assertNotNull(unwrapWith(mine.kit, oldPw), "自分のキットの SK と旧パスワードは今も有効")
+
+        // 正しい SK なら復旧できる
+        recoverUc(MemoryDeviceKeyVault()).recover(mine.kit.connectInfo(), mine.kit.secretKeyDisplay, mine.kit.recoveryCodeDisplay, newPw, "d2").ok()
+        assertNotNull(unwrapWith(mine.kit, newPw))
     }
 
     @Test

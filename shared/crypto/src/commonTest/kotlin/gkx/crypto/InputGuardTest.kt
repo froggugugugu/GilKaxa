@@ -32,6 +32,12 @@ class InputGuardTest {
             assertFailsWith<IllegalArgumentException>("ak $n") { Kdf.authSeed(ByteArray(n)) }
             assertFailsWith<IllegalArgumentException>("rcm $n") { Kdf.recoveryWrapKey(ByteArray(n)) }
             assertFailsWith<IllegalArgumentException>("rcm $n") { Kdf.recoveryAuthSeed(ByteArray(n)) }
+            assertFailsWith<IllegalArgumentException>("K_rc_wrap $n") { Kdf.recoveryEnvelopeKey(ByteArray(n), ByteArray(16) { 1 }) }
+        }
+        // 空や短い SK を混ぜると、SK を知らなくても包みの鍵を計算できてしまう
+        for (n in listOf(0, 1, 15, 17, 32)) {
+            assertFailsWith<IllegalArgumentException>("sk $n") { Kdf.recoveryEnvelopeKey(ByteArray(32) { 1 }, ByteArray(n) { 1 }) }
+            assertFailsWith<IllegalArgumentException>("sk $n") { Kdf.deriveRecoveryKeys(ByteArray(16) { 1 }, ByteArray(n) { 1 }, "00000000-0000-4000-8000-000000000000") }
         }
         assertEquals(32, Kdf.accountKey(ByteArray(32) { 1 }, k1).size)
     }
