@@ -134,7 +134,7 @@ make vectors-check                # 再生成の一致 + JSON Schema + 別経路
 make ios-xcframework              # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build                    # xcodebuild build
 make ios-test                     # xcodebuild test
-make ios-check                    # ハードコード色・URL 手入力欄の検査
+make ios-check                    # ハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照の検査
 make ios-uitest                   # XCUITest(Loopback の 5 シナリオ)
 make ios-uitest-server            # XCUITest を Docker の実 gilkaxad で(無ければ Skip)
 

@@ -46,6 +46,7 @@ shared-check-layers:
 
 test-tools:
 	@tools/tests/check-layers_test.sh
+	@tools/tests/check-ios-rules_test.sh
 
 # --- サーバー(server/go.mod が前提) ---
 define require_server

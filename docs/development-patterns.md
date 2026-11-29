@@ -34,7 +34,7 @@
 - 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
 - 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
 - 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
-- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
 
 ---
 

@@ -36,7 +36,7 @@ make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻
 make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
-make ios-check           # apps/ios のハードコード色・URL 手入力欄の検査
+make ios-check           # apps/ios のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照の検査
 make ios-uitest          # XCUITest(Loopback の 5 シナリオ)
 make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 3 シナリオ(Docker が無ければ Skip)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
