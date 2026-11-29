@@ -124,11 +124,14 @@ val primitiveRules: List<Pair<String, Regex>> = listOf(
 /**
  * 規則ごとの例外(リポジトリルートからの相対パス)。ここに足すときは理由を書く。
  * - OsCrypto: OS 提供の暗号(Secure Enclave の署名など)の**契約だけ**を定義するインターフェース(ARCH A.6)。実装は持たない。
+ * - S2SecureEnclaveTests: スパイク S-2(実機のみ)。Security.framework の Secure Enclave 鍵と OS の ECIES
+ *   (`SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM`。名前に AES-GCM を含む)を使うだけで、自前の実装は無い(ARCH A.6 / ADR-003)。
  */
 val primitiveAllow: Map<String, Set<String>> = mapOf(
     "name-legacy" to setOf(
         "shared/platform/src/commonMain/kotlin/gkx/platform/OsCrypto.kt",
         "shared/platform/src/commonTest/kotlin/gkx/platform/ClockRandomTest.kt",
+        "apps/ios/Tests/Spikes/S2SecureEnclaveTests.swift",
     ),
 )
 
