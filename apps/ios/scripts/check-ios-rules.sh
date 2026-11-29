@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# iOS アプリのソース規約の静的検査(ARCH §9.2 / FR-002)。bash + grep のみ(macOS の BSD grep で動く)。
+# iOS アプリのソース規約の静的検査(ARCH §9.2 / FR-002 / L-4)。bash + grep + find + POSIX awk のみ
+# (macOS の BSD と Ubuntu の GNU / mawk の両方で動く。CI は ios-check を macOS、test-tools を Ubuntu で回す)。
 #   1. ハードコードした色値がない: Color(red:...) / Color(white:...) / UIColor(red:...) / #colorLiteral / 16 進の色(0xRRGGBB, "#RRGGBB")
 #   2. URL の手入力欄がない: keyboardType(.URL) / textContentType(.URL) / URL を示すプレースホルダーの TextField
 #      (サーバーの接続先は招待 QR だけで受け取る。FR-002)
+#   3. 端末署名を検証しない模擬サーバー(LoopbackServer / LoopbackHarness / AppFactory(loopback:) / DebugLaunch)を、
+#      アプリ本体(GilKaxa/)の DEBUG 限定の枝の外から参照しない(L-4。判定は debug-only-refs.awk)
 # 使い方: apps/ios/scripts/check-ios-rules.sh [検査するディレクトリ(省略時 apps/ios)]
 set -u
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -29,22 +32,16 @@ hits=$(grep -RniE "${SRC[@]}" \
   "$ROOT" 2>/dev/null || true)
 report "URL の手入力欄(接続先は招待 QR だけで受け取ること。FR-002):" "$hits"
 
-# 3. 端末署名を検証しない模擬サーバーを、アプリ本体(GilKaxa/)の `#if DEBUG` の外から参照しない(セキュリティスキャン L-4)。
-#    `#if DEBUG` の入れ子を数え、DEBUG の外にある参照だけを拾う(コメント行は除く)
+# 3. 模擬サーバーへの参照(L-4)。awk が失敗したら検査の失敗にする(黙って OK にしない)
 APP="$ROOT/GilKaxa"
 [ -d "$APP" ] || APP="$ROOT"
-hits=$(find "$APP" -name '*.swift' -print0 2>/dev/null | xargs -0 awk '
-  FNR == 1 { depth = 0 }
-  /^[[:space:]]*#if[[:space:]]+DEBUG([[:space:]]|$)/ { st[++depth] = 1; next }
-  /^[[:space:]]*#if([[:space:]]|$)/ { st[++depth] = 0; next }
-  /^[[:space:]]*#(else|elseif)([[:space:]]|$)/ { if (depth > 0 && st[depth] == 1) st[depth] = -1; next }
-  /^[[:space:]]*#endif/ { if (depth > 0) depth--; next }
-  /^[[:space:]]*\/\// { next }
-  /LoopbackServer|LoopbackHarness|loopback:|DebugLaunch/ {
-    dbg = 0; for (i = 1; i <= depth; i++) if (st[i] == 1) dbg = 1
-    if (!dbg) print FILENAME ":" FNR ":" $0
-  }' 2>/dev/null || true)
-report "模擬サーバー(LoopbackServer)への参照が #if DEBUG の外にある(Release に入れない。L-4):" "$hits"
+AWK_PROG="$(cd "$(dirname "$0")" && pwd)/debug-only-refs.awk"
+if hits=$(find "$APP" -name '*.swift' -exec awk -f "$AWK_PROG" {} +); then
+  report "模擬サーバー(LoopbackServer)への参照が #if DEBUG の外にある(Release に入れない。L-4):" "$hits"
+else
+  echo "check-ios-rules: NG — 検査 3 の実行に失敗した(find / awk)" >&2
+  status=1
+fi
 
 [ "$status" -eq 0 ] && echo "check-ios-rules: OK"
 exit "$status"
