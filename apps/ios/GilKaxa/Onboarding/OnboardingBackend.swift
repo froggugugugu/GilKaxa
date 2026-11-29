@@ -76,7 +76,17 @@ enum OnboardingMapper {
         case is OnboardingErrorKdfParamsOutOfRange: return .kdfParamsOutOfRange
         case is OnboardingErrorConflict: return .conflict
         case is OnboardingErrorCorruptedKeys: return .corruptedResponse
-        case let i as OnboardingErrorInvalidInput: return i.field == "state" ? .invalidState : .other
+        case is OnboardingErrorInvalidSecretKey: return .invalidSecretKey
+        case is OnboardingErrorInvalidRecoveryCode: return .invalidRecoveryCode
+        case is OnboardingErrorWrongCredentials: return .wrongCredentials
+        case is OnboardingErrorRecoveryFailed: return .recoveryFailed
+        case is OnboardingErrorMemberDisabled: return .memberDisabled
+        case let i as OnboardingErrorInvalidInput:
+            switch i.field {
+            case "state": return .invalidState
+            case "connect_qr": return .invalidConnectQr
+            default: return .other
+            }
         default: return .other
         }
     }

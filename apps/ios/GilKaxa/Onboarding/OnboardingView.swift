@@ -9,7 +9,7 @@ struct OnboardingView: View {
 
     var body: some View {
         if let setup = (container.app?.state as? AppStateNotEnrolled)?.setup {
-            OnboardingHost(backend: LiveOnboardingBackend(setup: setup))
+            OnboardingHost(backend: LiveOnboardingBackend(setup: setup), kitBackend: LiveKitAccessBackend(setup: setup))
         } else {
             OnboardingUnavailableView()
         }
@@ -35,16 +35,21 @@ struct OnboardingUnavailableView: View {
 
 struct OnboardingHost: View {
     @StateObject private var model: OnboardingViewModel
+    private let kitBackend: KitAccessBackend?
 
-    init(backend: OnboardingBackend) {
+    init(backend: OnboardingBackend, kitBackend: KitAccessBackend? = nil) {
         _model = StateObject(wrappedValue: OnboardingViewModel(backend: backend))
+        self.kitBackend = kitBackend
     }
 
-    var body: some View { OnboardingContent(model: model) }
+    var body: some View { OnboardingContent(model: model, kitBackend: kitBackend) }
 }
 
 struct OnboardingContent: View {
     @ObservedObject var model: OnboardingViewModel
+    /// キットの入口(新しい端末の登録・パスワードを忘れたときの復旧)。nil なら入口を出さない(プレビュー・テスト)。
+    var kitBackend: KitAccessBackend?
+    @State private var kitMode: KitAccessMode?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -61,6 +66,9 @@ struct OnboardingContent: View {
         .background(Theme.Palette.groupedBackground)
         .overlay { if model.isBusy { BusyOverlay() } }
         .animation(.default, value: model.step)
+        .fullScreenCover(item: $kitMode) { mode in
+            if let kitBackend { KitAccessView(mode: mode, backend: kitBackend) { kitMode = nil } }
+        }
     }
 
     private var header: some View {
@@ -90,7 +98,9 @@ struct OnboardingContent: View {
 
     @ViewBuilder private var stepBody: some View {
         switch model.step {
-        case .awaitingInvite: InviteScanStep(model: model)
+        case .awaitingInvite:
+            InviteScanStep(model: model)
+            if kitBackend != nil { KitAccessEntry { kitMode = $0 } }
         case .connected(let c): PasswordStep(model: model, info: c)
         case .savingKit(let p): KitStep(model: model, progress: p)
         case .awaitingApproval: AwaitingApprovalView()
@@ -139,7 +149,7 @@ struct FailureBanner: View {
     }
 }
 
-private struct BusyOverlay: View {
+struct BusyOverlay: View {
     var body: some View {
         ProgressView("通信中…")
             .padding(Theme.Spacing.l)
@@ -188,6 +198,31 @@ struct InviteScanStep: View {
                 Task { await model.handleScannedCode(code) }
             })
         }
+    }
+}
+
+/// 招待ではなくリカバリーキットで始める入口(FR-009 / FR-014)。招待を受けていない人(端末の買い替え・パスワードの忘却)が使う。
+struct KitAccessEntry: View {
+    let onSelect: (KitAccessMode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            Text("すでに登録したことがある場合").font(.headline).foregroundStyle(Theme.Palette.primaryText)
+                .accessibilityAddTraits(.isHeader)
+            Text("招待は要りません。印刷したリカバリーキットを手元に用意してください。")
+                .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+            Button { onSelect(.newDevice) } label: {
+                Label(KitAccessMode.newDevice.title, systemImage: "iphone.and.arrow.forward").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("onboarding.kitAccess.newDevice")
+            Button { onSelect(.recover) } label: {
+                Label(KitAccessMode.recover.title, systemImage: "key.horizontal").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("onboarding.kitAccess.recover")
+        }
+        .padding(.top, Theme.Spacing.m)
     }
 }
 

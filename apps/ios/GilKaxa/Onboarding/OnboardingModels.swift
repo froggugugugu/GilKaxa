@@ -88,6 +88,16 @@ enum OnboardingFailure: Equatable {
     case conflict
     case corruptedResponse
     case invalidState
+    // ---- キットで新しい端末を登録・パスワードを忘れたときの復旧 ----
+    /// 接続情報 QR(リカバリーキットの QR)として読めない。
+    case invalidConnectQr
+    case invalidSecretKey
+    case invalidRecoveryCode
+    /// マスターパスワードまたはシークレットキーが違う(新しい端末の登録)。
+    case wrongCredentials
+    /// 復旧コード・シークレットキーの誤りなど(理由は区別しない。FR-009)。
+    case recoveryFailed
+    case memberDisabled
     case other
 
     var title: String {
@@ -100,6 +110,10 @@ enum OnboardingFailure: Equatable {
         case .serverUpdateRequired: return "サーバーの更新が必要です"
         case .registrationUnconfirmed: return "登録の確認ができていません"
         case .invalidInvite: return "招待 QR を読み取れません"
+        case .invalidConnectQr: return "キットの QR を読み取れません"
+        case .wrongCredentials: return "登録できません"
+        case .recoveryFailed: return "復旧できません"
+        case .memberDisabled: return "このメンバーは無効です"
         default: return "うまくいきませんでした"
         }
     }
@@ -122,6 +136,15 @@ enum OnboardingFailure: Equatable {
         case .conflict: return "この端末またはメンバーはすでに登録されています。"
         case .corruptedResponse: return "サーバーの応答が正しくありません。サーバーの状態を管理者に確認してください。"
         case .invalidState: return "手順が正しくありません。最初からやり直してください。"
+        case .invalidConnectQr:
+            return "リカバリーキットに印刷された「サーバー接続 QR」を読み取ってください(招待 QR とは別のものです)。"
+        case .invalidSecretKey: return "シークレットキーの形式が正しくありません。キットの表記どおりに入力してください(ハイフンは省略できます)。"
+        case .invalidRecoveryCode: return "復旧コードの形式が正しくありません。キットの表記どおりに入力してください。"
+        case .wrongCredentials:
+            return "マスターパスワードかシークレットキーが違います。パスワードを忘れた場合は、最初の画面の「マスターパスワードを忘れた」から復旧してください。"
+        case .recoveryFailed:
+            return "復旧コード・シークレットキー・キットの QR のどれかが違います。キットの表記を確かめて、もう一度入力してください。"
+        case .memberDisabled: return "このメンバーは管理者によって無効にされています。管理者に連絡してください。"
         case .other: return "予期しないエラーが発生しました。もう一度お試しください。"
         }
     }

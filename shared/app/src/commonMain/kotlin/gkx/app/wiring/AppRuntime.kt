@@ -16,6 +16,7 @@ import gkx.app.onboarding.OnboardingError
 import gkx.app.onboarding.OnboardingFlow
 import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.PasswordUnlockUseCase
+import gkx.app.onboarding.RecoverUseCase
 import gkx.app.onboarding.RecoveryKit
 import gkx.app.vault.ItemNotFoundException
 import gkx.app.vault.ItemPayloadRebaser
@@ -276,6 +277,8 @@ class AppRuntime internal constructor(
     internal fun newDeviceEnrollUseCase() =
         DeviceEnrollUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.random, w.acceptKdf, w.clock)
 
+    internal fun newRecoverUseCase() = RecoverUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.random, w.kdfParams, w.clock)
+
     internal fun newPasswordUnlockUseCase() = PasswordUnlockUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.acceptKdf)
 }
 
@@ -294,6 +297,12 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
     }
 
     /**
+     * キットの接続情報 QR(`gkx://connect?...`)を解釈できればサーバーの URL を返す(画面で接続先を見せて確かめてもらうため)。
+     * 解釈できなければ null。通信はしない(指紋の照合は登録・復旧のときに行う)。
+     */
+    fun connectQrServerUrl(connectQr: String): String? = RecoveryKit.parseConnectQr(connectQr)?.serverUrl
+
+    /**
      * キット(接続情報 QR `gkx://connect?...`)・SK・マスターパスワードで、この端末を新しく登録する(FR-014)。
      * 成功したら接続情報と系統を保存し、解錠中の状態にする。
      */
@@ -301,6 +310,33 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
         if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return AppResult.Err(AppError.InvalidState("not_enrolling"))
         val kit = RecoveryKit.parseConnectQr(connectQr) ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")))
         return when (val r = rt.newDeviceEnrollUseCase().enroll(kit, secretKey, masterPassword, deviceName)) {
+            is OnboardingResult.Err -> AppResult.Err(AppError.Onboarding(r.error))
+            is OnboardingResult.Ok ->
+                if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) {
+                    r.value.wipe()
+                    AppResult.Err(AppError.InvalidState("not_enrolling"))
+                } else {
+                    rt.completeEnrollment(r.value)
+                }
+        }
+    }
+
+    /**
+     * マスターパスワードを忘れたときの復旧(FR-009 / FR-014。`ops/recovery-password.md`)。キット(接続情報 QR・SK・復旧コード RC)と
+     * **新しい**マスターパスワードで、この端末を新しく登録し、サーバーの資格情報を置き換える。旧パスワードも既存の端末も要らない。
+     * 成功したら接続情報と系統を保存し、解錠中の状態にする。RC の誤りなどは理由を区別せず [OnboardingError.RecoveryFailed]。
+     * 成功は管理者の画面の「直近の復旧」に出る(承認は要らない)。
+     */
+    suspend fun recoverWithKit(
+        connectQr: String,
+        secretKey: String,
+        recoveryCode: String,
+        newPassword: String,
+        deviceName: String,
+    ): AppResult<UnlockedVault> {
+        if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return AppResult.Err(AppError.InvalidState("not_enrolling"))
+        val kit = RecoveryKit.parseConnectQr(connectQr) ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")))
+        return when (val r = rt.newRecoverUseCase().recover(kit, secretKey, recoveryCode, newPassword, deviceName)) {
             is OnboardingResult.Err -> AppResult.Err(AppError.Onboarding(r.error))
             is OnboardingResult.Ok ->
                 if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) {

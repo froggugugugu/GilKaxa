@@ -206,6 +206,61 @@ class AppFactoryTest {
     }
 
     @Test
+    fun recoverWithKitAfterForgettingThePassword() {
+        val server = WiringServer()
+        val first = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault()).launch()
+        val (_, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+
+        val dir = TestDirs.newTempDir()
+        val keys = InMemoryDeviceKeyVault()
+        val phone = testFactory(dir, server, keys).launch()
+        val setup = assertIs<AppState.NotEnrolled>(phone.currentState).setup
+        val newPassword = "a brand new passphrase"
+        // 復旧コードの誤りは理由を区別しない 1 種類の失敗。状態は未導入のまま
+        val wrongRc = kit.recoveryCodeDisplay.reversed()
+        val bad = runSync { setup.recoverWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, wrongRc, newPassword, "新しい iPhone") }
+        assertIs<AppError.Onboarding>(assertIs<AppResult.Err>(bad).error)
+        assertIs<AppState.NotEnrolled>(phone.currentState)
+        assertNull(setup.connectQrServerUrl("gkx://nope"))
+        assertTrue(setup.connectQrServerUrl(kit.connectQrPayload())!!.startsWith("https://"))
+        val badQr = runSync { setup.recoverWithKit("gkx://nope", kit.secretKeyDisplay, kit.recoveryCodeDisplay, newPassword, "x") }
+        assertEquals(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")), assertIs<AppResult.Err>(badQr).error)
+
+        val v = assertIs<AppResult.Ok<UnlockedVault>>(
+            runSync { setup.recoverWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, kit.recoveryCodeDisplay, newPassword, "新しい iPhone") },
+        ).value
+        assertNotNull(v.admin, "管理者の復旧で管理者署名鍵も戻る")
+        assertIs<AppState.Unlocked>(phone.currentState)
+        assertIs<SyncStatus.Idle>(runSync { v.syncNow() }.status)
+        v.lock()
+
+        // 新しいパスワードで解錠でき、古いパスワードでは解錠できない
+        val gate = assertIs<AppState.Locked>(phone.currentState).gate
+        val old = runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, false) }
+        assertEquals(AppError.Onboarding(OnboardingError.WrongCredentials), assertIs<AppResult.Err>(old).error)
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, newPassword, false) })
+        phone.close()
+
+        // 再起動後も導入済み(接続情報が保存されている)
+        val again = testFactory(dir, server, keys).launch()
+        assertIs<AppState.Locked>(again.currentState)
+        again.close()
+    }
+
+    @Test
+    fun recoverWithKitIsRejectedWhenAlreadyEnrolled() {
+        val server = WiringServer()
+        val rt = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault()).launch()
+        val setup = assertIs<AppState.NotEnrolled>(rt.currentState).setup
+        val (vault, kit) = onboard(setup, server, "admin")
+        val r = runSync { setup.recoverWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, kit.recoveryCodeDisplay, "pw2", "d") }
+        assertEquals(AppError.InvalidState("not_enrolling"), assertIs<AppResult.Err>(r).error)
+        vault.lock()
+        rt.close()
+    }
+
+    @Test
     fun finishOnboardingBeforeKitConfirmedIsRejected() {
         val rt = testFactory(TestDirs.newTempDir(), WiringServer(), InMemoryDeviceKeyVault()).launch()
         val setup = assertIs<AppState.NotEnrolled>(rt.currentState).setup
