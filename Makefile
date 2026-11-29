@@ -33,6 +33,7 @@ help:
 	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
 	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
+	@echo "実機:   ios-devices ios-spike-s3 ios-spike-s2(IOS_DEVICE= IOS_TEAM= STEP=)"
 	@echo "CI:     ci-lock-gradle ci-lock-go"
 
 # --- 依存方向の検査 ---
@@ -218,6 +219,37 @@ ios-uitest:
 
 ios-uitest-server:
 	$(IOS_DIR)/scripts/uitest-server.sh '$(IOS_DEST)' '$(IOS_DD)'
+
+# --- 実機(H4)。スパイク S-2 / S-3 を実機の単体テストとして流す ---
+# ios-devices: つながっている実機と UDID を出す(IOS_DEVICE に入れる。一覧には Mac 自身も出る)
+# ios-spike-s3: KDF(Argon2id)の実機ベンチ。結果は GKX-S3 の行(output/tasks/spikes/S-3.md に転記する)
+# ios-spike-s2: Secure Enclave の包みと Face ID の登録の変更での無効化。STEP=1(作って包む)→ 登録を変える → STEP=2(開けない)→ STEP=3(片付け)
+# 署名は自動署名。IOS_TEAM に Apple Developer の Team ID(10 文字)を入れる。xcodebuild の出力の全体は IOS_DEVICE_LOG に残る
+IOS_DEVICE ?=
+IOS_TEAM   ?=
+IOS_DD_DEVICE ?= $(CURDIR)/$(IOS_DIR)/build/DD-DEVICE
+IOS_DEVICE_LOG ?= $(CURDIR)/$(IOS_DIR)/build/ios-device-test.log
+STEP ?= 1
+S2_TESTS := 1:test1_createKeyAndWrap 2:test2_unwrapAfterEnrollmentChange 3:test3_cleanup
+define ios_device_test
+	@[ -n "$(IOS_DEVICE)" ] || { echo "IOS_DEVICE=<UDID> を指定する(make ios-devices で一覧)"; exit 2; }
+	@[ -n "$(IOS_TEAM)" ] || { echo "IOS_TEAM=<Team ID> を指定する(output/setup/RETURN_GUIDE_20261129.md)"; exit 2; }
+	@[ -n "$(1)" ] || { echo "STEP は 1 / 2 / 3 のどれか"; exit 2; }
+	@mkdir -p "$(dir $(IOS_DEVICE_LOG))"
+	@set -o pipefail; xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination 'platform=iOS,id=$(IOS_DEVICE)' \
+	  -derivedDataPath '$(IOS_DD_DEVICE)' -allowProvisioningUpdates DEVELOPMENT_TEAM=$(IOS_TEAM) test -only-testing:$(1) 2>&1 \
+	  | tee "$(IOS_DEVICE_LOG)" | grep -E "GKX-S[23]|^Test Case|error:|\*\* TEST"
+endef
+.PHONY: ios-devices ios-spike-s2 ios-spike-s3
+
+ios-devices:
+	@xcrun xctrace list devices 2>&1 | sed -n '/== Devices ==/,/== Simulators ==/p' | grep -v '=='
+
+ios-spike-s3:
+	$(call ios_device_test,GilKaxaTests/S3KdfBenchmarkTests/testKdfTimings)
+
+ios-spike-s2:
+	$(call ios_device_test,$(if $(filter $(STEP):%,$(S2_TESTS)),GilKaxaTests/S2SecureEnclaveTests/$(patsubst $(STEP):%,%,$(filter $(STEP):%,$(S2_TESTS)))))
 
 # --- イメージの起動の煙テスト(G3) ---
 # server-image-smoke: server-image-load(ARCH=amd64|arm64)で載せたイメージを、一時ボリューム・一時ポート(tailscale なし)で起動し、

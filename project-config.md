@@ -139,6 +139,7 @@ make ios-test                     # xcodebuild test
 make ios-check                    # ハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照の検査
 make ios-uitest                   # XCUITest(Loopback の 5 シナリオ)
 make ios-uitest-server            # XCUITest を Docker の実 gilkaxad で(無ければ Skip)
+make ios-devices / ios-spike-s3 / ios-spike-s2   # 実機(H4)のスパイク S-3 / S-2(IOS_DEVICE= IOS_TEAM=、S-2 は STEP=1|2|3)
 
 # CI 用のロックファイル再生成
 make ci-lock-gradle

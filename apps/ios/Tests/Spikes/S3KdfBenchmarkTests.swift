@@ -15,6 +15,7 @@ final class S3KdfBenchmarkTests: XCTestCase {
         #if targetEnvironment(simulator)
         let samples = KdfBenchmark.shared.measure(opsLimit: 2, memLimitMiB: 64, rounds: 1)
         XCTAssertEqual(samples.count, 1)
+        print("GKX-S3 simulator ops=2 mem=64MiB ms=\(samples[0].millis)(Mac の速さ。判定には使わない)")
         #else
         print("GKX-S3 device=\(Self.machine()) os=\(UIDevice.current.systemVersion)")
         for (ops, mib) in Self.candidates {

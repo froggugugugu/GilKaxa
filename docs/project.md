@@ -41,6 +41,9 @@ make ios-test            # xcodebuild test
 make ios-check           # apps/ios のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照の検査
 make ios-uitest          # XCUITest(Loopback の 5 シナリオ)
 make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 5 シナリオ(導入・CRUD・オフライン復帰・キットで新端末登録・パスワード忘却の復旧。Docker が無ければ Skip。GKX_UITEST_ONLY で絞れる)
+make ios-devices         # つながっている実機の UDID
+make ios-spike-s3        # 実機で KDF のベンチ(IOS_DEVICE= IOS_TEAM=)。結果は GKX-S3 の行
+make ios-spike-s2        # 実機で Secure Enclave の包みと無効化(STEP=1|2|3 IOS_DEVICE= IOS_TEAM=)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
 make ci-lock-go          # CI 用。go mod tidy
 
