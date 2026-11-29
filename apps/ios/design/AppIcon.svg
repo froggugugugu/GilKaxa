@@ -1,16 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
-  <title id="t">GilKaxa のアプリのアイコン(原図)</title>
-  <desc id="d">黒地に白い線。頂点が上下の六角形の中に、鍵を抽象化した線画。軸は六角形の中心線。鍵の頭は輪、軸から左右に直角に折れる回路の線の歯(右 2 本・左 1 本)が出て、軸と歯の終端に点。PNG は apps/ios/scripts/render-app-icon.swift で同じ座標から描く。</desc>
+  <title id="t">GilKaxa のアプリのアイコン(原図・鍵の箱)</title>
+  <desc id="d">黒地に白い線。頂点が上下の六角形を、中心から 3 本の辺で立方体に見せる。手前の縦の辺が鍵の軸を兼ね、上のふたに斜めから見た輪(鍵の頭)、歯は左右の面の傾き(30°)に沿って出て下へ折れ、終端に点。箱の奥の 2 辺は細い線。PNG は apps/ios/scripts/render-app-icon.swift の cube で同じ座標から描く。</desc>
   <rect width="1024" height="1024" fill="#0E0E10"/>
-  <g fill="none" stroke="#F5F5F7" stroke-width="34" stroke-linecap="round" stroke-linejoin="round">
-    <polygon points="512,152 823.8,332 823.8,692 512,872 200.2,692 200.2,332"/>
-    <circle cx="512" cy="346" r="92"/>
-    <path d="M512 438 V772 M512 566 H608 V620 M512 632 H434 V678 M512 712 H578"/>
+  <g fill="none" stroke="#F5F5F7" stroke-linecap="round" stroke-linejoin="round">
+    <polygon stroke-width="34" points="512,152 823.8,332 823.8,692 512,872 200.2,692 200.2,332"/>
+    <path stroke-width="20.4" d="M200.2 332 L512 512 L823.8 332"/>
+    <g stroke-width="34">
+      <ellipse cx="512" cy="316" rx="118" ry="68.13"/>
+      <path d="M512 384.13 V872 M512 572 L602.07 624 V676 M512 646 L439.25 688 V734 M512 722 L572.62 757"/>
+    </g>
   </g>
   <g fill="#F5F5F7">
-    <circle cx="512" cy="772" r="26"/>
-    <circle cx="608" cy="620" r="26"/>
-    <circle cx="434" cy="678" r="26"/>
-    <circle cx="578" cy="712" r="26"/>
+    <circle cx="602.07" cy="676" r="26"/>
+    <circle cx="439.25" cy="734" r="26"/>
+    <circle cx="572.62" cy="757" r="26"/>
   </g>
 </svg>

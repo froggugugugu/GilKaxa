@@ -1,6 +1,7 @@
 // アプリのアイコン(AppIcon)を描いて PNG に書き出す。原図は apps/ios/design/AppIcon.svg(同じ座標)。
-// 使い方: swift apps/ios/scripts/render-app-icon.swift <出力ディレクトリ> [round|hex]
-//   round(既定): 鍵の頭は輪、終端は丸い点 / hex: 鍵の頭と終端も角丸の六角形
+// 使い方: swift apps/ios/scripts/render-app-icon.swift <出力ディレクトリ> [round|hex|cube]
+//   cube(採用。2026-11-29 人間の決定): 鍵の箱(六角形を立方体に見せ、手前の辺が軸) / round: 鍵の頭は輪、終端は丸い点 / hex: 鍵の頭と終端も角丸の六角形
+//   AppIcon.appiconset へは cube で書き出す: swift apps/ios/scripts/render-app-icon.swift apps/ios/GilKaxa/Theme/Assets.xcassets/AppIcon.appiconset cube
 // 出力: AppIcon-1024.png(黒地に白い線)/ AppIcon-1024-dark.png(背景なし。iOS のダーク表示)/ AppIcon-1024-tinted.png(グレースケール。色付き表示)
 //
 // 意匠: 六角形の中に、鍵を抽象化した線画。軸は六角形の中心線。鍵の頭は輪、軸から左右に直角に折れる回路の線(右 2 本・左 1 本)が出て、終端に点(SoiKaxa のエンブレムと同じ語彙)。
@@ -53,6 +54,11 @@ func draw(background: CGColor?, line: CGColor) -> CGImage {
     ctx.addPath(hexagon(CGPoint(x: 512, y: 512), 360))
     ctx.strokePath()
 
+    if style == "cube" {
+        drawKeyBox(ctx)
+        return ctx.makeImage()!
+    }
+
     // 鍵(軸は六角形の中心線 x = 512。歯は左右に直角に折れる回路の線で、左右の釣り合いを取る)
     let kx: CGFloat = 512
     let hexStyle = style == "hex"
@@ -91,6 +97,52 @@ func draw(background: CGColor?, line: CGColor) -> CGImage {
         }
     }
     return ctx.makeImage()!
+}
+
+/// 「鍵の箱」: 六角形を立方体として見せる(中心から 3 本の辺)。手前の縦の辺が鍵の軸を兼ね、
+/// 上面(ふた)に鍵の頭(斜めから見た輪)、歯は左右の面の傾き(±30°)に沿って出て、面の上で下へ折れる。
+func drawKeyBox(_ ctx: CGContext) {
+    let c = CGPoint(x: 512, y: 512)
+    let r: CGFloat = 360
+    let ul = CGPoint(x: c.x - r * cos(.pi / 6), y: c.y - r / 2)
+    let ur = CGPoint(x: c.x + r * cos(.pi / 6), y: c.y - r / 2)
+    let bottom = CGPoint(x: c.x, y: c.y + r)
+    // 面の水平方向(右の面は右下がり、左の面は左下がり)
+    let right = CGVector(dx: cos(.pi / 6), dy: 0.5)
+    let left = CGVector(dx: -cos(.pi / 6), dy: 0.5)
+    func along(_ p: CGPoint, _ v: CGVector, _ len: CGFloat) -> CGPoint { CGPoint(x: p.x + v.dx * len, y: p.y + v.dy * len) }
+
+    // 箱の奥の 2 辺(ふたの手前の縁)は細く
+    ctx.setLineWidth(stroke * 0.6)
+    let lid = CGMutablePath()
+    lid.move(to: ul); lid.addLine(to: c); lid.addLine(to: ur)
+    ctx.addPath(lid)
+    ctx.strokePath()
+
+    // 鍵: 手前の縦の辺 = 軸(箱の底の頂点まで)
+    ctx.setLineWidth(stroke)
+    let key = CGMutablePath()
+    // 頭: ふたの上の輪(等角図の円 = 横長の楕円。幅 : 高さ = √3 : 1)と、輪から中心への首
+    let bowCenter = CGPoint(x: c.x, y: c.y - 196)
+    let bw: CGFloat = 236, bh = bw / sqrt(3)
+    key.addEllipse(in: CGRect(x: bowCenter.x - bw / 2, y: bowCenter.y - bh / 2, width: bw, height: bh))
+    key.move(to: CGPoint(x: c.x, y: bowCenter.y + bh / 2))
+    key.addLine(to: bottom)
+    // 右の上: 右の面に沿って長めに出て下へ
+    let r1 = along(CGPoint(x: c.x, y: 572), right, 104)
+    key.move(to: CGPoint(x: c.x, y: 572)); key.addLine(to: r1); key.addLine(to: CGPoint(x: r1.x, y: r1.y + 52))
+    // 左: 左の面に沿って短めに出て下へ
+    let l1 = along(CGPoint(x: c.x, y: 646), left, 84)
+    key.move(to: CGPoint(x: c.x, y: 646)); key.addLine(to: l1); key.addLine(to: CGPoint(x: l1.x, y: l1.y + 46))
+    // 右の下: 右の面に沿って短く
+    let r2 = along(CGPoint(x: c.x, y: 722), right, 70)
+    key.move(to: CGPoint(x: c.x, y: 722)); key.addLine(to: r2)
+    ctx.addPath(key)
+    ctx.strokePath()
+
+    for p in [CGPoint(x: r1.x, y: r1.y + 52), CGPoint(x: l1.x, y: l1.y + 46), r2] {
+        ctx.fillEllipse(in: CGRect(x: p.x - dot, y: p.y - dot, width: dot * 2, height: dot * 2))
+    }
 }
 
 func write(_ img: CGImage, _ path: String) {
