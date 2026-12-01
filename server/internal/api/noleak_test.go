@@ -636,7 +636,9 @@ func TestNoNaClOrLibsodiumInDeps(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go コマンドが無い")
 	}
-	for _, args := range [][]string{{"list", "-deps", "./..."}, {"list", "-deps", "-test", "./..."}} {
+	// -buildvcs=false: ./... に main パッケージが入ると git を呼ぶ。CI はリポジトリの持ち主(ランナー)と
+	// コンテナの root が違い、git が拒否して exit 128 になる(依存の検査に VCS の情報は要らない)。
+	for _, args := range [][]string{{"list", "-buildvcs=false", "-deps", "./..."}, {"list", "-buildvcs=false", "-deps", "-test", "./..."}} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = "../.." // server/(モジュールルート)
 		out, err := cmd.CombinedOutput()
