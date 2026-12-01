@@ -6,6 +6,10 @@ testreport/
 .claude/agent-memory-local/
 .claude/skills/*-workspace/
 
+# 手元の作業用(要求メモ・作業中の指示書・手順書・報告)。リポジトリでは管理しない。確定した設計書は docs/ に置く
+input/
+output/
+
 # --- シークレット(server/.env に TS_AUTHKEY 等が入る。絶対にコミットしない) ---
 .env
 **/.env

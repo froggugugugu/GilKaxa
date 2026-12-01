@@ -22,7 +22,7 @@ enum Theme {
         static let qrBackground = Color.white
     }
 
-    /// アイコンの標準(HIG 点検 2026-11-29。`output/reports/review/HIG_COMPLIANCE_20261129.md` §4)。
+    /// アイコンの標準(HIG 点検 2026-11-29。標準は `docs/ui-glossary.md`)。
     enum Symbol {
         /// 操作の失敗・入力エラー・開けない
         static let failure = "exclamationmark.triangle.fill"

@@ -4,7 +4,7 @@
   "description": "サーバーの restore_id と復元の宣言に対する端末の判定(通常の同期 / 確認待ち / 拒否 / 受け入れて巻き戻す)。検査の順序も固定する。",
   "encoding": "ID は小文字 16 進 32 文字。時刻は Unix 秒。`local` は端末の保存値(`now` は端末の時計)、`server` は hello / sync の応答、`declaration` は GET /v1/restore-declaration の応答(404 は null)。`signature_valid` は restore_declaration.json の方法で検証した結果。`reason` は拒否・確認待ちの理由。`cut_seq` より大きい seq のローカル確定版を「復元前の版」として退避する。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.3a"
+    "docs/design/ARCH_GilKaxa.md 付録 B.3a"
   ],
   "generator": {
     "script": "protocol/vectors/generate.py",

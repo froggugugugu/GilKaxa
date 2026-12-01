@@ -4,7 +4,7 @@
   "description": "サーバー復元の宣言(管理者署名)の署名対象と確認コード。署名が server_id・restore_id・base_restore_id・head_seq・declared_at を束縛する。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `server_id` / `restore_id` / `base_restore_id` は 16 バイト乱数の小文字 16 進 32 文字(文字列のまま署名対象に入れる)。`head_seq` / `declared_at`(Unix 秒)は 10 進整数の文字列にする。署名対象は 6 要素を LF で連結(末尾改行なし)。`confirm_code` は SHA-256(\"GKX-RESTORE-CODE-v1\\n\" ‖ server_id ‖ \"\\n\" ‖ restore_id ‖ \"\\n\" ‖ base_restore_id ‖ \"\\n\" ‖ head_seq)の先頭 10 バイトを Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切ったもの(declared_at は含めない)。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.3a",
+    "docs/design/ARCH_GilKaxa.md 付録 B.3a",
     "protocol/openapi.yaml postRestoreDeclaration / getRestoreDeclaration"
   ],
   "generator": {

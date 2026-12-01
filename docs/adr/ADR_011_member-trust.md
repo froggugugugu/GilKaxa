@@ -43,4 +43,4 @@ Accepted(人間承認 A-01、2026-11-28)
 - ADR-014
 - ADR-013 復元の宣言
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2、A-01。`server/migrations/0001_init.sql`
+出典: `docs/design/ARCH_GilKaxa.md` §16.2、A-01。`server/migrations/0001_init.sql`

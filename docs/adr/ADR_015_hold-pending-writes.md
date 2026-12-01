@@ -42,4 +42,4 @@ Accepted(人間の決定。M1 で新規)
 - ADR-008
 - ADR-011
 
-出典: `output/reports/review/REVIEW_2026-11-28_m1-phase4.md` §4。実装は `shared/sync`、`shared/app/vault/LocalSyncStore.kt`
+出典: M1 Phase 4 のコードレビュー(2026-11-28)。実装は `shared/sync`、`shared/app/vault/LocalSyncStore.kt`

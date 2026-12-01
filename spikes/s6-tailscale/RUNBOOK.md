@@ -1,7 +1,7 @@
 # S-6 実施手順(人間向け)
 
 目的: tailscale サイドカー + `network_mode: service:tailscale` の構成で、iPhone から HTTPS の `/v1/hello` に届くか確かめる。
-前提: `output/setup/SETUP_H5_tailscale.md` のパート A が済んでいる(ACL の `tag:gilkaxa-server`、ポート 443【仮定】、使い捨て認証キー)。Tailnet Lock はこの後にやる。
+前提: 作業用の手順書 `output/setup/SETUP_H5_tailscale.md`(リポジトリ外)のパート A が済んでいる(ACL の `tag:gilkaxa-server`、ポート 443【仮定】、使い捨て認証キー)。Tailnet Lock はこの後にやる。
 Mac / iPhone とも同じ tailnet に参加済みで、Docker Desktop が動いていること。
 
 ## 1. `.env` を作る

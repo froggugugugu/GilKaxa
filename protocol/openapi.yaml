@@ -4,7 +4,7 @@ info:
   version: "1"
   summary: 家族向けセルフホスト型パスワードマネージャー gilkaxad の HTTP 契約(M1)
   description: |
-    出典: output/design/ARCH_GilKaxa.md §8.1(エンドポイント)、§12.4(認証・認可)、付録 B(同期プロトコル)、付録 C(スキーマ)。
+    出典: docs/design/ARCH_GilKaxa.md §8.1(エンドポイント)、§12.4(認証・認可)、付録 B(同期プロトコル)、付録 C(スキーマ)。
 
     ## 共通規約
     - すべてのパスは `/v1` 配下。サーバーは暗号化されたバイト列(blob)しか扱わない。本文の中身は検証しない。
@@ -21,7 +21,7 @@ info:
       検証順: 端末が有効 → ±300 秒の時刻窓 → 署名検証 → ノンスの再利用拒否(2026-11-28 改訂。署名が通った要求だけがノンスの表に載るため、未認証の要求にノンスの表を埋めさせない)。ベクタは `protocol/vectors/`。
     - **サーバーの復元**(付録 B.3a、2026-11-28 改訂): hello と sync の応答は `restore_epoch` / `restore_id` / `restore_declared` を返す。
       端末は `restore_id` が変わったら同期を止め、管理者署名付きの宣言(`GET /v1/restore-declaration`)を検証できたときだけ巻き戻す。
-      サーバーとクライアントの実装は `output/tasks/TASK_BUNDLE_RESTORE_declaration.md`(それまでは未実装)。
+      実装はサーバーの `internal/service` と共通部の `shared/sync`(`RestoreAcceptance`)。
     - サイズ上限: リクエスト本文は 1 MiB(`blob` は Base64 前で 512 KiB)。超過は `413`。【仮定】
     - レート制限: `429` + `Retry-After`(秒)。M1 では `/v1/auth/*` と `/v1/invites/*/redeem` に適用。【仮定】
       `/v1/auth/recovery-challenge` と `/v1/auth/recover` は IP 単位とメンバー単位の両方で、他より厳しく制限する(各操作の説明参照)。

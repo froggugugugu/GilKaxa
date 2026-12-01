@@ -4,7 +4,7 @@
   "description": "アイテム AEAD(XChaCha20-Poly1305-IETF)。AD = vault_id(16B)‖ item_id(16B)‖ version(u64 BE)‖ schema_ver(u32 BE)、平文は sodium_pad(ブロック 32)。blob = nonce(24) ‖ ct ‖ tag(16)。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `encrypt` は入力から blob を再計算できる(ノンスは入力で与える固定値。本番はランダム)。`open_fails` は復号が失敗すること。復号の成功側は `encrypt` の blob を同じ入力で開いて `plaintext_utf8` に戻ること。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 A.1, A.3",
+    "docs/design/ARCH_GilKaxa.md 付録 A.1, A.3",
     "libsodium crypto_aead_xchacha20poly1305_ietf_* / sodium_pad"
   ],
   "generator": {

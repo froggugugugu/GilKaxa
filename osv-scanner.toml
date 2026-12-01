@@ -1,5 +1,5 @@
 # osv-scanner の除外(tools/deps-scan.sh / make deps-scan)。各項目に理由と見直し期限(ignoreUntil)を書く。
-# 期限が過ぎると再び検出されるので、そのときに更新するか理由を見直す。判断の出典: output/reports/security/SECURITY_20261129_M1.md(INFO)
+# 期限が過ぎると再び検出されるので、そのときに更新するか理由を見直す。判断の出典: 2026-11-29 の M1 セキュリティスキャン(INFO)
 
 [[IgnoredVulns]]
 id = "GO-2026-5932"

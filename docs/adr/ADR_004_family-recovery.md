@@ -42,4 +42,4 @@ Accepted(M1 では実装しない。M2)
 
 - ADR-012 復旧コード
 
-出典: `output/design/ARCH_GilKaxa.md` §16.1 / §16.2
+出典: `docs/design/ARCH_GilKaxa.md` §16.1 / §16.2

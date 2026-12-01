@@ -36,11 +36,11 @@ Secure Enclave の P-256 鍵で端末秘密(32 バイト)を ECIES で包み、�
 
 ### ネガティブな影響・リスク
 
-- Secure Enclave の挙動は実機でしか確認できない(`output/tasks/spikes/T52-device-checklist.md`)
+- Secure Enclave の挙動は実機でしか確認できない(実機の確認項目 T52、スパイク `docs/spikes/S-2.md`)
 - Android は Keystore で別実装(M3)
 
 ### 関連
 
 - ADR-001
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2、付録 A.6。目標の実装は T32(`shared/platform` の `DeviceKeyStore` と `apps/ios/Bridge/`)。暫定の実装は上の「現状」
+出典: `docs/design/ARCH_GilKaxa.md` §16.2、付録 A.6。目標の実装は T32(`shared/platform` の `DeviceKeyStore` と `apps/ios/Bridge/`)。暫定の実装は上の「現状」

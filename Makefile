@@ -222,7 +222,7 @@ ios-uitest-server:
 
 # --- 実機(H4)。スパイク S-2 / S-3 を実機の単体テストとして流す ---
 # ios-devices: つながっている実機と UDID を出す(IOS_DEVICE に入れる。一覧には Mac 自身も出る)
-# ios-spike-s3: KDF(Argon2id)の実機ベンチ。結果は GKX-S3 の行(output/tasks/spikes/S-3.md に転記する)
+# ios-spike-s3: KDF(Argon2id)の実機ベンチ。結果は GKX-S3 の行(docs/spikes/S-3.md に転記する)
 # ios-spike-s2: Secure Enclave の包みと Face ID の登録の変更での無効化。STEP=1(作って包む)→ 登録を変える → STEP=2(開けない)→ STEP=3(片付け)
 # 署名は自動署名。IOS_TEAM に Apple Developer の Team ID(10 文字)を入れる。xcodebuild の出力の全体は IOS_DEVICE_LOG に残る
 IOS_DEVICE ?=
@@ -233,7 +233,7 @@ STEP ?= 1
 S2_TESTS := 1:test1_createKeyAndWrap 2:test2_unwrapAfterEnrollmentChange 3:test3_cleanup
 define ios_device_test
 	@[ -n "$(IOS_DEVICE)" ] || { echo "IOS_DEVICE=<UDID> を指定する(make ios-devices で一覧)"; exit 2; }
-	@[ -n "$(IOS_TEAM)" ] || { echo "IOS_TEAM=<Team ID> を指定する(output/setup/RETURN_GUIDE_20261129.md)"; exit 2; }
+	@[ -n "$(IOS_TEAM)" ] || { echo "IOS_TEAM=<Team ID> を指定する(Xcode の Signing & Capabilities の Team)"; exit 2; }
 	@[ -n "$(1)" ] || { echo "STEP は 1 / 2 / 3 のどれか"; exit 2; }
 	@mkdir -p "$(dir $(IOS_DEVICE_LOG))"
 	@set -o pipefail; xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination 'platform=iOS,id=$(IOS_DEVICE)' \

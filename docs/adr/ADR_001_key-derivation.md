@@ -42,4 +42,4 @@ Accepted
 
 - ADR-012 復旧コード
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2、付録 A.2。実装は `shared/crypto`、ベクタは `protocol/vectors/`
+出典: `docs/design/ARCH_GilKaxa.md` §16.2、付録 A.2。実装は `shared/crypto`、ベクタは `protocol/vectors/`

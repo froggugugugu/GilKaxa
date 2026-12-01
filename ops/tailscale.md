@@ -1,7 +1,7 @@
 # Tailscale の設定(Tailnet Lock・ACL・認証キー)
 
 GilKaxa のサーバーは tailnet の中だけで到達できる(ポート開放なし)。この文書は、その通り道の設定をまとめる。
-出典: `output/setup/SETUP_H5_tailscale.md`(アカウント作成・ACL・認証キー・Tailnet Lock の詳細手順)、`spikes/s6-tailscale/RUNBOOK.md`(S-6 の確認手順)、`server/compose.yaml`、設計書 §12.3。
+出典: 作業用の手順書 `output/setup/SETUP_H5_tailscale.md`(アカウント作成・ACL・認証キー・Tailnet Lock の詳細手順。リポジトリ外)、`spikes/s6-tailscale/RUNBOOK.md`(S-6 の確認手順)、`server/compose.yaml`、設計書 §12.3。
 Tailscale の画面や文言は変わりうる。公式: https://tailscale.com/kb/1085/auth-keys 、https://tailscale.com/kb/1226/tailnet-lock 、https://tailscale.com/kb/1068/tags
 
 ## 1. 前提

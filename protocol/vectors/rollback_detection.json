@@ -4,7 +4,7 @@
   "description": "クライアントの受信側の版逆行・seq 逆行の検出。version < 既知 または seq < カーソル なら警告して適用しない。",
   "encoding": "整数のみ。`known_cursor` は最後に適用した seq。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.3, §7.2"
+    "docs/design/ARCH_GilKaxa.md 付録 B.3, §7.2"
   ],
   "generator": {
     "script": "protocol/vectors/generate.py",

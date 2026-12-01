@@ -1,6 +1,6 @@
 # ADR 一覧
 
-設計判断の記録(Nygard 形式)。ADR-001〜011 は `output/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012 以降は M1 で新しく決めたもの。
+設計判断の記録(Nygard 形式)。ADR-001〜011 は `docs/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012 以降は M1 で新しく決めたもの。
 
 | # | タイトル | ステータス |
 | - | -------- | ---------- |

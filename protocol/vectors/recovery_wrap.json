@@ -4,7 +4,7 @@
   "description": "復旧コード RC から K_rc_wrap / K_rc_auth を導き、SK を混ぜた K_rcsk_wrap で member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違え・別の SK・RC だけの鍵で開けないことの負例つき。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `derive_and_wrap` は入力(RC・SK・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 A.2a, A.3",
+    "docs/design/ARCH_GilKaxa.md 付録 A.2a, A.3",
     "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"
   ],
   "generator": {

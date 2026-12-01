@@ -4,7 +4,7 @@
   "description": "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトと、POST /v1/auth/recovery-challenge が返す偽 recovery_wrap の作り方。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 A.4",
+    "docs/design/ARCH_GilKaxa.md 付録 A.4",
     "protocol/openapi.yaml authChallenge / recoveryChallenge"
   ],
   "generator": {

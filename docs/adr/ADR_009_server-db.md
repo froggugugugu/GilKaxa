@@ -42,4 +42,4 @@ SQLite(WAL)を `modernc.org/sqlite` v1.63.0(CGO なし)で使う。Go 1.26。書
 
 - ADR-010
 
-出典: `output/tasks/spikes/S-5.md`。落とし穴は `docs/development-patterns.md` §1.1 / §8
+出典: `docs/spikes/S-5.md`。落とし穴は `docs/development-patterns.md` §1.1 / §8

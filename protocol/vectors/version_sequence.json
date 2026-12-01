@@ -4,7 +4,7 @@
   "description": "版管理(base_version / version / seq / 409 / 403 / tombstone)の操作列と期待結果。空のサーバーに steps を順に適用する。",
   "encoding": "`blob_hex` は不透明なバイト列(サーバーは中身を見ない)。`actor_role` は保管庫での役割(editor / viewer)。`op=delete` の blob は空。`latest` は 409 の本文の `latest`(vault_id / item_id / author_member / created_at は省略)。`histories` は `GET .../versions` と同じ version 降順。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.3",
+    "docs/design/ARCH_GilKaxa.md 付録 B.3",
     "protocol/openapi.yaml putItem / deleteItem / listItemVersions"
   ],
   "generator": {

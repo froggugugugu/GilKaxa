@@ -2,7 +2,7 @@ import Security
 import XCTest
 
 /// スパイク S-2: Secure Enclave の P-256 鍵で 32 バイトの秘密を ECIES で包み、`.biometryCurrentSet` の鍵が
-/// Face ID の登録の変更で使えなくなるかを実機で確かめる(`output/tasks/spikes/S-2.md`、ADR-003)。
+/// Face ID の登録の変更で使えなくなるかを実機で確かめる(`docs/spikes/S-2.md`、ADR-003)。
 ///
 /// 暗号は OS の標準 API だけを使う(Secure Enclave の鍵の生成と `SecKeyCreateEncryptedData` の ECIES)。
 /// 実機専用(シミュレータに Secure Enclave は無いので Skip)。手順は 3 段で、1 段ずつ `-only-testing` で実行する。
@@ -12,7 +12,7 @@ import XCTest
 /// 3. `test2_unwrapAfterEnrollmentChange` — 開けないこと(鍵が消える、または復号が失敗する)を確かめる
 /// 4. `test3_cleanup` — 鍵と保存した値を消す
 ///
-/// 実行: `make ios-spike-s2 STEP=1|2|3 IOS_DEVICE=<UDID>`(帰宅後の手順書 `output/setup/RETURN_GUIDE_20261129.md`)
+/// 実行: `make ios-spike-s2 STEP=1|2|3 IOS_DEVICE=<UDID>`
 final class S2SecureEnclaveTests: XCTestCase {
     private static let tag = Data("app.gilkaxa.spike.s2".utf8)
     private static let blobKey = "gkx.spike.s2.blob"

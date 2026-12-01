@@ -42,4 +42,4 @@ gilkaxad は tailscale コンテナとネットワーク名前空間を共有し
 
 - ADR-014 バックアップに証明書と鍵を含める
 
-出典: `output/design/ARCH_GilKaxa.md` §12、`output/tasks/spikes/S-6.md`。構成は `server/compose.yaml`
+出典: `docs/design/ARCH_GilKaxa.md` §12、`docs/spikes/S-6.md`。構成は `server/compose.yaml`

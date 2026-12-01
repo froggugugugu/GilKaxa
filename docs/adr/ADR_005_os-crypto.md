@@ -40,4 +40,4 @@ libsodium は HMAC-SHA1 と P-256 ECDSA を持たない。自前実装は避け�
 
 - ADR-002
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2
+出典: `docs/design/ARCH_GilKaxa.md` §16.2

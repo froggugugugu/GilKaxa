@@ -240,7 +240,7 @@ def gen_request_signature(out):
         })
     write(out, "request_signature.json", "request_signature",
           "リクエスト署名の canonical 形式とヘッダ値。Go のサーバーと Kotlin のクライアントが同じ canonical と署名を作る・検証できること。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.1", "libsodium crypto_sign_detached / crypto_sign_verify_detached"],
+          ["docs/design/ARCH_GilKaxa.md 付録 B.1", "libsodium crypto_sign_detached / crypto_sign_verify_detached"],
           vs, ENC_COMMON + " `ts` / `proto` は整数(canonical には 10 進文字列として入る)。`nonce_b64` はヘッダの文字列そのまま canonical に入れる。")
 
 
@@ -369,7 +369,7 @@ def gen_e_wrap(out):
                    "input": inp, "expected": {"opens": False}})
     write(out, "e_wrap.json", "e_wrap",
           "アカウント鍵の導出(2SKD)から wrapKey / authSeed を経て E_wrap(personal_sk) を作るまでの全段と負例。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.2, A.3", "libsodium crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.2, A.3", "libsodium crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
           vs,
           ENC_COMMON + " 入力 `password_input` は正規化前の文字列。`derive_and_wrap` は入力から期待値をすべて再計算できる。`open_fails` は復号が失敗すること。")
 
@@ -432,7 +432,7 @@ def gen_admin_sign_wrap(out):
                    "expected": {"opens": False}})
     write(out, "admin_sign_wrap.json", "admin_sign_wrap",
           "管理者署名鍵の AK 包み(member.admin_sign_wrap)。E_wrap と同じ封筒で AD だけが違うことを固定する。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.3, A.5", "libsodium crypto_aead_xchacha20poly1305_ietf"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.3, A.5", "libsodium crypto_aead_xchacha20poly1305_ietf"],
           vs,
           ENC_COMMON + " `open_with_ad` は復号に使う AD の種類(`admin_sign` = `GKX-ADMINSIGN-v1` ‖ accountId、`ewrap` = `GKX-EWRAP-v1` ‖ accountId。accountId は小文字ハイフン区切りの ASCII)。")
 
@@ -560,7 +560,7 @@ def gen_recovery_wrap(out):
                    "expected": {"opens": False}})
     write(out, "recovery_wrap.json", "recovery_wrap",
           "復旧コード RC から K_rc_wrap / K_rc_auth を導き、SK を混ぜた K_rcsk_wrap で member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違え・別の SK・RC だけの鍵で開けないことの負例つき。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.2a, A.3", "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.2a, A.3", "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"],
           vs,
           ENC_COMMON + " `derive_and_wrap` は入力(RC・SK・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。")
 
@@ -809,7 +809,7 @@ def gen_auth_challenge(out):
     assert {v["expected"]["fake_recovery_wrap_length"] for v in vs} == {72, 104}, "72 と 104 の両方が含まれること"
     write(out, "auth_challenge.json", "auth_challenge",
           "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトと、POST /v1/auth/recovery-challenge が返す偽 recovery_wrap の作り方。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.4", "protocol/openapi.yaml authChallenge / recoveryChallenge"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.4", "protocol/openapi.yaml authChallenge / recoveryChallenge"],
           vs, ENC_COMMON)
 
 
@@ -896,7 +896,7 @@ def gen_item_aead(out):
                "source": "ARCH 付録 A.3。負例", "input": inp, "expected": {"opens": False}})
     write(out, "item_aead.json", "item_aead",
           "アイテム AEAD(XChaCha20-Poly1305-IETF)。AD = vault_id(16B)‖ item_id(16B)‖ version(u64 BE)‖ schema_ver(u32 BE)、平文は sodium_pad(ブロック 32)。blob = nonce(24) ‖ ct ‖ tag(16)。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_aead_xchacha20poly1305_ietf_* / sodium_pad"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_aead_xchacha20poly1305_ietf_* / sodium_pad"],
           vs,
           ENC_COMMON + " `encrypt` は入力から blob を再計算できる(ノンスは入力で与える固定値。本番はランダム)。`open_fails` は復号が失敗すること。復号の成功側は `encrypt` の blob を同じ入力で開いて `plaintext_utf8` に戻ること。")
 
@@ -947,7 +947,7 @@ def gen_seal(out):
                "expected": {"opens": False}})
     write(out, "seal.json", "seal",
           "crypto_box_seal の入出力。封筒 = エフェメラル公開鍵(32) ‖ crypto_box(msg)(msg+16)。エフェメラル鍵を固定シードにして決定論的に再生成できる。",
-          ["output/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_box_seal / crypto_box_seal_open / crypto_box_seed_keypair"],
+          ["docs/design/ARCH_GilKaxa.md 付録 A.1, A.3", "libsodium crypto_box_seal / crypto_box_seal_open / crypto_box_seed_keypair"],
           vs,
           ENC_COMMON + " 受信者の鍵は `crypto_box_seed_keypair(recipient_seed)`。`seal_open` の封筒は受信者の鍵で開けて `message_hex` に戻ること(ランダムなエフェメラル鍵を使う本番の seal と同じ形式)。")
 
@@ -1027,7 +1027,7 @@ def gen_version_sequence(out):
              "ARCH 付録 B.3(tombstone)/ protocol/openapi.yaml deleteItem【仮定: DELETE の blob は空】")
     write(out, "version_sequence.json", "version_sequence",
           "版管理(base_version / version / seq / 409 / 403 / tombstone)の操作列と期待結果。空のサーバーに steps を順に適用する。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.3", "protocol/openapi.yaml putItem / deleteItem / listItemVersions"],
+          ["docs/design/ARCH_GilKaxa.md 付録 B.3", "protocol/openapi.yaml putItem / deleteItem / listItemVersions"],
           vs,
           "`blob_hex` は不透明なバイト列(サーバーは中身を見ない)。`actor_role` は保管庫での役割(editor / viewer)。`op=delete` の blob は空。`latest` は 409 の本文の `latest`(vault_id / item_id / author_member / created_at は省略)。`histories` は `GET .../versions` と同じ version 降順。")
 
@@ -1048,7 +1048,7 @@ def gen_rollback(out):
                    "expected": {"action": act}})
     write(out, "rollback_detection.json", "rollback_detection",
           "クライアントの受信側の版逆行・seq 逆行の検出。version < 既知 または seq < カーソル なら警告して適用しない。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.3, §7.2"], vs,
+          ["docs/design/ARCH_GilKaxa.md 付録 B.3, §7.2"], vs,
           "整数のみ。`known_cursor` は最後に適用した seq。")
 
 
@@ -1078,7 +1078,7 @@ def gen_proto(out):
                    "input": {"server_proto": sp, "server_min_proto": smin, "x_gk_proto": hv}, "expected": e})
     write(out, "proto_negotiation.json", "proto_negotiation",
           "X-GK-Proto の受理判定(サーバー)とクライアントの表示判定。[min_proto, proto] に入れば受理、外れれば 426。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.2"], vs,
+          ["docs/design/ARCH_GilKaxa.md 付録 B.2"], vs,
           "`x_gk_proto` はヘッダの生文字列(null はヘッダなし)。`client_action` は 426 を受けたクライアントの表示(自分の版 < min_proto → app_update_required、自分の版 > proto → server_update_required)。ヘッダ不正は null。")
 
 
@@ -1177,7 +1177,7 @@ def gen_restore_declaration(out):
                "source": src + "。負例", "input": base, "expected": restore_expected(base, sig_o, False)})
     write(out, "restore_declaration.json", "restore_declaration",
           "サーバー復元の宣言(管理者署名)の署名対象と確認コード。署名が server_id・restore_id・base_restore_id・head_seq・declared_at を束縛する。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.3a", "protocol/openapi.yaml postRestoreDeclaration / getRestoreDeclaration"], vs,
+          ["docs/design/ARCH_GilKaxa.md 付録 B.3a", "protocol/openapi.yaml postRestoreDeclaration / getRestoreDeclaration"], vs,
           ENC_COMMON + " `server_id` / `restore_id` / `base_restore_id` は 16 バイト乱数の小文字 16 進 32 文字(文字列のまま署名対象に入れる)。"
           "`head_seq` / `declared_at`(Unix 秒)は 10 進整数の文字列にする。署名対象は 6 要素を LF で連結(末尾改行なし)。"
           "`confirm_code` は SHA-256(\"GKX-RESTORE-CODE-v1\\n\" ‖ server_id ‖ \"\\n\" ‖ restore_id ‖ \"\\n\" ‖ base_restore_id ‖ \"\\n\" ‖ head_seq)の先頭 10 バイトを"
@@ -1327,7 +1327,7 @@ def gen_restore_acceptance(out):
         vs.append({"id": vid, "description": desc, "source": "ARCH 付録 B.3a(端末の受け入れ条件)", "input": i, "expected": e})
     write(out, "restore_acceptance.json", "restore_acceptance",
           "サーバーの restore_id と復元の宣言に対する端末の判定(通常の同期 / 確認待ち / 拒否 / 受け入れて巻き戻す)。検査の順序も固定する。",
-          ["output/design/ARCH_GilKaxa.md 付録 B.3a"], vs,
+          ["docs/design/ARCH_GilKaxa.md 付録 B.3a"], vs,
           "ID は小文字 16 進 32 文字。時刻は Unix 秒。`local` は端末の保存値(`now` は端末の時計)、`server` は hello / sync の応答、`declaration` は"
           " GET /v1/restore-declaration の応答(404 は null)。`signature_valid` は restore_declaration.json の方法で検証した結果。"
           "`reason` は拒否・確認待ちの理由。`cut_seq` より大きい seq のローカル確定版を「復元前の版」として退避する。")

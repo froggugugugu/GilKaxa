@@ -4,7 +4,7 @@
   "description": "X-GK-Proto の受理判定(サーバー)とクライアントの表示判定。[min_proto, proto] に入れば受理、外れれば 426。",
   "encoding": "`x_gk_proto` はヘッダの生文字列(null はヘッダなし)。`client_action` は 426 を受けたクライアントの表示(自分の版 < min_proto → app_update_required、自分の版 > proto → server_update_required)。ヘッダ不正は null。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.2"
+    "docs/design/ARCH_GilKaxa.md 付録 B.2"
   ],
   "generator": {
     "script": "protocol/vectors/generate.py",

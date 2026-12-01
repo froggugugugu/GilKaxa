@@ -43,4 +43,4 @@ Accepted(M1 で新規。T70〜T77)
 - ADR-011
 - ADR-014
 
-出典: `output/design/ARCH_GilKaxa.md` 付録 B.3a / C、`output/tasks/TASK_BUNDLE_RESTORE_declaration.md`、`protocol/vectors/restore_*.json`
+出典: `docs/design/ARCH_GilKaxa.md` 付録 B.3a / C、`protocol/vectors/restore_*.json`

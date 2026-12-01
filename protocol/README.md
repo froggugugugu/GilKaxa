@@ -7,7 +7,7 @@ Go のサーバー(`server/`)と Kotlin のクライアント(`shared/`)が共�
 | `openapi.yaml` | OpenAPI 3.1。M1 の全エンドポイント、ヘッダ(`X-GK-Proto` / `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig`)、共通エラー形式、409 / 426 / 403 の本文 |
 | `vectors/` | 相互運用テストベクタ(JSON)、JSON Schema、生成スクリプト。詳細は `vectors/README.md` |
 
-出典は `output/design/ARCH_GilKaxa.md`(§8.1、§12.4、付録 A・B・C)。設計に書かれていない決定は、OpenAPI の説明文とベクタの `source` に【仮定】と書いてある。
+出典は `docs/design/ARCH_GilKaxa.md`(§8.1、§12.4、付録 A・B・C)。設計に書かれていない決定は、OpenAPI の説明文とベクタの `source` に【仮定】と書いてある。
 
 ## コマンド(Docker のみ。イメージのタグは Makefile で固定)
 
@@ -29,7 +29,7 @@ make vectors-check       # 再生成の一致 + JSON Schema 検証 + 別経路�
 - 初代管理者: `invite.role`(admin / member)。redeem は招待の role でメンバーを作る。admin の redeem は `admin_sign_wrap` が必須で、状態は最初から `active`。すでに管理者が居れば `409` `admin_exists`。
 - 管理者署名鍵: `member.admin_sign_wrap`(`AdminSignWrap`)を redeem の要求と、enroll-device / `GET /v1/me` の応答に追加(管理者以外の応答は null)。AD の違いはベクタ `admin_sign_wrap` で固定。
 - `POST /v1/auth/challenge` は署名なしで challenge・`kdf_salt`・`kdf_params` を返し、未知のメンバーには決定論的な偽ソルトを返す(ベクタ `auth_challenge`)。
-- 設計書(`output/design/ARCH_GilKaxa.md`)の付録 A.3 に、ベクタで固定した形式の表を足した。ベクタは 10 ファイルになった。
+- 設計書(`docs/design/ARCH_GilKaxa.md`)の付録 A.3 に、ベクタで固定した形式の表を足した。ベクタは 10 ファイルになった。
 
 ## 2026-11-28 改訂(Phase 4、FR-009 の復旧コード)
 

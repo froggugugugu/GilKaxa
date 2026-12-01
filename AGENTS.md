@@ -24,7 +24,8 @@
 ## ドキュメント管理(短縮版)
 
 - **人間管理**: `project-config.md`(13 セクション) / `input/requirements/` / `constitution.md`(repo ルート)
-- **AI 管理**: `docs/*.md`(プロジェクト派生情報) / `output/`(成果物) / `testreport/`(ツール生データ)
+- **AI 管理**: `docs/*.md`(プロジェクト派生情報。確定した設計書は `docs/prd/`・`docs/design/`・`docs/adr/`・`docs/spikes/`) / `output/`(作業中の指示書・手順書・報告) / `testreport/`(ツール生データ)
+- **Git 管理外**: `input/` と `output/` は手元だけに置く(`.gitignore`)。リポジトリのファイルから参照するときは「リポジトリ外」と書き添え、設計の根拠は `docs/` に置く
 - **AI が更新可能なセクション**: `project-config.md` §2(技術スタック)/ §3(コマンド)/ §11(既知の落とし穴)のみ。§1 / §4-§10 / §12 / §13 は人間決定領域(改変不可)
 - **一次更新責務**: `docs/*.md` と `project-config.md` §2/§3 は実装タスク(`/implementing-features`)が集約。他タスクは発見事項を報告
 - **詳細**(競合防止表 / docs 更新の細則): `docs/`・`output/` を編集する前に `.agents/rules/document-management.md` を読む

@@ -41,4 +41,4 @@ Accepted
 
 - ADR-015 承認待ちの書き込みの保留
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2。実装は `server/internal/service/item.go`、`shared/domain` の `VersionLedger`
+出典: `docs/design/ARCH_GilKaxa.md` §16.2。実装は `server/internal/service/item.go`、`shared/domain` の `VersionLedger`

@@ -4,7 +4,7 @@
   "description": "管理者署名鍵の AK 包み(member.admin_sign_wrap)。E_wrap と同じ封筒で AD だけが違うことを固定する。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `open_with_ad` は復号に使う AD の種類(`admin_sign` = `GKX-ADMINSIGN-v1` ‖ accountId、`ewrap` = `GKX-EWRAP-v1` ‖ accountId。accountId は小文字ハイフン区切りの ASCII)。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 A.3, A.5",
+    "docs/design/ARCH_GilKaxa.md 付録 A.3, A.5",
     "libsodium crypto_aead_xchacha20poly1305_ietf"
   ],
   "generator": {

@@ -4,7 +4,7 @@
   "description": "crypto_box_seal の入出力。封筒 = エフェメラル公開鍵(32) ‖ crypto_box(msg)(msg+16)。エフェメラル鍵を固定シードにして決定論的に再生成できる。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 受信者の鍵は `crypto_box_seed_keypair(recipient_seed)`。`seal_open` の封筒は受信者の鍵で開けて `message_hex` に戻ること(ランダムなエフェメラル鍵を使う本番の seal と同じ形式)。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 A.1, A.3",
+    "docs/design/ARCH_GilKaxa.md 付録 A.1, A.3",
     "libsodium crypto_box_seal / crypto_box_seal_open / crypto_box_seed_keypair"
   ],
   "generator": {

@@ -41,4 +41,4 @@ JSON とし、バイナリは base64 で運ぶ。サイズが問題になった�
 
 - ADR-008
 
-出典: `output/design/ARCH_GilKaxa.md` §16.2。契約は `protocol/openapi.yaml`
+出典: `docs/design/ARCH_GilKaxa.md` §16.2。契約は `protocol/openapi.yaml`

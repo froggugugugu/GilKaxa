@@ -51,4 +51,4 @@ ADR-012 の復旧では、`recovery_wrap` を復旧コード RC だけから導�
 - ADR-001
 - ADR-012
 
-出典: `output/design/ARCH_GilKaxa.md` 付録 A.2a。実装は `shared/crypto` の `Kdf.recoveryEnvelopeKey` / `Kdf.deriveRecoveryKeys`、ベクタは `protocol/vectors/recovery_wrap.json`
+出典: `docs/design/ARCH_GilKaxa.md` 付録 A.2a。実装は `shared/crypto` の `Kdf.recoveryEnvelopeKey` / `Kdf.deriveRecoveryKeys`、ベクタは `protocol/vectors/recovery_wrap.json`

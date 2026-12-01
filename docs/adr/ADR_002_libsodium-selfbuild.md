@@ -43,4 +43,4 @@ libsodium 1.0.22 の公式 tarball を minisign で検証し(sha256 固定)、�
 
 - ADR-005 OS 標準 API
 
-出典: `output/tasks/spikes/S-1.md`、`S-1b.md`。落とし穴は `docs/development-patterns.md` §8
+出典: `docs/spikes/S-1.md`、`S-1b.md`。落とし穴は `docs/development-patterns.md` §8

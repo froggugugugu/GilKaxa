@@ -1,12 +1,12 @@
 import GkxApp
 import XCTest
 
-/// スパイク S-3: Argon2id の実機ベンチ(`output/tasks/spikes/S-3.md`)。
+/// スパイク S-3: Argon2id の実機ベンチ(`docs/spikes/S-3.md`)。
 ///
 /// 実機: 候補のパラメータを 3 回ずつ計り、`GKX-S3 ...` の行を出す(合否はつけない。判定は S-3.md で人間と行う)。
 /// シミュレータ: 計測口がつながっていることだけを最小の値で確かめる(数値は Mac の速さなので意味がない)。
 ///
-/// 実行: `make ios-spike-s3 IOS_DEVICE=<UDID>`(帰宅後の手順書 `output/setup/RETURN_GUIDE_20261129.md`)
+/// 実行: `make ios-spike-s3 IOS_DEVICE=<UDID>`
 final class S3KdfBenchmarkTests: XCTestCase {
     /// (ops, MiB)。既定 3 / 256 と、S-3 の代替 3 / 64、その間。
     private static let candidates: [(Int32, Int32)] = [(3, 256), (3, 128), (3, 64), (2, 64)]

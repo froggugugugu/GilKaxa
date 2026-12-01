@@ -4,7 +4,7 @@
   "description": "リクエスト署名の canonical 形式とヘッダ値。Go のサーバーと Kotlin のクライアントが同じ canonical と署名を作る・検証できること。",
   "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `ts` / `proto` は整数(canonical には 10 進文字列として入る)。`nonce_b64` はヘッダの文字列そのまま canonical に入れる。",
   "source": [
-    "output/design/ARCH_GilKaxa.md 付録 B.1",
+    "docs/design/ARCH_GilKaxa.md 付録 B.1",
     "libsodium crypto_sign_detached / crypto_sign_verify_detached"
   ],
   "generator": {

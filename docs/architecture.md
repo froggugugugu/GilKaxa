@@ -2,7 +2,7 @@
 
 ## エントリーポイント
 
-- **サーバー**: `server/cmd/gilkaxad/main.go`。起動順序は `output/design/ARCH_GilKaxa.md` §11.1 に従う。
+- **サーバー**: `server/cmd/gilkaxad/main.go`。起動順序は `docs/design/ARCH_GilKaxa.md` §11.1 に従う。
   1. 設定を読む(`server/internal/config`)
   2. SQLite を開き、マイグレーションを適用する(`server/internal/store`)。`server_id` を用意する
   3. TLS 証明書を読み込むか初回生成する(`server/internal/ops`)
