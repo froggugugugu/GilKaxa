@@ -323,7 +323,7 @@ src/  # または app/（Next.js App Router）
 レポートは用途に応じて2つのディレクトリに分離する:
 
 - `testreport/` — ツールが生成する生データ（HTML/JSON/LCOV等）。`.gitignore`に追加すること
-- `output/reports/` — 人間がレビューするMarkdownサマリー。Gitで管理する
+- `output/reports/` — 人間がレビューするMarkdownサマリー。手元だけに置き、Gitでは管理しない（`.gitignore` の `output/`）
 
 ```text
 testreport/                    ← ツール直接出力（.gitignore対象）
@@ -331,7 +331,7 @@ testreport/                    ← ツール直接出力（.gitignore対象）
 ├── e2e/                   # Playwright E2Eテストレポート・トレース
 └── security/              # セキュリティスキャンレポート（JSON/HTML）
 
-output/reports/                ← 人間向けサマリー（Git管理）
+output/reports/                ← 人間向けサマリー（Git管理外）
 ├── review/                # コードレビュー結果
 ├── test/                  # テスト結果サマリー
 ├── security/              # セキュリティスキャンサマリー
