@@ -12,6 +12,8 @@ Accepted
 
 マスターパスワードと 128 ビットのシークレットキーを Argon2id と BLAKE2b で束ねてアカウント鍵を導出し(2SKD)、サーバーには認証用の Ed25519 公開鍵だけを登録する。
 
+Argon2id のパラメータは ops 3 / 256 MiB(libsodium の MODERATE 相当)。実機での計測(S-3、`docs/spikes/S-3.md`)を受けて 2026-12-05 に確定した。
+
 ## 検討した代替案
 
 ### 代替案: SRP(PAKE)

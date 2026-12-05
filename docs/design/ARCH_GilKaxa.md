@@ -534,7 +534,7 @@ make check-layers       # tools/check-layers.sh
    authSeed = crypto_kdf_derive_from_key(AK, id=2, ctx="GKXauth1") # アカウント認証 Ed25519 の種
 ```
 
-- パラメータ: opslimit=3、memlimit=256 MiB(libsodium `MODERATE` 相当)を既定の目標とし、iPhone 実機のベンチ(S-3)で確定する【仮定】。値は account レコードに保存し、後から上げられる。出典: libsodium は INTERACTIVE が 64 MiB、MODERATE が 256 MiB / 約 0.7 秒(2.8GHz Core i7)と記載(参照 URL)。ops の値は libsodium ヘッダ定義によるもの【仮定:未再確認】。
+- パラメータ: opslimit=3、memlimit=256 MiB(libsodium `MODERATE` 相当)を既定とする。iPhone 実機のベンチ(S-3。iPhone17,5 で 321 ms)を受けて 2026-12-05 に確定した(`docs/spikes/S-3.md`)。値は account レコードに保存し、後から上げられる。出典: libsodium は INTERACTIVE が 64 MiB、MODERATE が 256 MiB / 約 0.7 秒(2.8GHz Core i7)と記載(参照 URL)。ops の値は libsodium ヘッダ定義によるもの【仮定:未再確認】。
 - SK の表記: 128 ビットを Crockford Base32 でグループ化し、チェックサムを付ける(読み間違いの検出)。リカバリーキットに印刷する。サーバーには存在しない(FR-009)。
 - `AK` はディスクに保存しない。マスターパスワードを使うのは(1)導入、(2)新端末の登録、(3)パスワード変更・リカバリーのときだけ。
 
