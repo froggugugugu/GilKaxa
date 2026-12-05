@@ -50,12 +50,17 @@ enum OnboardingMapper {
     static func stage(_ s: KitSaveState) -> KitStage {
         switch s {
         case let c as KitSaveStateSavedClaimed:
-            return .savedClaimed(secretKeyMismatch: c.secretKeyMismatch, recoveryCodeMismatch: c.recoveryCodeMismatch)
+            return .savedClaimed(secretKeyMismatch: c.secretKeyMismatch, recoveryCodeMismatch: c.recoveryCodeMismatch, check: check(c.check))
         case is KitSaveStateConfirmed, is KitSaveStateCompleted:
             return .confirmed
         default:
             return .presented
         }
+    }
+
+    static func check(_ c: KitCheck) -> KitCheckRange {
+        if let g = c as? KitCheckGroups { return .groups(secretKey: Int(g.secretKeyGroup), recoveryCode: Int(g.recoveryCodeGroup)) }
+        return .full
     }
 
     static func role(_ r: InviteRole) -> OnboardingRole { r == .admin ? .admin : .member }

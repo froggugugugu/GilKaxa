@@ -395,7 +395,7 @@ struct KitStep: View {
 
         switch progress.stage {
         case .presented: saveActions
-        case .savedClaimed(let sk, let rc): confirmSections(secretKeyMismatch: sk, recoveryCodeMismatch: rc)
+        case .savedClaimed(let sk, let rc, let check): confirmSections(secretKeyMismatch: sk, recoveryCodeMismatch: rc, check: check)
         case .confirmed: confirmed
         }
     }
@@ -453,14 +453,25 @@ struct KitStep: View {
         .listRowInsets(EdgeInsets())
     }
 
-    @ViewBuilder private func confirmSections(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool) -> some View {
+    @ViewBuilder private func confirmSections(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool, check: KitCheckRange) -> some View {
         Section {
-            entry("シークレットキー", text: $model.enteredSecretKey, id: "onboarding.kit.enterSecretKey", mismatch: secretKeyMismatch)
-            entry("復旧コード", text: $model.enteredRecoveryCode, id: "onboarding.kit.enterRecoveryCode", mismatch: recoveryCodeMismatch)
+            switch check {
+            case .full:
+                entry("シークレットキー", text: $model.enteredSecretKey, id: "onboarding.kit.enterSecretKey", mismatch: secretKeyMismatch)
+                entry("復旧コード", text: $model.enteredRecoveryCode, id: "onboarding.kit.enterRecoveryCode", mismatch: recoveryCodeMismatch)
+            case .groups(let skGroup, let rcGroup):
+                entry("シークレットキーの \(skGroup) 番目の区切り(5 文字)", text: $model.enteredSecretKey, id: "onboarding.kit.enterSecretKey", mismatch: secretKeyMismatch)
+                entry("復旧コードの \(rcGroup) 番目の区切り(5 文字)", text: $model.enteredRecoveryCode, id: "onboarding.kit.enterRecoveryCode", mismatch: recoveryCodeMismatch)
+            }
         } header: {
             Text("保存したキットの確認")
         } footer: {
-            Text("保存したキットを見ながら、シークレットキーと復旧コードを入力し直してください。両方が合うまで先へ進めません。")
+            switch check {
+            case .full:
+                Text("書き写したキットを見ながら、シークレットキーと復旧コードを全部入力し直してください。写し間違いがあると復旧できないため、両方が合うまで先へ進めません。")
+            case .groups:
+                Text("保存したキットを見ながら、指定した区切り(ハイフンで区切られた 5 文字)を入力してください。両方が合うまで先へ進めません。")
+            }
         }
         Section {
             VStack(spacing: Theme.Spacing.s) {
@@ -485,10 +496,10 @@ struct KitStep: View {
             .accessibilityLabel(title)
             .accessibilityIdentifier(id)
         if mismatch {
-            Label("\(title)が保存したキットと一致しません。見直してください。", systemImage: Theme.Symbol.failure)
+            Label("入力が保存したキットと一致しません。見直してください。", systemImage: Theme.Symbol.failure)
                 .font(.footnote).foregroundStyle(Theme.Palette.danger)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(title)が保存したキットと一致しません。見直してください。")
+                .accessibilityLabel("\(title)が、保存したキットと一致しません。見直してください。")
                 .accessibilityIdentifier("\(id).mismatch")
         }
     }

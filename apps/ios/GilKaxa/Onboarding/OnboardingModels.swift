@@ -9,9 +9,16 @@ enum OnboardingRole: Equatable {
 /// キットの保存確認の段階(Kotlin の `KitSaveState` の写し)。`confirmed` になるまで次へ進めない。
 enum KitStage: Equatable {
     case presented
-    /// 保存したと申告済み。SK と復旧コードの再入力待ち。直前の再入力がどちらか違ったときは各フラグが立つ。
-    case savedClaimed(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool)
+    /// 保存したと申告済み。SK と復旧コードの再入力待ち(範囲は `check`)。直前の再入力がどちらか違ったときは各フラグが立つ。
+    case savedClaimed(secretKeyMismatch: Bool, recoveryCodeMismatch: Bool, check: KitCheckRange)
     case confirmed
+}
+
+/// 保存確認で再入力する範囲(Kotlin の `KitCheck` の写し)。印刷・PDF は区切り 1 つずつ、書き写しは全文。
+enum KitCheckRange: Equatable {
+    case full
+    /// 5 文字の区切りの番号(1 始まり)。全文を入れても確認できる。
+    case groups(secretKey: Int, recoveryCode: Int)
 }
 
 /// 表示・印刷・保存するキットの中身。SK と復旧コードを含むので、ログや `description` に出さない。

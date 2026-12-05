@@ -102,4 +102,81 @@ class RecoveryKitTest {
         assertIs<KitSaveState.Completed>(f.state, "完了後のイベントは無視")
         assertTrue(f.state.unrecoverableIfBothLost)
     }
+
+    /** 決まった値を返す乱数(区切りの選び方を固定する)。 */
+    private class FixedRandom(private vararg val values: Long) : gkx.platform.RandomSource {
+        private var i = 0
+        override fun nextBytes(size: Int): ByteArray = ByteArray(size)
+        override fun nextLong(): Long = values[i++ % values.size]
+    }
+
+    private fun group(display: String, n: Int) = display.split('-')[n - 1]
+
+    @Test
+    fun printedOrFileAsksForOneGroupOfEach() {
+        for (method in listOf(KitSaveMethod.PRINTED, KitSaveMethod.FILE, KitSaveMethod.PASSWORD_MANAGER)) {
+            val f = KitSaveFlow(kit, FixedRandom(4, 8)) // (4 ushr 1) % 5 + 1 = 3、(8 ushr 1) % 5 + 1 = 5
+            f.markSaved(method)
+            val s = assertIs<KitSaveState.SavedClaimed>(f.state)
+            assertEquals(KitCheck.Groups(3, 5), s.check, "$method")
+            f.confirm(group(sk, 2), group(rc, 5)) // 違う区切り
+            assertEquals(true, (f.state as KitSaveState.SavedClaimed).secretKeyMismatch)
+            assertEquals(false, (f.state as KitSaveState.SavedClaimed).recoveryCodeMismatch)
+            f.confirm(group(sk, 3), "")
+            assertEquals(true, (f.state as KitSaveState.SavedClaimed).recoveryCodeMismatch, "片方だけでは確認済みにならない")
+            assertIs<KitSaveState.SavedClaimed>(f.state)
+            f.confirm(" " + group(sk, 3).lowercase() + " ", group(rc, 5))
+            val c = assertIs<KitSaveState.Confirmed>(f.state, "$method")
+            assertEquals(KitCheck.Groups(3, 5), c.check)
+        }
+    }
+
+    @Test
+    fun groupCheckAcceptsFullTextAndCrockfordLookalikes() {
+        val f = KitSaveFlow(kit, FixedRandom(0, 0))
+        f.markSaved(KitSaveMethod.PRINTED)
+        f.confirm(sk, rc) // 全文でも確認できる
+        assertIs<KitSaveState.Confirmed>(f.state)
+
+        val g = KitSaveFlow(kit, FixedRandom(0, 0))
+        g.markSaved(KitSaveMethod.FILE)
+        val loose = { x: String -> x.replace('1', 'l').replace('0', 'o') } // I / L は 1、O は 0 と読む
+        g.confirm(loose(group(sk, 1)), loose(group(rc, 1)))
+        assertIs<KitSaveState.Confirmed>(g.state)
+
+        val h = KitSaveFlow(kit, FixedRandom(0, 0))
+        h.markSaved(KitSaveMethod.PRINTED)
+        h.confirm(group(sk, 1).dropLast(1), group(rc, 1) + "X") // 4 文字・6 文字は通さない
+        assertIs<KitSaveState.SavedClaimed>(h.state)
+        h.confirm(group(rc, 1), group(sk, 1)) // SK と RC の取り違え
+        assertIs<KitSaveState.SavedClaimed>(h.state)
+    }
+
+    @Test
+    fun handCopiedKitStillNeedsFullText() {
+        val f = KitSaveFlow(kit, FixedRandom(0, 0))
+        f.markSaved(KitSaveMethod.OTHER)
+        assertEquals(KitCheck.Full, (f.state as KitSaveState.SavedClaimed).check)
+        f.confirm(group(sk, 1), group(rc, 1)) // 区切りだけでは通さない(写し間違いを見つけるため)
+        assertIs<KitSaveState.SavedClaimed>(f.state)
+        f.confirm(sk, rc)
+        assertIs<KitSaveState.Confirmed>(f.state)
+    }
+
+    @Test
+    fun groupsStayInRangeAndAreKeptUntilRestart() {
+        val values = longArrayOf(Long.MIN_VALUE, Long.MAX_VALUE, -1, 0, 7, -12345)
+        val f = KitSaveFlow(kit, FixedRandom(*values))
+        repeat(values.size) {
+            f.markSaved(KitSaveMethod.PRINTED)
+            val g = (f.state as KitSaveState.SavedClaimed).check as KitCheck.Groups
+            assertTrue(g.secretKeyGroup in 1..KitSaveFlow.CHECK_GROUPS && g.recoveryCodeGroup in 1..KitSaveFlow.CHECK_GROUPS, "$g")
+            f.confirm("WRONG", "WRONG")
+            assertEquals(g, (f.state as KitSaveState.SavedClaimed).check, "不一致でも区切りは変えない")
+            f.confirm(group(sk, g.secretKeyGroup), group(rc, g.recoveryCodeGroup))
+            f.back() // 確認の取り消しでも同じ区切り
+            assertEquals(g, (f.state as KitSaveState.SavedClaimed).check)
+            f.restart()
+        }
+    }
 }

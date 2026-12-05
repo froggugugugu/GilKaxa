@@ -152,15 +152,36 @@ final class OnboardingViewModelTests: XCTestCase {
         XCTAssertEqual(b.finishCalls, 0)
 
         m.markKitSaved(.printed)
-        guard case .savingKit(let p1) = m.step, case .savedClaimed(false, false) = p1.stage else { return XCTFail("\(m.step)") }
+        guard case .savingKit(let p1) = m.step, case .savedClaimed(false, false, _) = p1.stage else { return XCTFail("\(m.step)") }
         XCTAssertFalse(m.canFinish)
 
         m.enteredSecretKey = "WRONG"; m.enteredRecoveryCode = "WRONG"
         m.confirmKit()
-        guard case .savingKit(let p2) = m.step, case .savedClaimed(true, true) = p2.stage else { return XCTFail("\(m.step)") }
+        guard case .savingKit(let p2) = m.step, case .savedClaimed(true, true, _) = p2.stage else { return XCTFail("\(m.step)") }
         XCTAssertFalse(m.canFinish)
         await m.finish()
         XCTAssertEqual(b.finishCalls, 0)
+    }
+
+    /// 印刷・PDF は区切り 1 つずつ、書き写しは全文を確かめる(人間の決定 2026-12-05)。
+    func testPrintedKitAsksForOneGroupAndHandCopiedAsksForFullText() async {
+        let (m, b) = makeModel()
+        await toKit(m)
+        m.markKitSaved(.printed)
+        guard case .savingKit(let p) = m.step, case .savedClaimed(_, _, .groups(let skG, let rcG)) = p.stage else { return XCTFail("\(m.step)") }
+        XCTAssertTrue((1...5).contains(skG) && (1...5).contains(rcG))
+        let part = { (s: String, n: Int) in String(s.split(separator: "-")[n - 1]) }
+        m.enteredSecretKey = part(b.kit.secretKeyDisplay, skG); m.enteredRecoveryCode = part(b.kit.recoveryCodeDisplay, rcG)
+        m.confirmKit()
+        guard case .savingKit(let q) = m.step else { return XCTFail("\(m.step)") }
+        XCTAssertEqual(q.stage, .confirmed)
+
+        m.restartKit()
+        m.markKitSaved(.other)
+        guard case .savingKit(let r) = m.step, case .savedClaimed(_, _, .full) = r.stage else { return XCTFail("\(m.step)") }
+        m.enteredSecretKey = part(b.kit.secretKeyDisplay, 1); m.enteredRecoveryCode = part(b.kit.recoveryCodeDisplay, 1)
+        m.confirmKit()
+        guard case .savingKit(let t) = m.step, case .savedClaimed(true, true, .full) = t.stage else { return XCTFail("書き写しは区切りだけでは通らない: \(m.step)") }
     }
 
     func testCorrectReentryConfirmsAndFinishUnlocks() async {
@@ -261,7 +282,8 @@ final class FakeBackend: OnboardingBackend {
     let kit = RecoveryKit(
         serverUrl: "https://gkx.example", spkiFingerprint: String(repeating: "A", count: 43) + "=", serverId: "sid-1",
         accountId: "00000000-0000-4000-8000-000000000001",
-        secretKeyDisplay: "GKX-SK-TEST-0001", recoveryCodeDisplay: "GKX-RC-TEST-0001",
+        // 区切りの確認(5 文字ずつ)を試せるよう、本物と同じ並び。チェック記号は合わないので全文の一致は模擬側で扱う
+        secretKeyDisplay: "ABCDE-FGHJK-MNPQR-STVWX-YZ012-3U", recoveryCodeDisplay: "Z9Y8X-W7V6T-S5R4Q-P3N2M-K1J0H-G*",
         adminSignPk: KotlinByteArray(size: 32)
     )
     private lazy var kitFlow = KitSaveFlow(kit: kit)
