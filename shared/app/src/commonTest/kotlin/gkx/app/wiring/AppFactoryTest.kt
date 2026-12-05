@@ -31,7 +31,12 @@ class AppFactoryTest {
     private val password = "correct horse battery staple"
 
     /** 招待 QR → パスワード → キット保存 → 完了。完了後のキットを返す。 */
-    private fun onboard(setup: AppSetup, server: WiringServer, role: String): Pair<UnlockedVault, RecoveryKit> {
+    private fun onboard(
+        setup: AppSetup,
+        server: WiringServer,
+        role: String,
+        enableBiometrics: Boolean = false,
+    ): Pair<UnlockedVault, RecoveryKit> {
         val token = if (role == "admin") TOKEN else MEMBER_TOKEN
         server.auth.invites[token] = role
         val flow = setup.onboarding
@@ -42,7 +47,7 @@ class AppFactoryTest {
         flow.markKitSaved(KitSaveMethod.PRINTED)
         flow.confirmKit(kit.secretKeyDisplay, kit.recoveryCodeDisplay)
         assertTrue(flow.next())
-        val vault = assertIs<AppResult.Ok<UnlockedVault>>(setup.finishOnboarding()).value
+        val vault = assertIs<AppResult.Ok<UnlockedVault>>(setup.finishOnboarding(enableBiometrics)).value
         return vault to kit
     }
 
@@ -182,6 +187,79 @@ class AppFactoryTest {
         assertNotNull(v2.admin)
         assertIs<AppState.Unlocked>(rt.currentState)
         rt.close()
+    }
+
+    @Test
+    fun onboardingKeepsSecretKeyAndFaceIdSoPasswordUnlockNeedsOnlyThePassword() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val keys = InMemoryDeviceKeyVault()
+        val bio = FakeBiometrics()
+        val sks = InMemorySecretKeyStore()
+        val first = testFactory(dir, server, keys, biometrics = bio, secretKeys = sks).launch()
+        val (vault, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin", enableBiometrics = true)
+        assertEquals(kit.secretKeyDisplay, sks.load(vault.memberId))
+        first.close()
+
+        // 再起動: 導入の直後から Face ID が使え、SK は端末にある
+        val rt = testFactory(dir, server, keys, biometrics = bio, secretKeys = sks).launch()
+        val gate = assertIs<AppState.Locked>(rt.currentState).gate
+        assertTrue(gate.isBiometricAvailable)
+        assertTrue(gate.hasSavedSecretKey)
+        // SK を空にするとパスワードだけで解錠する。違うパスワードは解錠しない
+        val wrong = runSync { gate.unlockWithPassword("", "wrong password", false) }
+        assertEquals(AppError.Onboarding(OnboardingError.WrongCredentials), assertIs<AppResult.Err>(wrong).error)
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword("", password, false) }).value.lock()
+        // Face ID でも開く
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { assertIs<AppState.Locked>(rt.currentState).gate.unlockWithBiometrics() })
+        rt.close()
+    }
+
+    @Test
+    fun typedSecretKeyIsKeptOnlyAfterASuccessfulUnlock() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val keys = InMemoryDeviceKeyVault()
+        val first = testFactory(dir, server, keys).launch()
+        val (vault, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+
+        // SK を置いていない端末(この変更より前に導入した端末)
+        val sks = InMemorySecretKeyStore()
+        val rt = testFactory(dir, server, keys, secretKeys = sks).launch()
+        val gate = assertIs<AppState.Locked>(rt.currentState).gate
+        assertEquals(false, gate.hasSavedSecretKey)
+        assertEquals(false, gate.isBiometricAvailable, "finishOnboarding() は生体の口に預けない")
+        val noSk = runSync { gate.unlockWithPassword("  ", password, false) }
+        assertEquals(AppError.Onboarding(OnboardingError.InvalidSecretKey), assertIs<AppResult.Err>(noSk).error)
+        // 解錠できなかった SK は置かない
+        runSync { gate.unlockWithPassword(kit.secretKeyDisplay, "wrong password", false) }
+        assertNull(sks.load(vault.memberId))
+        // 入力の揺れ(小文字・区切りなし)があっても、置くのはキットと同じ表示形
+        val typed = kit.secretKeyDisplay.replace("-", "").lowercase()
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(typed, password, false) }).value.lock()
+        assertEquals(kit.secretKeyDisplay, sks.load(vault.memberId))
+        assertTrue(assertIs<AppState.Locked>(rt.currentState).gate.hasSavedSecretKey)
+        rt.close()
+    }
+
+    @Test
+    fun kitEnrollmentKeepsSecretKeyAndFaceId() {
+        val server = WiringServer()
+        val first = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault()).launch()
+        val (_, kit) = onboard(assertIs<AppState.NotEnrolled>(first.currentState).setup, server, "admin")
+        first.close()
+
+        val bio = FakeBiometrics()
+        val sks = InMemorySecretKeyStore()
+        val ipad = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault(), biometrics = bio, secretKeys = sks).launch()
+        val setup = assertIs<AppState.NotEnrolled>(ipad.currentState).setup
+        val v = assertIs<AppResult.Ok<UnlockedVault>>(
+            runSync { setup.enrollWithKit(kit.connectQrPayload(), kit.secretKeyDisplay, password, "iPad", true) },
+        ).value
+        assertEquals(kit.secretKeyDisplay, sks.load(v.memberId))
+        assertTrue(bio.isAvailable(v.memberId))
+        ipad.close()
     }
 
     @Test

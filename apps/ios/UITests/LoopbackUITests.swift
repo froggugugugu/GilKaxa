@@ -8,6 +8,8 @@ final class LoopbackUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // 導入は生体が使えると Face ID の鍵を預ける。前のテストの登録状態を持ち越さないよう、未登録から始める
+        if SimulatorBiometrics.isSimulator { SimulatorBiometrics.setEnrolled(false) }
         app = AppLauncher.launch(.loopback)
     }
 
@@ -71,8 +73,10 @@ final class LoopbackUITests: XCTestCase {
         let unlock = UnlockScreen(app: app)
         let items = ItemsScreen(app: app)
 
-        // 間違ったパスワードでは解錠しない
+        // 間違ったパスワードでは解錠しない。導入で SK を端末に置いたので、SK の欄は出ない(マスターパスワードだけ)
         unlock.lockByBackgrounding()
+        app.secureTextFields["unlock.password"].wait()
+        XCTAssertFalse(app.secureTextFields["unlock.secretKey"].exists, "導入で SK を端末に置いたので、SK の欄は出ない")
         unlock.unlockWithPassword(secretKey: kit.secretKey, password: "wrong password")
         unlock.error.wait(UIWait.slow).waitForLabel("CONTAINS", "違います")
         XCTAssertFalse(items.list.exists)

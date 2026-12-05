@@ -94,11 +94,14 @@ struct UnlockScreen {
         root.wait(UIWait.normal, "背面に移ったらロックされる")
     }
 
+    /// SK が端末に置いてあれば SK の欄は出ない(マスターパスワードだけを入れる)。
     func unlockWithPassword(secretKey: String, password: String, enableBiometrics: Bool? = nil) {
         let usePassword = app.buttons["unlock.usePassword"]
-        if !app.secureTextFields["unlock.secretKey"].waitForExistence(timeout: 3), usePassword.exists { usePassword.tap() }
-        app.secureTextFields["unlock.secretKey"].replaceText(secretKey, in: app)
-        app.secureTextFields["unlock.password"].replaceText(password, in: app)
+        let passwordField = app.secureTextFields["unlock.password"]
+        if !passwordField.waitForExistence(timeout: 3), usePassword.exists { usePassword.tap() }
+        let secretKeyField = app.secureTextFields["unlock.secretKey"]
+        if secretKeyField.waitForExistence(timeout: 1) { secretKeyField.replaceText(secretKey, in: app) }
+        passwordField.replaceText(password, in: app)
         if let enableBiometrics {
             let toggle = app.switches["unlock.enableBiometrics"].wait(UIWait.normal, "生体が登録済みなら「次回から Face ID」が出る")
             if (toggle.value as? String == "1") != enableBiometrics { toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap() }

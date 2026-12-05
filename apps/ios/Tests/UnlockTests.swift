@@ -340,14 +340,17 @@ private final class MockActions: UnlockActions {
     var isBiometricAvailable = true
     var biometryInvalidated = false
     var canOfferBiometrics = true
+    var hasSavedSecretKey = false
     var biometricResult: UnlockResult = .unlocked
     var passwordResult: UnlockResult = .unlocked
     var unlockedCount = 0
     var biometricCalls = 0
     var lastEnable: Bool?
+    var lastSecretKey: String?
 
     func unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Bool) async -> UnlockResult {
         lastEnable = enableBiometrics
+        lastSecretKey = secretKey
         if passwordResult == .unlocked { unlockedCount += 1 }
         return passwordResult
     }
@@ -360,6 +363,40 @@ private final class MockActions: UnlockActions {
 
 @MainActor
 final class UnlockModelTests: XCTestCase {
+    func testSavedSecretKeyMeansOnlyTheMasterPasswordIsAsked() async {
+        let a = MockActions()
+        a.isBiometricAvailable = false
+        a.hasSavedSecretKey = true
+        let m = UnlockModel(actions: a)
+        XCTAssertTrue(m.usesSavedSecretKey)
+        XCTAssertFalse(m.canSubmitPassword)
+        m.masterPassword = "pw"
+        XCTAssertTrue(m.canSubmitPassword, "SK は端末にあるので、マスターパスワードだけで送れる")
+        m.secretKey = "ignored"
+        await m.unlockWithPassword()
+        XCTAssertEqual(a.lastSecretKey, "", "空の SK を渡すと Kotlin 側が端末の SK を使う")
+
+        a.passwordResult = .failure(.wrongCredentials)
+        m.masterPassword = "wrong"
+        await m.unlockWithPassword()
+        XCTAssertEqual(m.failure, .wrongPassword, "SK を入力していないので、違うのはパスワード")
+    }
+
+    func testWithoutSavedSecretKeyBothAreRequired() async {
+        let a = MockActions()
+        a.isBiometricAvailable = false
+        let m = UnlockModel(actions: a)
+        XCTAssertFalse(m.usesSavedSecretKey)
+        m.masterPassword = "pw"
+        XCTAssertFalse(m.canSubmitPassword)
+        m.secretKey = " ABCDE "
+        XCTAssertTrue(m.canSubmitPassword)
+        a.passwordResult = .failure(.wrongCredentials)
+        await m.unlockWithPassword()
+        XCTAssertEqual(a.lastSecretKey, "ABCDE")
+        XCTAssertEqual(m.failure, .wrongCredentials)
+    }
+
     func testBiometricSuccessUnlocks() async {
         let a = MockActions()
         let m = UnlockModel(actions: a)

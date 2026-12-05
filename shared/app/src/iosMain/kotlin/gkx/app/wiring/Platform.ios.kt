@@ -14,6 +14,8 @@ import platform.Foundation.writeToFile
 /** 仮の Keychain 実装(T32 で Secure Enclave の実装に置き換える。[KeychainDeviceKeyVault] の KDoc を参照)。 */
 internal actual fun platformDeviceKeyVault(): DeviceKeyVault = KeychainDeviceKeyVault()
 
+internal actual fun platformSecretKeyStore(): SecretKeyStore = KeychainSecretKeyStore()
+
 /** SwiftUI の状態を書き換えられるよう、メインスレッドで呼ぶ。 */
 internal actual val callbackDispatcher: CoroutineDispatcher = Dispatchers.Main
 

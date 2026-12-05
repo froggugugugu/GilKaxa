@@ -142,10 +142,12 @@ internal fun testFactory(
     /** 自動同期を見るテストだけが渡す(既定は自動同期なし。同期は各テストが `syncNow` で明示的に走らせる)。 */
     autoSync: AutoSyncTiming? = null,
     autoSyncDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+    /** 再起動をまたいで SK を残すテストだけが同じものを渡す(既定は起動ごとに空)。 */
+    secretKeys: SecretKeyStore = InMemorySecretKeyStore(),
 ): AppFactory = AppFactory(
     Wiring(
         dir, deviceKeys, server.links(), biometrics, clock, SystemRandom, FastKdf, TestKdfPolicy, Dispatchers.Unconfined, 5 * 60 * 1000L,
-        autoSync, autoSyncDispatcher,
+        autoSync, autoSyncDispatcher, secretKeys,
     ),
 )
 

@@ -4,6 +4,8 @@ import GkxApp
 /// 解錠の失敗の種類(画面の文言を選ぶ)。
 enum UnlockFailure: Equatable {
     case wrongCredentials
+    /// SK は端末に置いたものを使った(入力はマスターパスワードだけ)。
+    case wrongPassword
     case invalidSecretKey
     case emptyPassword
     case network
@@ -21,6 +23,7 @@ enum UnlockFailure: Equatable {
     var message: String {
         switch self {
         case .wrongCredentials: return "マスターパスワードかシークレットキーが違います。"
+        case .wrongPassword: return "マスターパスワードが違います。"
         case .invalidSecretKey: return "シークレットキーの形式が正しくありません。"
         case .emptyPassword: return "マスターパスワードを入力してください。"
         case .network: return "サーバーに接続できません。接続を確かめてからもう一度お試しください。"
@@ -52,6 +55,9 @@ protocol UnlockActions {
     var biometryInvalidated: Bool { get }
     /// 「次回から Face ID で解錠する」を出してよいか(生体が登録済みか)。
     var canOfferBiometrics: Bool { get }
+    /// この端末にシークレットキーが置いてあるか(あれば、パスワードでの解錠で SK を入力させない)。
+    var hasSavedSecretKey: Bool { get }
+    /// `secretKey` が空なら端末に置いた SK を使う。
     func unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Bool) async -> UnlockResult
     func unlockWithBiometrics() async -> UnlockResult
 }
@@ -66,6 +72,7 @@ struct GateUnlockActions: UnlockActions {
     var isBiometricAvailable: Bool { gate.isBiometricAvailable }
     var biometryInvalidated: Bool { invalidation(gate.memberId) }
     var canOfferBiometrics: Bool { canOffer() }
+    var hasSavedSecretKey: Bool { gate.hasSavedSecretKey }
 
     func unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Bool) async -> UnlockResult {
         do {
@@ -113,6 +120,7 @@ struct NoGateUnlockActions: UnlockActions {
     var isBiometricAvailable: Bool { false }
     var biometryInvalidated: Bool { false }
     var canOfferBiometrics: Bool { false }
+    var hasSavedSecretKey: Bool { false }
     func unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Bool) async -> UnlockResult { .failure(.notLocked) }
     func unlockWithBiometrics() async -> UnlockResult { .failure(.notLocked) }
 }
@@ -130,6 +138,8 @@ final class UnlockModel: ObservableObject {
     @Published private(set) var showsPasswordForm: Bool
     /// 生体登録の変更で Face ID の鍵を捨てた。マスターパスワード + SK で解錠すると Face ID を再設定できる。
     @Published private(set) var needsBiometricReenroll: Bool
+    /// 端末に置いた SK を使う(SK の欄を出さない)。
+    let usesSavedSecretKey: Bool
 
     private let actions: UnlockActions
     private var didAutoPrompt = false
@@ -138,11 +148,12 @@ final class UnlockModel: ObservableObject {
         self.actions = actions
         self.needsBiometricReenroll = actions.biometryInvalidated
         self.showsPasswordForm = !actions.isBiometricAvailable
+        self.usesSavedSecretKey = actions.hasSavedSecretKey
     }
 
     var canUseBiometrics: Bool { actions.isBiometricAvailable }
     var offersBiometricEnrollment: Bool { actions.canOfferBiometrics }
-    var canSubmitPassword: Bool { !isWorking && !secretKey.isEmpty && !masterPassword.isEmpty }
+    var canSubmitPassword: Bool { !isWorking && (usesSavedSecretKey || !secretKey.isEmpty) && !masterPassword.isEmpty }
 
     /// 画面を開いたときに Face ID を 1 回だけ自動で出す。
     func promptBiometricsOnAppear() async {
@@ -175,7 +186,7 @@ final class UnlockModel: ObservableObject {
         isWorking = true
         failure = nil
         let result = await actions.unlockWithPassword(
-            secretKey: secretKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            secretKey: usesSavedSecretKey ? "" : secretKey.trimmingCharacters(in: .whitespacesAndNewlines),
             masterPassword: masterPassword,
             enableBiometrics: enableBiometrics && actions.canOfferBiometrics
         )
@@ -184,7 +195,7 @@ final class UnlockModel: ObservableObject {
         case .unlocked:
             finishUnlocked()
         case .failure(let f):
-            failure = f
+            failure = (f == .wrongCredentials && usesSavedSecretKey) ? .wrongPassword : f
             masterPassword = ""
         }
     }

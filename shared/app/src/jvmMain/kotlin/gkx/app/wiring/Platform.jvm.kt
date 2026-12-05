@@ -10,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 /** JVM(開発・テスト用)はメモリ実装。再起動で鍵が消える(本番の端末では使わない)。 */
 internal actual fun platformDeviceKeyVault(): DeviceKeyVault = InMemoryDeviceKeyVault()
 
+internal actual fun platformSecretKeyStore(): SecretKeyStore = InMemorySecretKeyStore()
+
 internal actual val callbackDispatcher: CoroutineDispatcher = Dispatchers.Unconfined
 
 internal actual val autoSyncDispatcher: CoroutineDispatcher? = null

@@ -1,7 +1,8 @@
 import GkxApp
 import SwiftUI
 
-/// ロック中の画面。Face ID で解錠し、使えない・失敗したときはマスターパスワードとシークレットキーで解錠する。
+/// ロック中の画面。Face ID で解錠し、使えない・失敗したときはマスターパスワードで解錠する
+/// (シークレットキーは端末に置いたものを使う。置いていない端末だけ SK の欄を出す)。
 /// 解錠に成功すると `AppRuntime.watchState` が `Unlocked` を流し、`AppRouter.phase` が切り替わる。
 struct UnlockView: View {
     @EnvironmentObject private var container: AppContainer
@@ -99,14 +100,16 @@ struct UnlockForm: View {
 
     @ViewBuilder private var passwordSections: some View {
         Section {
-            SecureField("シークレットキー", text: $model.secretKey)
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .font(.body.monospaced())
-                .focused($focus, equals: .secretKey)
-                .submitLabel(.next)
-                .onSubmit { focus = .password }
-                .accessibilityIdentifier("unlock.secretKey")
+            if !model.usesSavedSecretKey {
+                SecureField("シークレットキー", text: $model.secretKey)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .font(.body.monospaced())
+                    .focused($focus, equals: .secretKey)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
+                    .accessibilityIdentifier("unlock.secretKey")
+            }
             SecureField("マスターパスワード", text: $model.masterPassword)
                 .textContentType(.password)
                 .focused($focus, equals: .password)

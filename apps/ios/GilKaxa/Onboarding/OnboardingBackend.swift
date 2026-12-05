@@ -167,7 +167,8 @@ final class LiveOnboardingBackend: OnboardingBackend {
         if case .savingKit(let p) = step { lastStatus = p.status }
         // 完了処理が失敗して再試行するときは、すでに Done なので `next()` は呼ばない。
         if !(flow.state is OnboardingStateDone), !flow.next() { return .failed(.invalidState) }
-        let result = setup.finishOnboarding()
+        // 導入の直後から Face ID で戻れるよう、生体が使えるなら鍵を預ける(SK は Kotlin 側が端末に置く)
+        let result = setup.finishOnboarding(enableBiometrics: LAContextAuthenticator().canEvaluate())
         if let err = result as? AppResultErr { return .failed(OnboardingMapper.failure(err.error)) }
         // 直後の同期は Kotlin 側の自動同期が行う(解錠の直後。承認待ちなら AwaitingApproval になる。結果は同期状態の購読で見る)。
         return lastStatus == "active" ? .unlocked : .awaitingApproval

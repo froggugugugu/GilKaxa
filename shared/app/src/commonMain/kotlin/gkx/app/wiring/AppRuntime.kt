@@ -35,6 +35,7 @@ import gkx.app.vault.LocalSyncStore
 import gkx.app.vault.RestoreResyncPlanner
 import gkx.app.vault.UnlockedSession
 import gkx.crypto.SealedBox
+import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
 import gkx.crypto.Wipe
 import gkx.domain.KeyHierarchy
@@ -171,8 +172,10 @@ class AppRuntime internal constructor(
     /**
      * 導入・新端末登録の完了: 系統を DB に入れ(同期の前に。付録 B.3a)、接続情報を書いて(以後の起動は「導入済み」)、解錠中にする。
      * 鍵の所有は [account] から解錠中のセッションへ移る。
+     * あわせて、確かめ済みの [secretKey] を端末に置き([Wiring.secretKeys])、[enableBiometrics] なら鍵を生体の口に預ける
+     * (導入の直後から Face ID で戻れるようにする)。
      */
-    internal fun completeEnrollment(account: EnrolledAccount): AppResult<UnlockedVault> {
+    internal fun completeEnrollment(account: EnrolledAccount, secretKey: String?, enableBiometrics: Boolean): AppResult<UnlockedVault> {
         val ak = account.trustedAdminSignPk
         if (ak == null || ak.size != Signer.PUBLIC_KEY_BYTES) {
             account.wipe()
@@ -189,6 +192,8 @@ class AppRuntime internal constructor(
             account.wipe()
             return AppResult.Err(AppError.Internal("接続情報を保存できない"))
         }
+        secretKey?.let { saveSecretKey(record.memberId, it) }
+        if (enableBiometrics) w.biometrics.save(record.memberId, account.personalSecretKey, account.adminSignSeed)
         return openVault(record, PersonalKeys(account.personalPublicKey, account.personalSecretKey), account.adminSignSeed, account.role)
     }
 
@@ -247,6 +252,26 @@ class AppRuntime internal constructor(
         return AppResult.Ok(vault)
     }
 
+    /**
+     * 確かめ済みの SK を表示形にそろえて端末に置く。置けなくても解錠・導入は止めない(次のパスワードでの解錠で SK を入力すればよい)。
+     * 形式が読めない値は置かない。
+     */
+    internal fun saveSecretKey(memberId: String, secretKey: String) {
+        val bytes = SecretKeyCodec.decode(secretKey) ?: return
+        val display = try {
+            SecretKeyCodec.encode(bytes)
+        } finally {
+            Wipe.wipe(bytes)
+        }
+        runCatching { w.secretKeys.save(memberId, display) }
+    }
+
+    /** 端末に置いた SK。無い・読めない・形式が壊れていれば null(SK を入力してもらう)。 */
+    internal fun savedSecretKey(memberId: String): String? =
+        runCatching { w.secretKeys.load(memberId) }.getOrNull()?.takeIf { s ->
+            SecretKeyCodec.decode(s)?.also { Wipe.wipe(it) } != null
+        }
+
     /** 自動ロックの時間を、解錠中のセッションにも反映する([AppFactory.autoLockAfterMillis])。 */
     internal fun applyAutoLock(millis: Long) {
         unlocked?.takeUnless { it.isLocked }?.session?.autoLockAfterMillis = millis
@@ -289,11 +314,18 @@ class AppRuntime internal constructor(
 class AppSetup internal constructor(private val rt: AppRuntime) {
     val onboarding: OnboardingFlow = OnboardingFlow(rt.newEnrollUseCase())
 
-    /** 導入の完了(キットの保存確認まで済んだ後)。接続情報と系統を保存し、解錠中の状態にする。 */
-    fun finishOnboarding(): AppResult<UnlockedVault> {
+    /** 導入の完了(キットの保存確認まで済んだ後)。生体の口には預けない(`finishOnboarding(enableBiometrics)` を参照)。 */
+    fun finishOnboarding(): AppResult<UnlockedVault> = finishOnboarding(enableBiometrics = false)
+
+    /**
+     * 導入の完了(キットの保存確認まで済んだ後)。接続情報と系統と SK を保存し、解錠中の状態にする。
+     * [enableBiometrics] なら鍵を生体の口に預ける(次のロックから Face ID で解錠できる)。
+     */
+    fun finishOnboarding(enableBiometrics: Boolean): AppResult<UnlockedVault> {
         if (rt.isClosed || (rt.currentState as? AppState.NotEnrolled)?.setup !== this) return AppResult.Err(AppError.InvalidState("not_enrolling"))
+        val secretKey = onboarding.secretKeyDisplay()
         val account = onboarding.account() ?: return AppResult.Err(AppError.InvalidState("onboarding_not_done"))
-        return rt.completeEnrollment(account)
+        return rt.completeEnrollment(account, secretKey, enableBiometrics)
     }
 
     /**
@@ -306,7 +338,17 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
      * キット(接続情報 QR `gkx://connect?...`)・SK・マスターパスワードで、この端末を新しく登録する(FR-014)。
      * 成功したら接続情報と系統を保存し、解錠中の状態にする。
      */
-    suspend fun enrollWithKit(connectQr: String, secretKey: String, masterPassword: String, deviceName: String): AppResult<UnlockedVault> {
+    suspend fun enrollWithKit(connectQr: String, secretKey: String, masterPassword: String, deviceName: String): AppResult<UnlockedVault> =
+        enrollWithKit(connectQr, secretKey, masterPassword, deviceName, enableBiometrics = false)
+
+    /** [enrollWithKit] に加え、[enableBiometrics] なら鍵を生体の口に預ける。SK は端末に置く。 */
+    suspend fun enrollWithKit(
+        connectQr: String,
+        secretKey: String,
+        masterPassword: String,
+        deviceName: String,
+        enableBiometrics: Boolean,
+    ): AppResult<UnlockedVault> {
         if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return AppResult.Err(AppError.InvalidState("not_enrolling"))
         val kit = RecoveryKit.parseConnectQr(connectQr) ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")))
         return when (val r = rt.newDeviceEnrollUseCase().enroll(kit, secretKey, masterPassword, deviceName)) {
@@ -316,7 +358,7 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
                     r.value.wipe()
                     AppResult.Err(AppError.InvalidState("not_enrolling"))
                 } else {
-                    rt.completeEnrollment(r.value)
+                    rt.completeEnrollment(r.value, secretKey, enableBiometrics)
                 }
         }
     }
@@ -333,6 +375,16 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
         recoveryCode: String,
         newPassword: String,
         deviceName: String,
+    ): AppResult<UnlockedVault> = recoverWithKit(connectQr, secretKey, recoveryCode, newPassword, deviceName, enableBiometrics = false)
+
+    /** [recoverWithKit] に加え、[enableBiometrics] なら鍵を生体の口に預ける。SK は端末に置く。 */
+    suspend fun recoverWithKit(
+        connectQr: String,
+        secretKey: String,
+        recoveryCode: String,
+        newPassword: String,
+        deviceName: String,
+        enableBiometrics: Boolean,
     ): AppResult<UnlockedVault> {
         if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return AppResult.Err(AppError.InvalidState("not_enrolling"))
         val kit = RecoveryKit.parseConnectQr(connectQr) ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidInput("connect_qr")))
@@ -343,7 +395,7 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
                     r.value.wipe()
                     AppResult.Err(AppError.InvalidState("not_enrolling"))
                 } else {
-                    rt.completeEnrollment(r.value)
+                    rt.completeEnrollment(r.value, secretKey, enableBiometrics)
                 }
         }
     }
@@ -364,14 +416,22 @@ class UnlockGate internal constructor(private val rt: AppRuntime, private val re
 
     private fun isMine(): Boolean = (rt.currentState as? AppState.Locked)?.gate === this && !rt.isClosed
 
+    /** この端末に SK が置いてあるか(あれば、パスワードでの解錠で SK を入力させない)。 */
+    val hasSavedSecretKey: Boolean get() = rt.savedSecretKey(record.memberId) != null
+
     /**
      * マスターパスワードと SK で解錠する(通信が要る)。[enableBiometrics] が true なら、開いた鍵を生体の口に預ける(次回から生体で開ける)。
+     * [secretKey] が空なら端末に置いた SK を使う(置いていなければ `OnboardingError.InvalidSecretKey`)。入力された SK で
+     * 解錠できたら、それを端末に置く(以後は入力させない)。
      * パスワードか SK の誤りは `AppError.Onboarding(OnboardingError.WrongCredentials)`。
      */
     suspend fun unlockWithPassword(secretKey: String, masterPassword: String, enableBiometrics: Boolean): AppResult<UnlockedVault> {
         if (!isMine()) return AppResult.Err(AppError.InvalidState("not_locked"))
+        val typed = secretKey.isNotBlank()
+        val sk = if (typed) secretKey else rt.savedSecretKey(record.memberId)
+            ?: return AppResult.Err(AppError.Onboarding(OnboardingError.InvalidSecretKey))
         val keys = when (
-            val r = rt.newPasswordUnlockUseCase().unlock(record.connectInfo(), record.deviceId, secretKey, masterPassword, record.personalPublicKey)
+            val r = rt.newPasswordUnlockUseCase().unlock(record.connectInfo(), record.deviceId, sk, masterPassword, record.personalPublicKey)
         ) {
             is OnboardingResult.Err -> return AppResult.Err(AppError.Onboarding(r.error))
             is OnboardingResult.Ok -> r.value
@@ -380,6 +440,7 @@ class UnlockGate internal constructor(private val rt: AppRuntime, private val re
             keys.wipe()
             return AppResult.Err(AppError.InvalidState("not_locked"))
         }
+        if (typed) rt.saveSecretKey(record.memberId, secretKey)
         if (enableBiometrics) rt.w.biometrics.save(record.memberId, keys.personalSecretKey, keys.adminSignSeed)
         return rt.openVault(record, PersonalKeys(keys.personalPublicKey, keys.personalSecretKey), keys.adminSignSeed, keys.role)
     }

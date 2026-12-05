@@ -13,6 +13,8 @@ final class RealServerUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // 導入は生体が使えると Face ID の鍵を預ける。前のテストの登録状態を持ち越さないよう、未登録から始める
+        if SimulatorBiometrics.isSimulator { SimulatorBiometrics.setEnrolled(false) }
         control = try ServerControl.fromEnvironment()
         invite = try control.newServer()
         app = AppLauncher.launch(.realServer)

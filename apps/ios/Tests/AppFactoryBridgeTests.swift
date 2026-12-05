@@ -86,4 +86,20 @@ final class AppFactoryBridgeTests: XCTestCase {
         vault.remove(deviceId: deviceId)
         XCTAssertFalse(vault.contains(deviceId: deviceId))
     }
+
+    /// シークレットキーの保管先(Keychain。この端末だけ・ロック解除中だけ)が、保存・上書き・読み出し・削除できる。
+    func testKeychainSecretKeyStore() {
+        let service = "app.gilkaxa.test.\(UUID().uuidString)"
+        let store = KeychainSecretKeyStore(service: service)
+        let member = UUID().uuidString.lowercased()
+        XCTAssertNil(store.load(memberId: member))
+        store.save(memberId: member, secretKey: "ABCDE-FGHJK")
+        store.save(memberId: member, secretKey: "ABCDE-FGHJK-MNPQR")
+        // 別のインスタンス(再起動の代わり)からも読める。上書きした値が残る
+        XCTAssertEqual(KeychainSecretKeyStore(service: service).load(memberId: member), "ABCDE-FGHJK-MNPQR")
+        XCTAssertNil(store.load(memberId: UUID().uuidString.lowercased()))
+        store.remove(memberId: member)
+        XCTAssertNil(store.load(memberId: member))
+        store.remove(memberId: member) // 無くても失敗しない
+    }
 }

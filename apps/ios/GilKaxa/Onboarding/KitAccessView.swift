@@ -40,14 +40,18 @@ final class LiveKitAccessBackend: KitAccessBackend {
 
     func enroll(connectQr: String, secretKey: String, masterPassword: String, deviceName: String) async -> OnboardingFailure? {
         await run {
-            try await self.setup.enrollWithKit(connectQr: connectQr, secretKey: secretKey, masterPassword: masterPassword, deviceName: deviceName)
+            try await self.setup.enrollWithKit(
+                connectQr: connectQr, secretKey: secretKey, masterPassword: masterPassword, deviceName: deviceName,
+                enableBiometrics: LAContextAuthenticator().canEvaluate()
+            )
         }
     }
 
     func recover(connectQr: String, secretKey: String, recoveryCode: String, newPassword: String, deviceName: String) async -> OnboardingFailure? {
         await run {
             try await self.setup.recoverWithKit(
-                connectQr: connectQr, secretKey: secretKey, recoveryCode: recoveryCode, newPassword: newPassword, deviceName: deviceName
+                connectQr: connectQr, secretKey: secretKey, recoveryCode: recoveryCode, newPassword: newPassword, deviceName: deviceName,
+                enableBiometrics: LAContextAuthenticator().canEvaluate()
             )
         }
     }

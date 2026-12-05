@@ -44,6 +44,8 @@ internal class Wiring(
     val autoSync: AutoSyncTiming? = autoSyncDispatcher?.let { AutoSyncTiming() },
     /** 自動同期を走らせる dispatcher(iOS はメインスレッド。テストは仮想時間の dispatcher)。 */
     val autoSyncOn: CoroutineDispatcher = autoSyncDispatcher ?: dispatcher,
+    /** この端末に置く SK(パスワードでの解錠で SK を入力させない)。本番は [platformSecretKeyStore]。 */
+    val secretKeys: SecretKeyStore = InMemorySecretKeyStore(),
 ) {
     val accountPath: String get() = "$dataDirectory/${AccountRecord.FILE_NAME}"
 }
@@ -67,14 +69,14 @@ class AppFactory internal constructor(private val w: Wiring) {
     constructor(dataDirectory: String, deviceKeys: DeviceKeyVault, biometrics: BiometricUnlock) : this(
         Wiring(
             dataDirectory, deviceKeys, PinnedServerLinks, biometrics, SystemClock, SystemRandom, KdfParams.DEFAULT, KdfParams::isAcceptable,
-            callbackDispatcher, UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS,
+            callbackDispatcher, UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS, secretKeys = platformSecretKeyStore(),
         ),
     )
 
     /**
      * **DEBUG・テスト専用**: 通信の代わりにプロセス内の模擬サーバー [loopback] を使う(本番のアプリから使わない)。
      * Swift のテストと XCUITest(T55)が、本物の組み立て(DB・鍵・同期・管理)を通信なしで動かすための口。
-     * 端末鍵はメモリ([InMemoryDeviceKeyVault])、生体の解錠は無し。KDF は Argon2id の下限(1 回・8 KiB)にして速くする
+     * 端末鍵と SK はメモリ([InMemoryDeviceKeyVault] / [InMemorySecretKeyStore])、生体の解錠は無し。KDF は Argon2id の下限(1 回・8 KiB)にして速くする
      * (本番の方針上の下限より弱いので、この組み立てで作った鍵を本番に持ち込まない)。招待 QR は [LoopbackServer.issueInvite] で作る。
      */
     constructor(dataDirectory: String, loopback: LoopbackServer) : this(dataDirectory, loopback, NoBiometricUnlock)

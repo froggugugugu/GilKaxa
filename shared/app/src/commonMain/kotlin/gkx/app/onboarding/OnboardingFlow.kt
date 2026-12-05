@@ -122,6 +122,9 @@ class OnboardingFlow(private val enroll: EnrollUseCase) {
      */
     fun account(): EnrolledAccount? = if (done) registered?.account?.also { handedOver = true } else null
 
+    /** 導入完了後の SK(キットの表示形)。端末に置いて、パスワードでの解錠で入力させないために使う。完了前は null。 */
+    internal fun secretKeyDisplay(): String? = if (done) registered?.kit?.secretKeyDisplay else null
+
     /**
      * フローを捨てる(接続を閉じ、SK と、まだ渡していない鍵をゼロ化する)。
      * 登録済みで [account] を受け取る前に捨てると、その端末では鍵を失う(キットがあれば新端末登録・復旧で戻せる)。

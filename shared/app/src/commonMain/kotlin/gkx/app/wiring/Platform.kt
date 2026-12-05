@@ -14,6 +14,9 @@ import kotlinx.coroutines.CoroutineDispatcher
  */
 internal expect fun platformDeviceKeyVault(): DeviceKeyVault
 
+/** 既定のシークレットキーの保管先。iOS は Keychain([KeychainSecretKeyStore])、JVM はメモリ([InMemorySecretKeyStore])。 */
+internal expect fun platformSecretKeyStore(): SecretKeyStore
+
 /** `StateFlow` の購読の口([Watch])がコールバックを呼ぶ先。iOS はメインスレッド、JVM は呼び出し元のスレッド。 */
 internal expect val callbackDispatcher: CoroutineDispatcher
 
