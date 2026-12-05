@@ -111,6 +111,12 @@ final class ItemDetailViewModel: ObservableObject {
         return ItemDisplayFormatter.fields(d, revealSecrets: revealSecrets)
     }
 
+    /// 「ウェブサイトを開く」で開く先(ログインの URL が開いてよい形のときだけ。`WebsiteLink`)。
+    var websiteURL: URL? {
+        guard let d = detail?.draft, d.kind == .login else { return nil }
+        return WebsiteLink.url(from: d.url)
+    }
+
     var updatedByText: String? {
         guard let s = detail?.summary else { return nil }
         return UpdatedByText.text(author: s.authorMember, currentMemberId: gateway.currentMemberId, at: s.updatedAt, pending: s.isPending)
@@ -290,4 +296,22 @@ final class PasswordReviewViewModel: ObservableObject {
     init(gateway: ItemsGateway) { self.gateway = gateway }
 
     func reload() { items = gateway.passwordChangeReview() }
+}
+
+/// アイテムの URL から、Safari で開いてよい URL を作る。
+/// 共有の保管庫では他人が URL を入れられるので、`http` / `https` 以外(`javascript:`・他アプリの起動・`file:` など)は開かない。
+/// `https://bank.example@evil.example` のようなユーザー情報付きの URL も、行き先を取り違えやすいので開かない。
+/// スキームの無い `example.com` は `https://` を補う(1Password と同じ)。
+enum WebsiteLink {
+    static func url(from raw: String) -> URL? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: { $0.isWhitespace }) else { return nil }
+        let withScheme = text.contains("://") ? text : "https://" + text
+        guard let c = URLComponents(string: withScheme),
+              let scheme = c.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = c.host, !host.isEmpty, host.contains(".") || host == "localhost",
+              c.user == nil, c.password == nil
+        else { return nil }
+        return c.url
+    }
 }

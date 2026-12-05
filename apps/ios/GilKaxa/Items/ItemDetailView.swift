@@ -12,6 +12,7 @@ struct ItemDetailView: View {
 
 struct ItemDetailContent: View {
     @EnvironmentObject private var router: AppRouter
+    @Environment(\.openURL) private var openURL
     @StateObject private var model: ItemDetailViewModel
     @State private var confirmDelete = false
     @State private var showHistory = false
@@ -96,6 +97,13 @@ struct ItemDetailContent: View {
             } footer: {
                 if let t = model.updatedByText {
                     Text(t).accessibilityIdentifier("detail.updatedBy")
+                }
+            }
+            if let url = model.websiteURL {
+                Section {
+                    Button("ウェブサイトを開く", systemImage: Theme.Symbol.openWebsite) { openURL(url) }
+                        .accessibilityHint(url.host() ?? "")
+                        .accessibilityIdentifier("detail.openWebsite")
                 }
             }
             if model.fields.contains(where: \.isSecret) {

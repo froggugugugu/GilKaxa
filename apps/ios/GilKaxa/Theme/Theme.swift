@@ -38,6 +38,8 @@ enum Theme {
         static let memberDisabled = "person.fill.xmark"
         /// 再読み込み・再送
         static let reload = "arrow.clockwise"
+        /// ログインのウェブサイトを Safari で開く。
+        static let openWebsite = "safari"
     }
 
     enum Spacing {

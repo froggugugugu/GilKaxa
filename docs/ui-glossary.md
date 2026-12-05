@@ -14,6 +14,7 @@
 | 送り直し | 再送(`arrow.clockwise`) | — | — |
 | 失敗後のやり直し | 再試行 | — | もう一度確認する |
 | 過去の版を最新にする | この版を新しい版として保存 | — | 送る |
+| ログインのサイトを Safari で開く | ウェブサイトを開く(`safari`)。詳細画面の項目の下 | — | サイトへ移動、開く |
 | 削除 / 破棄 / 無効化 / 復元前の版を消す | 動詞だけ(「無効化」)。確認は `confirmationDialog` + `.destructive` + 「キャンセル」 | — | 〜する、そうする |
 | 解錠 | 解錠 / Face ID で解錠 / パスワードで解錠 | — | 〜解錠する |
 
@@ -31,6 +32,7 @@
 | 端末の無効化 | `iphone.slash`(`deviceRevoked`) |
 | メンバーの無効化 | `person.fill.xmark`(`memberDisabled`) |
 | 再読み込み・再送 | `arrow.clockwise`(`reload`) |
+| ウェブサイトを開く | `safari`(`openWebsite`) |
 | 認証の失敗 | `person.badge.key` |
 | 端末鍵の喪失 | `key.slash`(この意味だけ) |
 | 復元前の版 | `clock.arrow.circlepath` |
