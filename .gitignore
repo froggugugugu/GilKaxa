@@ -23,6 +23,9 @@ server_secret
 *.age
 *.tar.age
 
+# iOS の手元だけの署名設定(Team ID)。雛形は apps/ios/Config/Local.xcconfig.example
+apps/ios/Config/Local.xcconfig
+
 # --- ビルド生成物・IDE・OS ---
 .gradle/
 build/

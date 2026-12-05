@@ -117,6 +117,7 @@
 | アイコン付きの `Label` に識別子を付けると、読み上げ・XCUITest のラベルが「警告」などアイコン名になる | 識別子が子のアイコン側の要素に付く | `.accessibilityElement(children: .combine)`(または `.ignore` + `.accessibilityLabel(文言)`)を識別子の前に付ける |
 | シミュレータでキットの接続 QR を読めない | カメラが無い。QR は画像だけ | DEBUG ビルドだけ要素の値に文字列を載せる(`DebugAccessibilityValue`)。招待・キットの QR は DEBUG の貼り付け欄で入れる |
 | 実機の iPhone が実サーバーに `-1200`(`-9802`)でつながらない | SPKI 固定で証明書を受け入れても、ATS が自己署名の証明書を止める。`localhost` の UITest には ATS がかからないので気づけない | `apps/ios/Support/Info.plist` で `ts.net` にだけ例外を付ける(ADR-017)。`AppTransportSecurityTests` が範囲を確かめる |
+| 実機に入れるために Xcode で Team を選ぶと pbxproj に Team ID が入る | Signing & Capabilities の Team はターゲットの設定(pbxproj)に書かれる | Team ID は `apps/ios/Config/Local.xcconfig`(Git 管理外。`Base.xcconfig` が `#include?` で読む)に置く。pbxproj に入ったら `make ios-check` が失敗する |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約

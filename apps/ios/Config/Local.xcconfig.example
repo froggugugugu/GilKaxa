@@ -1,0 +1,3 @@
+// 手元だけの署名設定の雛形。Local.xcconfig という名前で複製し、Team ID を入れる(Local.xcconfig は Git 管理外)。
+// Team ID は Xcode の Settings → Accounts でチームを選ぶと出る 10 文字の英数字(Apple Developer の Membership にもある)。
+DEVELOPMENT_TEAM = XXXXXXXXXX

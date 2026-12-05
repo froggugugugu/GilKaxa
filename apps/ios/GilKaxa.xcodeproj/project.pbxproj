@@ -27,6 +27,7 @@
 		A10000000000000000000005 /* GilKaxa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GilKaxa.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000006 /* GilKaxaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000007 /* GilKaxaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000027 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -78,8 +79,17 @@
 				A10000000000000000000008 /* GilKaxa */,
 				A10000000000000000000009 /* Tests */,
 				A1000000000000000000000A /* UITests */,
+				A10000000000000000000028 /* Config */,
 				A1000000000000000000000F /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		A10000000000000000000028 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000027 /* Base.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		A1000000000000000000000F /* Products */ = {
@@ -290,6 +300,7 @@
 /* Begin XCBuildConfiguration section */
 		A1000000000000000000001F /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000027 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
@@ -346,6 +357,7 @@
 		};
 		A10000000000000000000020 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000027 /* Base.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;

@@ -6,6 +6,7 @@
 #      (サーバーの接続先は招待 QR だけで受け取る。FR-002)
 #   3. 端末署名を検証しない模擬サーバー(LoopbackServer / LoopbackHarness / AppFactory(loopback:) / DebugLaunch)を、
 #      アプリ本体(GilKaxa/)の DEBUG 限定の枝の外から参照しない(L-4。判定は debug-only-refs.awk)
+#   4. 署名の Team ID を pbxproj に書かない(DEVELOPMENT_TEAM = 値。手元だけの Config/Local.xcconfig に置く。T101)
 # 使い方: apps/ios/scripts/check-ios-rules.sh [検査するディレクトリ(省略時 apps/ios)]
 set -u
 ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -42,6 +43,10 @@ else
   echo "check-ios-rules: NG — 検査 3 の実行に失敗した(find / awk)" >&2
   status=1
 fi
+
+# 4. pbxproj の Team ID(空の値 "" は Xcode が書くことがあるので許す)
+hits=$(find "$ROOT" -name project.pbxproj -path '*.xcodeproj/*' -exec grep -nHE 'DEVELOPMENT_TEAM = [^";]+;|DEVELOPMENT_TEAM = "[^"]+";' {} + 2>/dev/null || true)
+report "署名の Team ID が pbxproj にある(apps/ios/Config/Local.xcconfig に移して pbxproj から消すこと。T101):" "$hits"
 
 [ "$status" -eq 0 ] && echo "check-ios-rules: OK"
 exit "$status"

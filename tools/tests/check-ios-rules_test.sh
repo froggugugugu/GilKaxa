@@ -48,6 +48,14 @@ expect "ファイルごとに #if の状態を初期化して失敗" 1 "$(run "$
 # awk が動かないときは OK にしない(フェイルクローズ)
 mkdir -p "$TMP/bin"; printf '#!/bin/sh\nexit 2\n' > "$TMP/bin/awk"; chmod +x "$TMP/bin/awk"
 expect "awk が失敗したら検査も失敗" 1 "$(PATH="$TMP/bin:$PATH" run "$(case_dir ok7 'let a = 1\n')")"
+# 4. pbxproj の Team ID(T101)
+pbx_dir() { mkdir -p "$TMP/$1/GilKaxa" "$TMP/$1/App.xcodeproj"; printf '%b' "$2" > "$TMP/$1/App.xcodeproj/project.pbxproj"; echo "$TMP/$1"; }
+expect "pbxproj に Team ID があれば失敗" 1 \
+  "$(run "$(pbx_dir ng9 '\t\t\t\tDEVELOPMENT_TEAM = AB12CD34EF;\n')")"
+expect "引用符付きの Team ID でも失敗" 1 \
+  "$(run "$(pbx_dir ng10 '\t\t\t\tDEVELOPMENT_TEAM = "AB12CD34EF";\n')")"
+expect "空の Team ID は成功" 0 \
+  "$(run "$(pbx_dir ok8 '\t\t\t\tDEVELOPMENT_TEAM = "";\nCODE_SIGN_STYLE = Automatic;\n')")"
 expect "実際の apps/ios は成功" 0 "$(run "$(cd "$(dirname "$SCRIPT")/.." && pwd)")"
 
 exit "$fail"
