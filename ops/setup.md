@@ -22,7 +22,7 @@
 
 | 変数 | 必須 | 既定 | 内容 |
 | --- | --- | --- | --- |
-| `GILKAXA_PUBLIC_HOST` | 必須 | なし | tailnet 上のサーバー名(MagicDNS 名。例: `gilkaxa.<tailnet>.ts.net`)。スキーム・ポート・パスは書かない。証明書の SAN と接続 URL(`https://<host>/`)に使う |
+| `GILKAXA_PUBLIC_HOST` | 必須 | なし | tailnet 上のサーバー名(MagicDNS 名。例: `gilkaxa.<tailnet>.ts.net`)。スキーム・ポート・パスは書かない。証明書の SAN と接続 URL(`https://<host>/`)に使う。**`.ts.net` で終わる名前にする**(iOS アプリの ATS の例外が `*.ts.net` だけのため。ADR-017) |
 | `TS_AUTHKEY` | 必須 | なし | `tag:gilkaxa-server` 付きの認証キー。`ops/tailscale.md` §4 のとおり発行する。値はここに書かない |
 | `TS_HOSTNAME` | 任意 | `gilkaxa` | tailscale コンテナのホスト名。`GILKAXA_PUBLIC_HOST` の先頭ラベルと合わせる |
 | `GILKAXA_LOG_LEVEL` | 任意 | `info` | `debug` / `info` / `warn` / `error` |

@@ -41,5 +41,6 @@ gilkaxad は tailscale コンテナとネットワーク名前空間を共有し
 ### 関連
 
 - ADR-014 バックアップに証明書と鍵を含める
+- ADR-017 iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける
 
 出典: `docs/design/ARCH_GilKaxa.md` §12、`docs/spikes/S-6.md`。構成は `server/compose.yaml`

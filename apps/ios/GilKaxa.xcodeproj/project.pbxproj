@@ -342,6 +342,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)";
+				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
 				INFOPLIST_KEY_NSCameraUsageDescription = "招待 QR コードを読み取ります。";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID でパスワード保管庫を解錠します。";
@@ -362,6 +363,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)";
+				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
 				INFOPLIST_KEY_NSCameraUsageDescription = "招待 QR コードを読み取ります。";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID でパスワード保管庫を解錠します。";

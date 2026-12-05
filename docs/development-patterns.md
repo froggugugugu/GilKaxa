@@ -116,6 +116,7 @@
 | XCUITest で Form の下のほうの欄が見つからない | `Form` / `List` は画面の外の行を作らない(要素が存在しない) | `tapVisible` は要素ができるまで下へスクロールしてから押す(`UITests/Support/UITestSupport.swift`)。段が変わる画面は `.id(段)` で先頭から表示する |
 | アイコン付きの `Label` に識別子を付けると、読み上げ・XCUITest のラベルが「警告」などアイコン名になる | 識別子が子のアイコン側の要素に付く | `.accessibilityElement(children: .combine)`(または `.ignore` + `.accessibilityLabel(文言)`)を識別子の前に付ける |
 | シミュレータでキットの接続 QR を読めない | カメラが無い。QR は画像だけ | DEBUG ビルドだけ要素の値に文字列を載せる(`DebugAccessibilityValue`)。招待・キットの QR は DEBUG の貼り付け欄で入れる |
+| 実機の iPhone が実サーバーに `-1200`(`-9802`)でつながらない | SPKI 固定で証明書を受け入れても、ATS が自己署名の証明書を止める。`localhost` の UITest には ATS がかからないので気づけない | `apps/ios/Support/Info.plist` で `ts.net` にだけ例外を付ける(ADR-017)。`AppTransportSecurityTests` が範囲を確かめる |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約
