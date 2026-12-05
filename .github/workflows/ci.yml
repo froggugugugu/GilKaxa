@@ -1,0 +1,121 @@
+# T64: CI。プルリクエストと main への push で実行する。
+# 必須チェックの名前(ブランチ保護 H6 で指定する): server / shared-ios / lockfiles
+# 方針: 権限は contents: read のみ、シークレットなし、Action はコミット SHA 固定(コメントにタグ)。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true" # check-layers は Docker が無いと失敗する設計(CI=true)
+
+jobs:
+  # 目安: 8〜15 分(ubuntu。Docker イメージの pull が支配的)
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make server-test
+      - run: make server-vet # go vet + govulncheck
+      - run: make check-layers
+      - run: make test-tools
+      - run: make protocol-validate
+      - run: make vectors-check
+
+  # 目安: 3〜6 分(ubuntu)。G3(FR-001 受け入れ基準 2): 本物の x86_64 でイメージをビルドし、起動して /v1/hello に
+  # HTTPS で到達できることを確かめる(tailscale なし。一時ボリューム・一時ポート)。
+  # GKX_SMOKE_REQUIRE_NATIVE=1 でエミュレーションでの実行を失敗にする(qemu の下では TLS が壊れる既知の問題があるため、
+  # GODEBUG=cpu.all=off などの回避はここに入れない)。
+  server-image-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make server-image-smoke ARCH=amd64
+        env:
+          GKX_SMOKE_REQUIRE_NATIVE: "1"
+
+  # 目安: 3〜6 分。arm64 のネイティブのランナー(ubuntu-24.04-arm)は公開リポジトリでのみ標準ランナーとして使える。
+  # 非公開のリポジトリではジョブを飛ばす(ランナー待ちで止まらないように)。arm64 は開発機(Apple Silicon)でも確認できる。
+  server-image-arm64:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make server-image-smoke ARCH=arm64
+        env:
+          GKX_SMOKE_REQUIRE_NATIVE: "1"
+
+  # 目安: 25〜45 分(macOS)。shared(Kotlin/Native のシミュレータテスト)と ios は
+  # libsodium のビルドと Gradle の成果物を共有するため 1 ジョブにまとめる(macOS 分の課金とビルドの重複を減らす)。
+  # macOS ランナーには Docker が無いので、minisign は brew で入れる(build-libsodium.sh は minisign があれば Docker を使わない。
+  # tarball の sha256 固定と公式公開鍵の検証はスクリプト側にあるので、検証の強さは変わらない)。
+  shared-ios:
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle # Gradle のキャッシュのみ(~/.gradle/caches, wrapper)
+      - name: Xcode を選ぶ(開発環境は Xcode 26 系。無ければ最新を使う)
+        run: |
+          x=""
+          for d in /Applications/Xcode_26*.app; do [ -d "$d" ] && x="$d"; done
+          if [ -z "$x" ]; then for d in /Applications/Xcode_*.app; do [ -d "$d" ] && x="$d"; done; fi
+          [ -n "$x" ] || { echo "Xcode が見つかりません" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
+      - run: xcodebuild -version
+      - name: minisign を入れる(Docker の代替)
+        run: brew install minisign
+      - name: libsodium をビルド(ios-sim-arm64 ios-arm64 macos-arm64)
+        run: shared/crypto/native/build-libsodium.sh
+      - run: ./gradlew allTests checkLayers
+      - run: make shared-check-layers
+      - run: make ios-check
+      # IOS_DEST の既定は iPhone 17。ランナーの Xcode に無い場合は make ios-test IOS_DEST=... で上書きする
+      - run: xcrun simctl list devices available | grep -i iphone | head
+      - run: make ios-test
+
+  # 目安: 5〜10 分(ubuntu)。再生成して差分があれば失敗
+  lockfiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Gradle ロックファイルの差分検知
+        run: |
+          make ci-lock-gradle
+          git diff --exit-code -- '**/gradle.lockfile' settings-gradle.lockfile
+      - name: Go の go.mod / go.sum の差分検知
+        run: |
+          make ci-lock-go
+          git diff --exit-code server/go.mod server/go.sum

@@ -1,0 +1,84 @@
+{
+  "format_version": 1,
+  "kind": "auth_challenge",
+  "description": "POST /v1/auth/challenge が未知のメンバーに返す偽ソルトと、POST /v1/auth/recovery-challenge が返す偽 recovery_wrap の作り方。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 A.4",
+    "protocol/openapi.yaml authChallenge / recoveryChallenge"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "fakesalt-1",
+      "description": "未知のメンバー ID に返す偽ソルトと偽 recovery_wrap。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b(鍵付き、libsodium crypto_generichash)。偽 recovery_wrap は FR-009 の復旧コードの改訂で追加",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "64faa66d-fd35-452e-b2b4-ef18ed6f20bc"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763136346661613636642d666433352d343532652d623262342d656631386564366632306263",
+        "kdf_salt_hex": "798a0be50cc14a949712fc677681412d",
+        "kdf_salt_b64": "eYoL5QzBSpSXEvxndoFBLQ==",
+        "fake_recovery_wrap_hex": "38b4fe5fb092183b9323a8dd090176d973c0d941fd7f8cb07ea2f80fa051df0750b7472113295436e694f83c59e8c9b38c9692686197764042120d55b81d59387c96fff144e823b5db7fda42a9c1f1df0a97a323c80ffb401c0ba68e71a4b38638181e3c399f7c00",
+        "fake_recovery_wrap_b64": "OLT+X7CSGDuTI6jdCQF22XPA2UH9f4ywfqL4D6BR3wdQt0chEylUNuaU+DxZ6MmzjJaSaGGXdkBCEg1VuB1ZOHyW//FE6CO123/aQqnB8d8Kl6MjyA/7QBwLpo5xpLOGOBgePDmffAA=",
+        "fake_recovery_wrap_length": 104
+      }
+    },
+    {
+      "id": "fakesalt-2",
+      "description": "未知のメンバー ID に返す偽ソルトと偽 recovery_wrap。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b(鍵付き、libsodium crypto_generichash)。偽 recovery_wrap は FR-009 の復旧コードの改訂で追加",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "009fe8c7-cbf0-4e6b-8db3-1cf5ac1a3741"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763130303966653863372d636266302d346536622d386462332d316366356163316133373431",
+        "kdf_salt_hex": "748b70cd8b530d3eb31ba5ed970a58dd",
+        "kdf_salt_b64": "dItwzYtTDT6zG6XtlwpY3Q==",
+        "fake_recovery_wrap_hex": "63c55abffe9a49b636e4f1d465bdec0a358a69cdf1f646200e5d8e98e7256ca796f86f8755acfce21fbd6b646152fb3c529df61eaf7260312507a30ae79d6bfa9e53e3fdbd4d50554dab8447536eb962487d39a99fdde8f236963eb9d79fe25356f3be1deae42174",
+        "fake_recovery_wrap_b64": "Y8Vav/6aSbY25PHUZb3sCjWKac3x9kYgDl2OmOclbKeW+G+HVaz84h+9a2RhUvs8Up32Hq9yYDElB6MK551r+p5T4/29TVBVTauER1NuuWJIfTmpn93o8jaWPrnXn+JTVvO+HerkIXQ=",
+        "fake_recovery_wrap_length": 104
+      }
+    },
+    {
+      "id": "fakesalt-3",
+      "description": "未知のメンバー ID に返す偽ソルトと偽 recovery_wrap。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b(鍵付き、libsodium crypto_generichash)。偽 recovery_wrap は FR-009 の復旧コードの改訂で追加",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "756c6ca6-801c-4fcc-a2c3-b29902439926"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763137353663366361362d383031632d346663632d613263332d623239393032343339393236",
+        "kdf_salt_hex": "e62c6010d0b92e7b68e4c991af7bb75a",
+        "kdf_salt_b64": "5ixgENC5Lnto5MmRr3u3Wg==",
+        "fake_recovery_wrap_hex": "8637275d8756f934490892dd5a0dcc10a70bb74ecb759e29cd645b416e343a2e03c7ff633383d1129ced103b6f3ad2bb9bc50ddc9b1db447233a638c604e5f6f4a819755f0815e34",
+        "fake_recovery_wrap_b64": "hjcnXYdW+TRJCJLdWg3MEKcLt07LdZ4pzWRbQW40Oi4Dx/9jM4PREpztEDtvOtK7m8UN3JsdtEcjOmOMYE5fb0qBl1XwgV40",
+        "fake_recovery_wrap_length": 72
+      }
+    },
+    {
+      "id": "fakesalt-4",
+      "description": "未知のメンバー ID に返す偽ソルトと偽 recovery_wrap。メンバー ID とサーバーの秘密だけで決まり、同じ入力なら毎回同じ値になる",
+      "source": "ARCH 付録 A.4(Phase 4 で確定)。BLAKE2b(鍵付き、libsodium crypto_generichash)。偽 recovery_wrap は FR-009 の復旧コードの改訂で追加",
+      "input": {
+        "server_secret_hex": "cd426ffa885e7fea49964ab7a8067e87935db561c87a7673441763ba80d40c57",
+        "member_id": "7fb7ec72-2791-4498-bdc9-fd493e340faf"
+      },
+      "expected": {
+        "message_hex": "474b582d46414b4553414c542d763137666237656337322d323739312d343439382d626463392d666434393365333430666166",
+        "kdf_salt_hex": "ce6a4d925ecbc07f1ba35f7c34874db9",
+        "kdf_salt_b64": "zmpNkl7LwH8bo198NIdNuQ==",
+        "fake_recovery_wrap_hex": "dd27aa8ab3f65a35aceb2f518e97bfa6ee05216bc0d0df3aafe3b6fd2b08f4e4234fb959a129a3f75ca150c05cd4d61365788325d87e259dedd744635d0e5a10fa3c460e66234674",
+        "fake_recovery_wrap_b64": "3SeqirP2WjWs6y9Rjpe/pu4FIWvA0N86r+O2/SsI9OQjT7lZoSmj91yhUMBc1NYTZXiDJdh+JZ3t10RjXQ5aEPo8Rg5mI0Z0",
+        "fake_recovery_wrap_length": 72
+      }
+    }
+  ]
+}

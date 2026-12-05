@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ビルド設定(INFOPLIST_KEY_*)で書けない項目だけを置く。ほかの項目は GENERATE_INFOPLIST_FILE が生成して合わせる。
+  ATS の例外(ADR-017): サーバーは tailnet の MagicDNS 名(*.ts.net)と自己署名の証明書で待ち受ける。
+  アプリは SPKI 固定で証明書を受け入れるが、ATS は信頼された CA の証明書でないと接続を止めるため、*.ts.net に限って外す。
+  IP アドレスや他のドメインは ATS のまま。平文の http は InviteQr が https:// 以外を拒否するので使われない。
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

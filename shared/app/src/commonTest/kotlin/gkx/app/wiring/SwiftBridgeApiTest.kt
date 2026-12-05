@@ -1,0 +1,372 @@
+package gkx.app.wiring
+
+import gkx.app.admin.AdminResult
+import gkx.app.admin.MemberState
+import gkx.app.onboarding.KitSaveMethod
+import gkx.app.onboarding.OnboardingResult
+import gkx.app.onboarding.OnboardingState
+import gkx.app.onboarding.RecoveryKit
+import gkx.app.vault.Device
+import gkx.app.vault.M_A
+import gkx.app.vault.MockServer
+import gkx.app.vault.SHARED
+import gkx.app.vault.TestDirs
+import gkx.app.vault.UnlockedSession
+import gkx.app.vault.runSync
+import gkx.domain.ItemSchema
+import gkx.domain.KeyHierarchy
+import gkx.domain.LoginItem
+import gkx.domain.MemberRole
+import gkx.domain.RestoreRejectReason
+import gkx.domain.SecureNoteItem
+import gkx.platform.ManualClock
+import gkx.storage.MemberRole as VaultMemberRole
+import gkx.sync.SyncStatus
+import gkx.sync.UpdateKind
+import kotlinx.coroutines.Dispatchers
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Swift から使う平坦な口(ItemForm / SyncStatusInfo / 結果型の書き込み / 自動ロックの時間 / LoopbackServer)。 */
+class SwiftBridgeApiTest {
+    private val password = "correct horse battery staple"
+
+    // ---- ItemForm ----
+
+    @Test
+    fun loginFormRoundTripsThroughItemContent() {
+        val content = LoginItem("銀行", "haha", "s3cret", "https://bank.example", "暗証番号は別")
+        val form = ItemForm.of(content)
+        assertEquals(ItemFormKind.LOGIN, form.kind)
+        assertEquals(listOf("銀行", "haha", "s3cret", "https://bank.example", "暗証番号は別", ""), listOf(form.name, form.username, form.password, form.url, form.notes, form.body))
+        assertEquals(content, form.toContent())
+        // 任意項目の空文字は「無し」(null)として写す
+        val bare = ItemForm.login("x", "u", "p", "", "")
+        assertEquals(LoginItem("x", "u", "p", null, null), bare.toContent())
+        assertEquals(bare, ItemForm.of(bare.toContent()))
+    }
+
+    @Test
+    fun secureNoteFormRoundTripsThroughItemContent() {
+        val content = SecureNoteItem("Wi-Fi", "ルーターの裏")
+        val form = ItemForm.of(content)
+        assertEquals(ItemFormKind.SECURE_NOTE, form.kind)
+        assertEquals("ルーターの裏", form.body)
+        assertEquals(content, form.toContent())
+        // セキュアメモはログインの項目を持たない(入っていても写さない)
+        assertEquals(content, ItemForm(ItemFormKind.SECURE_NOTE, "Wi-Fi", "u", "p", "url", "n", "ルーターの裏").toContent())
+    }
+
+    @Test
+    fun validationReturnsItemSchemaMessagesSplitByField() {
+        assertTrue(ItemForm.login("a", "u", "p", "", "").isValid)
+        val bad = ItemForm.login(" ", "u", "p".repeat(ItemSchema.MAX_FIELD + 1), "", "\uD800")
+        assertEquals(ItemSchema.validate(bad.toContent()), bad.validate())
+        assertEquals(listOf("name が空", "password が長すぎる(最大 4096)", "notes に不正な文字(孤立サロゲート)"), bad.validate())
+        assertEquals(listOf("name", "password", "notes"), bad.issues().map { it.field })
+        assertEquals(listOf("が空", "が長すぎる(最大 4096)", "に不正な文字(孤立サロゲート)"), bad.issues().map { it.detail })
+        assertEquals(listOf("body が長すぎる(最大 100000)"), ItemForm.secureNote("n", "x".repeat(ItemSchema.MAX_TEXT + 1)).validate())
+        assertEquals(listOf("name が長すぎる(最大 256)"), ItemForm.secureNote("n".repeat(257), "").validate())
+        assertEquals(256, ItemForm.MAX_NAME)
+    }
+
+    @Test
+    fun displayFieldsMaskSecretsWithFixedLength() {
+        val f = ItemForm.login("銀行", "haha", "s3cret", "https://bank.example", "メモ")
+        val masked = f.displayFields(revealSecrets = false)
+        assertEquals(listOf("name", "username", "password", "url", "notes"), masked.map { it.field })
+        assertEquals(listOf(false, false, true, false, true), masked.map { it.isSecret })
+        assertEquals(ItemForm.MASK, masked[2].text)
+        assertEquals(ItemForm.MASK, masked[4].text)
+        assertEquals("s3cret", f.displayFields(revealSecrets = true)[2].text)
+        // 任意項目が空なら出さない
+        assertEquals(listOf("name", "username", "password"), ItemForm.login("a", "u", "p", "", "").displayFields(false).map { it.field })
+        assertEquals(listOf("name", "body"), ItemForm.secureNote("a", "b").displayFields(false).map { it.field })
+        assertFalse(f.toString().contains("s3cret"))
+    }
+
+    // ---- SyncStatusInfo ----
+
+    @Test
+    fun syncStatusInfoMapsEveryCase() {
+        fun of(s: SyncStatus) = SyncStatusInfo.of(s)
+        assertEquals(SyncStatusKind.NEVER_SYNCED, of(SyncStatus.NeverSynced).kind)
+        assertEquals(SyncStatusKind.SYNCING, of(SyncStatus.Syncing).kind)
+        of(SyncStatus.Idle(1_700_000_000_000)).let {
+            assertEquals(SyncStatusKind.IDLE, it.kind)
+            assertEquals(1_700_000_000_000, it.lastSyncedAtMillis)
+        }
+        of(SyncStatus.Incomplete(1000, 2, 1)).let {
+            assertEquals(SyncStatusKind.INCOMPLETE, it.kind)
+            assertEquals(listOf(1000L, 2L, 1L), listOf(it.lastSyncedAtMillis, it.rejected.toLong(), it.deferred.toLong()))
+        }
+        assertEquals(SyncStatusKind.AWAITING_APPROVAL, of(SyncStatus.AwaitingApproval).kind)
+        assertEquals(SyncStatusKind.MEMBER_DISABLED, of(SyncStatus.MemberDisabled).kind)
+        of(SyncStatus.Offline("network, timeout")).let {
+            assertEquals(SyncStatusKind.OFFLINE, it.kind)
+            assertEquals("network, timeout", it.detail)
+        }
+        of(SyncStatus.UpdateRequired(UpdateKind.SERVER, 3, 1)).let {
+            assertEquals(SyncStatusKind.UPDATE_REQUIRED, it.kind)
+            assertEquals(UpdateTarget.SERVER, it.updateTarget)
+            assertEquals(3 to 1, it.serverProto to it.minProto)
+        }
+        assertEquals(UpdateTarget.APP, of(SyncStatus.UpdateRequired(UpdateKind.APP, 3, 2)).updateTarget)
+        assertEquals(SyncStatusKind.TLS_PIN_MISMATCH, of(SyncStatus.TlsPinMismatch).kind)
+        of(SyncStatus.AuthFailed("bad_signature")).let {
+            assertEquals(SyncStatusKind.AUTH_FAILED, it.kind)
+            assertEquals("bad_signature", it.detail)
+        }
+        // 無効化された端末(401 device_revoked)だけは専用の種類にする(再試行しても直らず、案内が違う)
+        of(SyncStatus.AuthFailed("device_revoked")).let {
+            assertEquals(SyncStatusKind.DEVICE_REVOKED, it.kind)
+            assertEquals("device_revoked", it.detail)
+        }
+        for (r in RestoreRejectReason.entries) {
+            val info = of(SyncStatus.RollbackSuspected("説明, カンマ入り", r))
+            assertEquals(SyncStatusKind.ROLLBACK_SUSPECTED, info.kind)
+            assertEquals(r.wire, info.rollbackReason)
+            assertEquals("説明, カンマ入り", info.detail)
+        }
+        assertEquals("head_seq_regress", of(SyncStatus.RollbackSuspected("x")).rollbackReason)
+        assertEquals(SyncStatusKind.RESTORE_PENDING, of(SyncStatus.RestorePending).kind)
+        of(SyncStatus.Failed("boom")).let {
+            assertEquals(SyncStatusKind.FAILED, it.kind)
+            assertEquals("boom", it.detail)
+        }
+        // 使わない項目は 0 / null
+        of(SyncStatus.NeverSynced).let {
+            assertNull(it.lastSyncedAtMillis); assertNull(it.rollbackReason); assertNull(it.updateTarget); assertNull(it.detail)
+            assertEquals(0, it.rejected + it.deferred + it.serverProto + it.minProto)
+        }
+        assertEquals(SyncStatusKind.entries.size, 14, "SyncStatus の case と 1 対 1(AuthFailed の device_revoked だけ分ける)")
+    }
+
+    // ---- 書き込みの失敗は例外でなく結果で返る ----
+
+    private fun vaultOf(d: Device) =
+        UnlockedVault(d.memberId, d.memberId, MemberRole.MEMBER, d.session, d.repo, d.engine, null, null, Dispatchers.Unconfined)
+
+    private val login = ItemForm.login("銀行", "haha", "s3cret", "", "")
+
+    @Test
+    fun writeFailuresAreResultsNotExceptions() {
+        // 閲覧のみの共有保管庫
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), VaultMemberRole.Viewer)
+        val v = vaultOf(d)
+        assertEquals(AppError.ReadOnly, assertIs<AppResult.Err>(v.updateItem(SHARED, "00000000-0000-4000-8000-000000000001", login)).error)
+        assertEquals(AppError.ReadOnly, assertIs<AppResult.Err>(v.deleteItem(SHARED, "00000000-0000-4000-8000-000000000001")).error)
+        // 存在しないアイテムの更新・削除
+        val personal = assertNotNull(v.personalVaultIdOrNull())
+        assertEquals(AppError.NotFound, assertIs<AppResult.Err>(v.updateItem(personal, "00000000-0000-4000-8000-000000000002", login)).error)
+        assertEquals(AppError.NotFound, assertIs<AppResult.Err>(v.deleteItem(personal, "00000000-0000-4000-8000-000000000002")).error)
+        // 印の付いていない復元前の版
+        assertEquals(AppError.NotFound, assertIs<AppResult.Err>(v.restorePreRestoreVersion(999)).error)
+        // 拒否された変更でなければ false(例外でない)
+        assertEquals(AppResult.Ok(false), v.retryRejected(42))
+        assertEquals(AppResult.Ok(false), v.discardRejected(42))
+        assertEquals(AppResult.Ok(0), v.keepCurrentVersion(personal, "00000000-0000-4000-8000-000000000002"))
+        // 検証に通らない入力は書かない
+        val invalid = assertIs<AppError.InvalidItem>(assertIs<AppResult.Err>(v.createItem(ItemForm.secureNote(" ", "x"))).error)
+        assertEquals(listOf("name"), invalid.issues.map { it.field })
+        assertEquals(0, d.db.outbox.size())
+        // 正常系: 作成 → 読み取り → 更新 → 履歴 → 削除
+        val id = assertIs<AppResult.Ok<String>>(v.createItem(login)).value
+        val view = assertNotNull(v.item(personal, id))
+        assertEquals(login, v.itemForm(view))
+        assertIs<AppResult.Ok<Unit>>(v.updateItem(personal, id, ItemForm.login("銀行", "haha", "new", "https://b.example", "")))
+        assertEquals(listOf(2L, 1L), v.itemHistory(personal, id).map { it.version })
+        assertEquals("new", v.itemForm(v.itemHistory(personal, id).first())?.password)
+        assertIs<AppResult.Ok<Unit>>(v.deleteItem(personal, id))
+        assertNull(v.item(personal, id))
+        assertNull(v.itemForm(v.itemHistory(personal, id).first()), "削除の版は内容が無い")
+        // ロック中: 書き込みは Locked、読み取りは空
+        v.lock()
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.createItem(login)).error)
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.updateItem(personal, id, login)).error)
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.retryRejected(1)).error)
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.keepCurrentVersion(personal, id)).error)
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.restorePreRestoreVersion(1)).error)
+        assertTrue(v.listItems().isEmpty() && v.itemHistory(personal, id).isEmpty() && v.rejectedChanges().isEmpty() && v.restoreMarkedItems().isEmpty())
+        assertNull(v.personalVaultIdOrNull())
+    }
+
+    @Test
+    fun createWithoutPersonalVaultIsAResult() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false)
+        val v = vaultOf(d)
+        assertNull(v.personalVaultIdOrNull())
+        assertEquals(AppError.NoPersonalVault, assertIs<AppResult.Err>(v.createItem(login)).error)
+        assertEquals(0, d.db.outbox.size())
+    }
+
+    // ---- パスワード変更を促す一覧(FR-011。本人の端末) ----
+
+    @Test
+    fun passwordChangeReviewListsOwnPersonalLoginsOnly() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        assertTrue(v.passwordChangeReview().isEmpty(), "ログインが無ければ空(入口を出さない)")
+        val bank = assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.login("銀行", "haha", "s3cret", "https://bank.example", ""))).value
+        assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.login("Amazon", "haha@example.com", "pw-2", "", "")))
+        assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.secureNote("暗証", "1234")))
+        d.repo.create(LoginItem("共有 Netflix", "family", "secret-3"), SHARED)
+        // 個人保管庫のログインだけ・名前順・パスワードは含めない
+        val review = v.passwordChangeReview()
+        assertEquals(listOf("Amazon", "銀行"), review.map { it.name })
+        val first = review.single { it.itemId == bank }
+        assertEquals("haha" to "https://bank.example", first.username to first.url)
+        assertNull(review.first().url, "空の URL は null")
+        assertTrue(review.none { it.toString().contains("s3cret") || it.toString().contains("pw-2") })
+        // 削除したアイテムは出ない
+        assertIs<AppResult.Ok<Unit>>(v.deleteItem(assertNotNull(v.personalVaultIdOrNull()), bank))
+        assertEquals(listOf("Amazon"), v.passwordChangeReview().map { it.name })
+        // ロック中は空
+        v.lock()
+        assertTrue(v.passwordChangeReview().isEmpty())
+    }
+
+    @Test
+    fun passwordChangeReviewWithoutPersonalVaultIsEmpty() {
+        val v = vaultOf(Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false))
+        assertTrue(v.passwordChangeReview().isEmpty())
+    }
+
+    @Test
+    fun adminRevocationPromptNamesTheReviewScreen() {
+        // 管理者の案内(admin)が指す画面の名前と、本人の端末の一覧(vault)の名前を揃える
+        assertTrue(gkx.app.admin.RevocationNotices.passwordChangePrompt("子").contains("「${gkx.app.vault.PasswordChangeReview.TITLE}」"))
+        assertTrue(gkx.app.admin.RevocationNotices.passwordChangePrompt(null).contains(gkx.app.vault.PasswordChangeReview.TITLE))
+    }
+
+    // ---- 自動ロックの時間 ----
+
+    private fun onboardAdmin(setup: AppSetup, invite: String): Pair<UnlockedVault, RecoveryKit> {
+        val flow = setup.onboarding
+        assertIs<OnboardingResult.Ok<Unit>>(runSync { flow.scanInvite(invite) })
+        assertIs<OnboardingResult.Ok<Unit>>(runSync { flow.submitPassword("母", "iPhone", password) })
+        val kit = (flow.state as OnboardingState.SavingKit).save.kit
+        flow.markKitSaved(KitSaveMethod.PRINTED)
+        flow.confirmKit(kit.secretKeyDisplay, kit.recoveryCodeDisplay)
+        assertTrue(flow.next())
+        return assertIs<AppResult.Ok<UnlockedVault>>(setup.finishOnboarding()).value to kit
+    }
+
+    @Test
+    fun autoLockTimeIsPassedToTheSession() {
+        val server = WiringServer()
+        val clock = ManualClock(1_800_000_000_000)
+        val factory = testFactory(TestDirs.newTempDir(), server, InMemoryDeviceKeyVault(), clock)
+        factory.autoLockAfterMillis = 60_000
+        val rt = factory.launch()
+        server.auth.invites[gkx.app.onboarding.TOKEN] = "admin"
+        val (vault, kit) = onboardAdmin(
+            assertIs<AppState.NotEnrolled>(rt.currentState).setup,
+            gkx.app.onboarding.inviteQr("admin", sid = WIRING_SID),
+        )
+        assertEquals(60_000, vault.session.autoLockAfterMillis)
+        clock.advanceBy(59_999)
+        assertFalse(vault.isLocked)
+        clock.advanceBy(60_000)
+        assertTrue(vault.isLocked, "設定した 60 秒で自動ロックする")
+        assertIs<AppState.Locked>(rt.currentState)
+
+        // 解錠中に変えると今のセッションにもすぐ効く。0 以下は既定(5 分)
+        val gate = assertIs<AppState.Locked>(rt.currentState).gate
+        val again = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, false) }).value
+        assertEquals(60_000, again.session.autoLockAfterMillis)
+        factory.autoLockAfterMillis = 10_000
+        assertEquals(10_000, again.session.autoLockAfterMillis)
+        clock.advanceBy(10_000)
+        assertTrue(again.isLocked)
+        factory.autoLockAfterMillis = 0
+        assertEquals(UnlockedSession.DEFAULT_AUTO_LOCK_MILLIS, factory.autoLockAfterMillis)
+        rt.close()
+    }
+
+    // ---- LoopbackServer(Swift のテストが使う組み立て)----
+
+    @Test
+    fun loopbackFactoryRunsTheWholeItemFlowAndMembers() {
+        val server = LoopbackServer()
+        val rt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (vault, kit) = onboardAdmin(assertIs<AppState.NotEnrolled>(rt.currentState).setup, server.issueInvite("admin"))
+        assertNull(vault.personalVaultIdOrNull(), "初回の同期の前は個人保管庫が無い")
+        assertEquals(AppError.NoPersonalVault, assertIs<AppResult.Err>(vault.createItem(login)).error)
+        runSync { vault.syncNow() }
+        assertEquals(SyncStatusKind.IDLE, vault.currentSyncStatus.kind)
+
+        // ロック → パスワードで解錠
+        vault.lock()
+        val gate = assertIs<AppState.Locked>(rt.currentState).gate
+        val v = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, false) }).value
+        val personal = assertNotNull(v.personalVaultIdOrNull())
+        val id = assertIs<AppResult.Ok<String>>(v.createItem(ItemForm.login("銀行", "haha", "s3cret", "https://bank.example", ""))).value
+        assertEquals(listOf("銀行"), v.listItems().map { v.itemForm(it)?.name })
+        assertIs<AppResult.Ok<Unit>>(v.updateItem(personal, id, ItemForm.login("銀行", "haha", "changed", "https://bank.example", "")))
+        runSync { v.syncNow() }
+        assertEquals(SyncStatusKind.IDLE, v.currentSyncStatus.kind)
+        assertEquals(listOf(2L, 1L), v.itemHistory(personal, id).map { it.version })
+        assertFalse(v.itemHistory(personal, id).any { it.isPending }, "送信済み")
+        assertIs<AppResult.Ok<Unit>>(v.deleteItem(personal, id))
+        runSync { v.syncNow() }
+        assertTrue(v.listItems().isEmpty())
+        assertEquals(3, server.itemWriteCount)
+
+        // 管理者: メンバー全員(端末 0 台のメンバーも)
+        val members = assertIs<AdminResult.Ok<List<gkx.app.admin.AdminMember>>>(runSync { assertNotNull(v.admin).members.members() }).value
+        assertEquals(listOf(v.memberId), members.map { it.id })
+        assertEquals(MemberState.ACTIVE, members.single().state)
+        rt.close()
+    }
+
+    @Test
+    fun loopbackMemberIsAwaitingApprovalUntilApproved() {
+        val server = LoopbackServer()
+        val rt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (vault, _) = onboardAdmin(assertIs<AppState.NotEnrolled>(rt.currentState).setup, server.issueInvite("member"))
+        assertEquals(SyncStatusKind.NEVER_SYNCED, vault.currentSyncStatus.kind)
+        runSync { vault.syncNow() }
+        assertEquals(SyncStatusKind.AWAITING_APPROVAL, vault.currentSyncStatus.kind)
+        server.approveMember(vault.memberId)
+        runSync { vault.syncNow() }
+        assertEquals(SyncStatusKind.IDLE, vault.currentSyncStatus.kind)
+        assertNull(vault.admin)
+        rt.close()
+    }
+    /** T55: 管理者が 2 台目(メンバーの端末)を無効化すると案内が返り、その端末の同期は `device_revoked` で止まる。自分の最後の端末は無効化できない。 */
+    @Test
+    fun loopbackAdminRevokesAnotherDevice() {
+        val server = LoopbackServer()
+        val adminRt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (admin, _) = onboardAdmin(assertIs<AppState.NotEnrolled>(adminRt.currentState).setup, server.issueInvite("admin"))
+        val memberRt = AppFactory(TestDirs.newTempDir(), server).launch()
+        val (member, _) = onboardAdmin(assertIs<AppState.NotEnrolled>(memberRt.currentState).setup, server.issueInvite("member"))
+        server.approveMember(member.memberId)
+        runSync { member.syncNow() }
+        assertEquals(SyncStatusKind.IDLE, member.currentSyncStatus.kind)
+
+        val tools = assertNotNull(admin.admin)
+        val g = assertIs<AdminResult.Ok<gkx.app.admin.RevocationGuidance>>(runSync { tools.devices.revoke(member.deviceId) }).value
+        assertEquals(member.deviceId, g.device.id)
+        assertFalse(g.device.active)
+        val listed = assertIs<AdminResult.Ok<List<gkx.app.admin.DeviceListing>>>(runSync { tools.devices.devices() }).value
+        assertEquals(listOf(true, false), listed.map { it.device.active })
+
+        runSync { member.syncNow() }
+        assertEquals(SyncStatusKind.DEVICE_REVOKED, member.currentSyncStatus.kind)
+        assertEquals("device_revoked", member.currentSyncStatus.detail)
+
+        assertEquals(
+            gkx.app.admin.AdminError.LastActiveDevice,
+            assertIs<AdminResult.Err>(runSync { tools.devices.revoke(admin.deviceId) }).error,
+        )
+        memberRt.close()
+        adminRt.close()
+    }
+}

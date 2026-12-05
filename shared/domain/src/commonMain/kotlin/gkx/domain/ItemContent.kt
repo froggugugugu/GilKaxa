@@ -1,0 +1,189 @@
+package gkx.domain
+
+/** アイテムの種類(平文 JSON の `type`)。 */
+enum class ItemType(val wire: String) {
+    LOGIN("login"),
+    SECURE_NOTE("secure_note"),
+}
+
+/**
+ * アイテムの平文(暗号化の入力 / 復号の出力)。保存値そのもの。表示用の加工は [ItemDisplay] が別の値として作る(保存値は変えない)。
+ * `toString` は中身を一切出さない(アイテム名も伏せる。ログ混入の防止。ARCH §12.2)。
+ */
+sealed interface ItemContent {
+    val type: ItemType
+    val name: String
+}
+
+data class LoginItem(
+    override val name: String,
+    val username: String,
+    val password: String,
+    val url: String? = null,
+    val notes: String? = null,
+) : ItemContent {
+    override val type: ItemType get() = ItemType.LOGIN
+    override fun toString(): String = "LoginItem(<redacted>)"
+}
+
+data class SecureNoteItem(
+    override val name: String,
+    val body: String,
+) : ItemContent {
+    override val type: ItemType get() = ItemType.SECURE_NOTE
+    override fun toString(): String = "SecureNoteItem(<redacted>)"
+}
+
+/** 復号結果。失敗は例外にせず理由で返す(入れ替え・改ざんを呼び出し側が警告に使う)。 */
+sealed interface ItemOpenResult {
+    data class Opened(val content: ItemContent) : ItemOpenResult
+    data class Failed(val reason: OpenFailure) : ItemOpenResult
+}
+
+enum class OpenFailure {
+    /** AEAD の検証に失敗(鍵違い・AD 不一致 = 入れ替え・改ざん・不正なパディング)。 */
+    AUTHENTICATION_FAILED,
+
+    /** `schema_ver` がこのアプリの知らない版(アプリの更新が必要)。 */
+    UNSUPPORTED_SCHEMA,
+
+    /** 復号できたが本文がスキーマに合わない。 */
+    INVALID_CONTENT,
+}
+
+/**
+ * アイテム平文のスキーマ(`schema_ver` = [CURRENT])。
+ *
+ * ```
+ * login:       {"type":"login","name":S,"username":S,"password":S,"url":S?,"notes":S?}
+ * secure_note: {"type":"secure_note","name":S,"body":S}
+ * ```
+ * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
+ */
+object ItemSchema {
+    const val CURRENT: Int = 1
+
+    const val MAX_NAME = 256
+    const val MAX_FIELD = 4096
+    const val MAX_TEXT = 100_000
+
+    private val SUPPORTED = setOf(CURRENT)
+
+    fun isSupported(schemaVer: Int): Boolean = schemaVer in SUPPORTED
+
+    /** 違反の一覧(空なら有効)。 */
+    fun validate(content: ItemContent): List<String> {
+        val errors = mutableListOf<String>()
+        fun limit(label: String, v: String?, max: Int) {
+            if (v != null && v.length > max) errors += "$label が長すぎる(最大 $max)"
+            // 孤立サロゲートは UTF-8 にできない(置換されて別の平文になる)ので保存させない
+            if (v != null && !isWellFormedUtf16(v)) errors += "$label に不正な文字(孤立サロゲート)"
+        }
+        if (content.name.isBlank()) errors += "name が空"
+        limit("name", content.name, MAX_NAME)
+        when (content) {
+            is LoginItem -> {
+                limit("username", content.username, MAX_FIELD)
+                limit("password", content.password, MAX_FIELD)
+                limit("url", content.url, MAX_FIELD)
+                limit("notes", content.notes, MAX_TEXT)
+            }
+            is SecureNoteItem -> limit("body", content.body, MAX_TEXT)
+        }
+        return errors
+    }
+
+    /** 検証して UTF-8 の JSON にする。無効な内容は [IllegalArgumentException]。 */
+    fun encode(content: ItemContent): ByteArray {
+        val errors = validate(content)
+        require(errors.isEmpty()) { "アイテムが無効: ${errors.joinToString()}" }
+        val fields = LinkedHashMap<String, JsonValue>()
+        fields["type"] = JsonString(content.type.wire)
+        fields["name"] = JsonString(content.name)
+        when (content) {
+            is LoginItem -> {
+                fields["username"] = JsonString(content.username)
+                fields["password"] = JsonString(content.password)
+                content.url?.let { fields["url"] = JsonString(it) }
+                content.notes?.let { fields["notes"] = JsonString(it) }
+            }
+            is SecureNoteItem -> fields["body"] = JsonString(content.body)
+        }
+        return Json.stringify(JsonObject(fields)).encodeToByteArray()
+    }
+
+    /** UTF-8 の JSON をスキーマ検証して読む。失敗は null(理由は [decodeResult])。 */
+    fun decode(bytes: ByteArray, schemaVer: Int): ItemContent? =
+        (decodeResult(bytes, schemaVer) as? ItemOpenResult.Opened)?.content
+
+    fun decodeResult(bytes: ByteArray, schemaVer: Int): ItemOpenResult {
+        if (!isSupported(schemaVer)) return ItemOpenResult.Failed(OpenFailure.UNSUPPORTED_SCHEMA)
+        val bad = ItemOpenResult.Failed(OpenFailure.INVALID_CONTENT)
+        val text = try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: CharacterCodingException) {
+            return bad
+        }
+        val obj = try {
+            Json.parse(text) as? JsonObject
+        } catch (_: JsonException) {
+            null
+        } ?: return bad
+
+        fun str(key: String): String? = (obj.fields[key] as? JsonString)?.value
+
+        // 任意項目: 無し / null は「無し」、文字列以外は不正(第 2 要素 false)
+        fun optStr(key: String): Pair<String?, Boolean> = when (val v = obj.fields[key]) {
+            null, JsonNull -> null to true
+            is JsonString -> v.value to true
+            else -> null to false
+        }
+
+        val name = str("name") ?: return bad
+        val content: ItemContent = when (str("type")) {
+            ItemType.LOGIN.wire -> {
+                val (url, urlOk) = optStr("url")
+                val (notes, notesOk) = optStr("notes")
+                if (!urlOk || !notesOk) return bad
+                LoginItem(
+                    name = name,
+                    username = str("username") ?: return bad,
+                    password = str("password") ?: return bad,
+                    url = url,
+                    notes = notes,
+                )
+            }
+            ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad)
+            else -> return bad
+        }
+        return if (validate(content).isEmpty()) ItemOpenResult.Opened(content) else bad
+    }
+}
+
+/** 表示用の 1 項目。[text] は表示値(秘密は伏せ字)。保存値とは別のオブジェクト。 */
+data class DisplayField(val label: String, val text: String, val isSecret: Boolean)
+
+/**
+ * 保存値 → 表示値の整形(純粋関数)。入力の [ItemContent] は変更しない。
+ * 伏せ字は長さを漏らさない固定長(肩越しの盗み見対策)。
+ */
+object ItemDisplay {
+    const val MASK = "••••••••"
+
+    fun fields(content: ItemContent, revealSecrets: Boolean): List<DisplayField> {
+        fun secret(label: String, v: String) = DisplayField(label, if (revealSecrets) v else MASK, true)
+        return when (content) {
+            is LoginItem -> buildList {
+                add(DisplayField("name", content.name, false))
+                add(DisplayField("username", content.username, false))
+                add(secret("password", content.password))
+                content.url?.let { add(DisplayField("url", it, false)) }
+                content.notes?.let { add(secret("notes", it)) }
+            }
+            is SecureNoteItem -> listOf(
+                DisplayField("name", content.name, false),
+                secret("body", content.body),
+            )
+        }
+    }
+}

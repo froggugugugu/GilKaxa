@@ -1,0 +1,154 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+
+	"gilkaxa/server/internal/store"
+)
+
+// 同期の件数の既定と上限(OpenAPI: default 200、maximum 1000)。
+const (
+	DefaultSyncLimit = 200
+	MaxSyncLimit     = 1000
+)
+
+// SyncChange は同期の 1 変更。Kind に対応するフィールドだけが入る。
+type SyncChange struct {
+	Seq        int64
+	Kind       string // vault / membership / key_wrap / item
+	VaultID    string
+	Vault      *store.Vault
+	Membership *store.Membership
+	KeyWrap    *store.KeyWrap
+	Item       *store.ItemVersion
+}
+
+// SyncPage は GET /v1/sync の結果。
+type SyncPage struct {
+	Changes []SyncChange
+	Cursor  int64
+	HasMore bool
+	HeadSeq int64
+	Members []store.Member
+	Restore RestoreState
+}
+
+// SyncService は呼び出し元がメンバーの保管庫の変更を seq 順に返す(FR-004)。
+type SyncService struct {
+	st *store.Store
+}
+
+// NewSyncService は SyncService を作る。
+func NewSyncService(st *store.Store) *SyncService { return &SyncService{st: st} }
+
+// Pull は seq > since の変更を最大 limit 件返す(limit は 1〜MaxSyncLimit に収める)。
+//   - 返すのは呼び出し元に membership がある保管庫の変更だけ。key_wrap は呼び出し元宛てのものだけ。
+//   - Cursor は走査した最後の seq(変更が無ければ since)。HasMore の間は Cursor を次の since にして繰り返す。
+//     他メンバー宛ての key_wrap や物理削除済みの版は出力から省くが、Cursor は進める。
+//   - HeadSeq は変更の取得より後に読む(Cursor <= HeadSeq)。Members は全員分。
+func (s *SyncService) Pull(ctx context.Context, memberID string, since int64, limit int) (SyncPage, error) {
+	if limit < 1 {
+		limit = DefaultSyncLimit
+	}
+	if limit > MaxSyncLimit {
+		limit = MaxSyncLimit
+	}
+	q := s.st.R
+	mss, err := q.ListMembershipsForMember(ctx, memberID)
+	if err != nil {
+		return SyncPage{}, err
+	}
+	vaultIDs := make([]string, 0, len(mss))
+	for _, m := range mss {
+		vaultIDs = append(vaultIDs, m.VaultID)
+	}
+	raw, err := q.ListChanges(ctx, vaultIDs, since, limit+1)
+	if err != nil {
+		return SyncPage{}, err
+	}
+	page := SyncPage{Cursor: since, Changes: []SyncChange{}}
+	if len(raw) > limit {
+		page.HasMore = true
+		raw = raw[:limit]
+	}
+	for _, c := range raw {
+		page.Cursor = c.Seq
+		sc, ok, err := s.resolve(ctx, q, memberID, c)
+		if err != nil {
+			return SyncPage{}, err
+		}
+		if ok {
+			page.Changes = append(page.Changes, sc)
+		}
+	}
+	if page.HeadSeq, err = q.MaxSeq(ctx); err != nil {
+		return SyncPage{}, err
+	}
+	if page.Members, err = q.ListMembers(ctx); err != nil {
+		return SyncPage{}, err
+	}
+	if page.Restore, err = readRestore(ctx, q); err != nil {
+		return SyncPage{}, err
+	}
+	return page, nil
+}
+
+// resolve は change_log 行を実体に解決する。出力しない変更は ok=false。
+func (s *SyncService) resolve(ctx context.Context, q *store.Queries, memberID string, c store.Change) (SyncChange, bool, error) {
+	out := SyncChange{Seq: c.Seq, Kind: c.Kind, VaultID: c.VaultID}
+	var err error
+	switch c.Kind {
+	case "vault":
+		var v store.Vault
+		if v, err = q.GetVault(ctx, c.VaultID); err == nil {
+			out.Vault = &v
+		}
+	case "membership":
+		// ref = "vault_id:member_id"
+		parts := strings.Split(c.Ref, ":")
+		if len(parts) != 2 {
+			return out, false, nil
+		}
+		var m store.Membership
+		if m, err = q.GetMembership(ctx, parts[0], parts[1]); err == nil {
+			out.Membership = &m
+		}
+	case "key_wrap":
+		// ref = "vault_id:member_id:generation"。他メンバー宛ては返さない。
+		parts := strings.Split(c.Ref, ":")
+		if len(parts) != 3 || parts[1] != memberID {
+			return out, false, nil
+		}
+		gen, perr := strconv.ParseInt(parts[2], 10, 64)
+		if perr != nil {
+			return out, false, nil
+		}
+		var w store.KeyWrap
+		if w, err = q.GetKeyWrap(ctx, parts[0], parts[1], gen); err == nil {
+			out.KeyWrap = &w
+		}
+	case "item":
+		// ref = "item_id:version"
+		i := strings.LastIndexByte(c.Ref, ':')
+		if i < 0 {
+			return out, false, nil
+		}
+		ver, perr := strconv.ParseInt(c.Ref[i+1:], 10, 64)
+		if perr != nil {
+			return out, false, nil
+		}
+		var v store.ItemVersion
+		if v, err = q.GetItemVersion(ctx, c.VaultID, c.Ref[:i], ver); err == nil {
+			out.Item = &v
+		}
+	default:
+		return out, false, nil
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return out, false, nil // 物理削除済み(削除ジョブ)・取り消された変更
+	}
+	return out, err == nil, err
+}

@@ -1,0 +1,132 @@
+# 開発パターン集
+
+プロジェクト固有のコード規約と落とし穴をまとめる。構成は `docs/architecture.md`、スキーマは `docs/data-model.md`、ルーティングは `docs/project.md` を参照する。M1 は サーバー(Go)、共通部(KMP)、iOS アプリ(`apps/ios`)が対象。
+
+---
+
+## 1. 状態管理・永続化
+
+### 1.1 サーバーの SQLite 接続
+
+- DSN は `_pragma` を**キーごとに繰り返す**(`file:path?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)...`)。mattn の `_busy_timeout=` 形式は無視される。接続ごとに実行される(`server/internal/store/store.go` の `dsn`)。
+- `url.Values.Encode()` は空白を `+` にするので、`%20` に置き換えてから使う。
+- 書き込みプールは `SetMaxOpenConns(1)`、読み取りプールは別(既定 4 接続)。読み取りは `query_only(1)` で誤書き込みを防ぐ。
+- 書き込みトランザクションは `_txlock=immediate`(`BEGIN IMMEDIATE`)。`busy_timeout` は 5000 ms。既定の 0 のままだと競合時に即 `SQLITE_BUSY` になる。
+- バックアップは `VACUUM INTO`(S-5 で採用)を書き込みプールとは別の短命な接続で実行する。出力先は存在しないパスにする(既存の非空ファイルはエラー)。取得後は DB・`cert.pem`・`key.pem`・`server_secret` を tar にして(ディスクに書かず age のストリームへ直接)暗号化し、平文を残さない。ファイル名は `gilkaxa-<UTC>.tar.age`。
+
+### 1.2 マイグレーション
+
+- 版は `PRAGMA user_version` で持つ。`PRAGMA user_version = ?` は**バインドできない**ので、整数を埋め込む。
+- `BEGIN IMMEDIATE` → SQL → `user_version` の更新 → `COMMIT` を同一接続で行う(`server/internal/store/migrate.go`)。
+- DB の版がバイナリより新しければ `ErrSchemaTooNew` で起動を拒否する(前進のみ)。既存 DB に適用する前に `VACUUM INTO` でバックアップを取る。
+- SQL ファイル(`0001_init.sql`)には `BEGIN` / `COMMIT` / `PRAGMA user_version` を書かない(ランナーが行う)。
+
+### 1.3 ローカル DB(SQLDelight)
+
+- 版は `schema_version` テーブルで持つ(`PRAGMA user_version` は使わない)。
+- `STRICT` は付けない(SQLDelight の既定方言の制約)。
+- `item_version.seq` は端末で作って未送信の版では NULL。送信後に確定値で更新する。
+
+---
+
+## 2. UI フレームワーク固有(iOS / SwiftUI)
+
+- 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
+- 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
+- 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
+
+---
+
+## 3. 数値・順序の扱い
+
+- 版の競合は時計ではなくサーバー採番の `seq` とベース版番号(`base_version`)で判定する。端末時計のずれで結果を変えない(決定論)。
+- 逆行の判定は `seq` を基準にする。版番号と `seq` の両方を見る(`protocol/vectors/rollback_detection.json`)。
+- 判定順は 権限(403)→ 存在(404)→ `base_version`(409)(`server/internal/service/item.go` と `shared/domain` の `VersionLedger` で同じ)。
+- 時刻は Unix 秒の整数で持つ。
+
+---
+
+## 4. データモデル変更時の規約
+
+- サーバーのスキーマは前進のみ。変更は新しいマイグレーションファイルで行う(`0001_init.sql` を書き換えない)。
+- 契約(`protocol/openapi.yaml` と `protocol/vectors/`)を変えたら、先にその両方を更新し、`make protocol-validate`、`make vectors-gen`、`make vectors-check`、`make server-test`、`./gradlew allTests` を実行する。ベクタの JSON は手で編集せず `generate.py` を直して再生成する。
+- アイテムの AD には版番号が入る。409 の再投稿では暗号文を作り直す(`PayloadRebaser` が担う)。
+- 鍵の包みは AD を取り違えない。`member.recovery_wrap`(member 72 バイト / admin 104 バイト)と `admin_sign_wrap` は AD の文字列だけが違う。ベクタの負例で AD の取り違えを検出する(`protocol/vectors/recovery_wrap.json`、`admin_sign_wrap.json`)。
+
+---
+
+## 5. UI 規約
+
+§2 のとおり。色は `Theme/Theme.swift` のトークンを使う。文言・アイコン・配置・画面の構造は `docs/ui-glossary.md`(HIG 点検で決めた標準)に合わせる。
+
+---
+
+## 6. テストパターン
+
+- サーバーのテストは `server/internal/*/*_test.go` に置く。ファジングは `make server-fuzz FUZZ_PKG=... FUZZ_TARGET=...`(`go test -fuzz` は 1 パッケージ・1 ターゲットしか指定できない)。
+- `make server-test` はリポジトリ全体を読み取り専用で `/repo` にマウントし、`server/` だけを書き込み可にする。テストは `protocol/vectors/` を `../../../` から読むため、この配置が前提。
+- iOS: `make ios-test`(Xcode と iPhone 17 のシミュレータが前提。`IOS_DEST` で変更)。共通部は `make ios-xcframework` で書き出した `GkxApp` を使う。XCUITest は `make ios-uitest`(DEBUG の起動引数 `-gkxLoopback 1` でプロセス内の模擬サーバー)と `make ios-uitest-server`(Docker の実 gilkaxad。無ければ Skip)。
+- 結合: `make interop-test` と `make restore-interop-test` は Docker 必須(無いと Skip で exit 0)。Docker があるのに結合が Skip された場合は Makefile が失敗にする。
+- `make server-fuzz-all` は `Makefile` の `FUZZ_ALL` を順に回す。Fuzz の対象を足したらそこへ足す。
+- 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
+
+---
+
+## 7. デザインシステム
+
+`apps/ios/GilKaxa/Theme/Theme.swift`(`Palette` / `Symbol` / `Spacing`、`HeroIcon`)と `Assets.xcassets` が正。用語とアイコンの標準は `docs/ui-glossary.md`。アプリのアイコンは `apps/ios/scripts/render-app-icon.swift` の `cube`(鍵の箱。採用)で描く。原図は `apps/ios/design/AppIcon.svg`。
+
+---
+
+## 8. 過去の問題事例
+
+| 問題 | 原因 | 対策 |
+| ---- | ---- | ---- |
+| SQLite の書き込みが `SQLITE_BUSY` で失敗する | `busy_timeout` が既定の 0。書き込みプールが大きい | `_pragma=busy_timeout(5000)`、書き込みは `SetMaxOpenConns(1)` と `_txlock=immediate` |
+| DSN の設定が効かない | mattn 形式の `_busy_timeout=` を使った。modernc では無視される | `_pragma=name(value)` をキーごとに繰り返す |
+| `PRAGMA user_version = ?` がエラーになる | PRAGMA の値はバインドできない | 整数を `fmt.Sprintf` で埋め込む |
+| バックアップが失敗する | `VACUUM INTO` の出力先が既存の非空ファイル | 存在しないパスを指定する。書き込みプールとは別の接続で実行する |
+| `/v1/...` の `PathValue` が空になる | `mux.Handler(r)` で選んだハンドラを直接呼ぶと、ServeMux がパターン値を入れない | `server/internal/api/router.go` で `rt.mux.ServeHTTP` 経由で呼ぶ(修正済み) |
+| `crypto_pwhash_str_verify` がコンパイルエラーになる(iOS) | `String?` 版と `CValuesRef<ByteVar>?` 版のオーバーロードが曖昧 | `hash.cstr.getPointer(memScope)` で C 文字列のポインタを渡す |
+| 空の `ByteArray` で cinterop がクラッシュする | `addressOf(0)` は範囲外 | 空のときは 1 バイトのダミー領域を渡す(`iosMain` の `ByteArray.ptr`) |
+| cinterop で `.a` が見つからない | `staticLibraries` だけでは探索されない | `extraOpts("-libraryPath", ...)` をターゲット別に渡す |
+| libsodium の `.a` の sha256 が毎回変わる | `ar` のタイムスタンプ | `ZERO_AR_DATE=1` と `SOURCE_DATE_EPOCH` を固定する |
+| JVM で libsodium が読めない | 実行時のライブラリ探索 | システムプロパティ `gkx.sodium.path` > 環境変数 `GKX_SODIUM_LIB` > 名前 `sodium` の順。絶対パスで渡す |
+| JVM の `memzero` で鍵をゼロ化しきれない | JNA が配列を一時コピーすることがある(best-effort) | JVM は配列をゼロにするまでを保証範囲とする。iOS は `usePinned` で元の配列をゼロ化する |
+| `String` のパスワードを消せない | ionspin / JVM の `String` は不変でゼロ化できない | M1 では許容し、保持時間を最短にする。要件になったら ADR で扱う |
+| 逆行を検出できない | 端末時計で判定していた | `seq` を基準にする |
+| compose のコンテナに環境変数が渡らない | `environment:` に書いていない変数は渡らない(`.env` は置換にだけ使われる) | `server/compose.yaml` の `environment:` に追加する。`server/internal/config/compose_env_test.go` が config の環境変数と照合する |
+| `make server-build` が `go` のバージョンで失敗する | `modernc.org/sqlite` v1.63.0 は Go 1.26 以上が必要 | `Makefile` の `GO_IMAGE` と `server/go.mod` の `go` 行を揃える |
+| 依存ロックが更新されない | ロックはモジュール単位 | `./gradlew :shared:<m>:dependencies --write-locks` をモジュールごとに実行する |
+| 同じ暗号処理が別の場所に書かれる | 暗号処理を `shared/crypto` の外に置いた | `checkNoPrimitivesOutsideCrypto` と `checkLayers` で検査する |
+| iOS のリンクで sqlite3 のシンボルが見つからない | SQLDelight のネイティブドライバは system の sqlite3 を使う | iOS の `binaries` に `linkerOpts("-lsqlite3")`(`shared/app/build.gradle.kts`) |
+| KDoc を書いただけでコンパイルエラーになる | KDoc の中に `/*` があると、Kotlin はコメントの入れ子を数えて閉じない(例: パスの `a/*`) | KDoc に `/*` を書かない(言い換えるか `*` の前に空白を入れる) |
+| アイテムの JSON の未知のキーが再保存で消える | `ItemContent` / `ItemSchema` は未知のキーを読み飛ばす(前方互換だが保持しない) | 新しいキーを足すときは古い端末が編集すると落ちることを前提にする(`shared/domain` の `ItemContent.kt`) |
+| `make deps-scan` が到達しない脆弱性で失敗する | osv-scanner はロックファイル全体を見る(到達解析は govulncheck だけ) | 配布物に入らない・到達しないと確認できたものだけ `osv-scanner.toml` に理由と `ignoreUntil` を付けて除外する。期限が来たら見直す |
+| gosec / govulncheck が `make server-vet` で失敗する | `server-vet` は go vet + govulncheck + gosec(`GOSEC_VERSION`)をまとめて実行する | 指摘は直す。到達しない脆弱性は理由を記録する |
+| ログに秘密が出る | slog に任意の属性を渡せる | `ops.NewLogger` は許可リストの属性だけ値を出す。新しい属性は `logAllowedKeys` に足し、秘密を含まないことをレビューで確認する |
+| 復元したサーバーに端末が黙って巻き戻される | 宣言なしで `restore_id` の変化を受け入れた | `restore_id` が変わったら同期を止め(`RestorePending`)、管理者署名の宣言を端末が検証してから巻き戻す(`RestoreAcceptance`)。巻き戻しで消える版は `restore_orphan` に退避して送り直す |
+| 復元後のサーバーで証明書の指紋が変わり端末が接続できない | バックアップに証明書・鍵を含めていなかった | バックアップは DB・`cert.pem`・`key.pem`・`server_secret` を age で暗号化した `.tar.age`。復元先に既存の証明書・鍵があると拒否し、置き換えるときだけ `--force-keys` |
+| `gilkaxad restore` が拒否される | 復元先に DB がある(常に拒否)/ 証明書・鍵・秘密がある(`--force-keys` が無い) | 空のデータディレクトリに復元する |
+| iOS の指紋固定のテストが単体で失敗する | テストは Gradle がホスト側に立てる HTTPS サーバーに接続する | 必ず Gradle 経由で実行する(`./gradlew allTests`) |
+| libsodium を ionspin で使おうとして保守が不安 | 保守者が実質 1 人。`String` パスワードもゼロ化できない | 採用しない(ADR-002)。公式 tarball を minisign 検証して自前ビルドし、JVM は JNA、iOS は cinterop(S-1b) |
+| amd64 のイメージを Apple Silicon で起動すると TLS が `bad decrypt` で壊れる | qemu のエミュレーションの問題(`GODEBUG=cpu.all=off` で動く) | x86_64 の確認は CI のネイティブのランナー(`server-image-amd64`)で行う。回避策は CI に入れない |
+| XCUITest で List の行の識別子が見つからない | `Section { ... }.accessibilityIdentifier(x)` は中の行すべてに x を付け、行の識別子を上書きする | 節の識別子は見出し(`header:` の `Text`)に付ける(`AdminView.swift`) |
+| XCUITest で Form の下のほうの欄が見つからない | `Form` / `List` は画面の外の行を作らない(要素が存在しない) | `tapVisible` は要素ができるまで下へスクロールしてから押す(`UITests/Support/UITestSupport.swift`)。段が変わる画面は `.id(段)` で先頭から表示する |
+| アイコン付きの `Label` に識別子を付けると、読み上げ・XCUITest のラベルが「警告」などアイコン名になる | 識別子が子のアイコン側の要素に付く | `.accessibilityElement(children: .combine)`(または `.ignore` + `.accessibilityLabel(文言)`)を識別子の前に付ける |
+| シミュレータでキットの接続 QR を読めない | カメラが無い。QR は画像だけ | DEBUG ビルドだけ要素の値に文字列を載せる(`DebugAccessibilityValue`)。招待・キットの QR は DEBUG の貼り付け欄で入れる |
+| 実機の iPhone が実サーバーに `-1200`(`-9802`)でつながらない | SPKI 固定で証明書を受け入れても、ATS が自己署名の証明書を止める。`localhost` の UITest には ATS がかからないので気づけない | `apps/ios/Support/Info.plist` で `ts.net` にだけ例外を付ける(ADR-017)。`AppTransportSecurityTests` が範囲を確かめる |
+| メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
+
+## 9. shared の規約
+
+- UUID は小文字 16 進・8-4-4-4-12 だけを受理する(`gkx.domain.isCanonicalUuid`)。
+- ローカル DB は seq が別の版と衝突すると `SeqConflictException` を投げる(行を黙って消さない)。KDF パラメータは `KdfParams.isAcceptable` の上下限内だけ受理する。
+- 自動同期は `gkx.app.wiring.AutoSync` が担う(Swift で再実装しない)。きっかけは 解錠の直後・書き込みの成功後(1.5 秒のデバウンス)・前面への復帰(`AppRuntime.onForeground()`)・接続の復帰(`onNetworkAvailable()`。iOS は `NetworkMonitor`)と、オフライン・失敗のあいだの再試行(30 秒〜5 分の指数バックオフ)。ロック中、端末の無効化(`DEVICE_REVOKED`)・指紋の不一致・規約バージョンの範囲外・巻き戻しの疑いでは自動で走らせない。承認待ち・復元の確認待ちは時間では再試行しない。JVM では既定で無効(`autoSyncDispatcher` が null)
+- 自動ロックの期限を延ばすのは利用者の操作の入口(`UnlockedSession.touch()`)だけ。鍵を開く処理、同期のたびの一覧の読み直し(`ItemRepository.list` / `restoreMarkedItems`)、409 の作り直しは `ensureUnlocked()` で確かめるだけにする(自動同期で解錠が続かない)
+- SK は端末に置く(`Wiring.secretKeys`。iOS は `KeychainSecretKeyStore`、JVM・Loopback はメモリ)。`UnlockGate.unlockWithPassword` は SK が空なら端末の SK を使い、入力された SK で解錠できたらそれを置く。導入・キットでの登録・復旧の完了(`finishOnboarding(enableBiometrics)` など)は SK を置き、指定があれば生体の口にも鍵を預ける。iOS は生体が使えれば `true` を渡す。XCUITest は導入で Face ID が入らないよう、各テストの最初にシミュレータの生体を未登録にする
+- 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
+- 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
+- リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
+- libsodium の版(1.0.22)は読み込み時に照合する。
