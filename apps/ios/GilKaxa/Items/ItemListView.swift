@@ -66,7 +66,8 @@ struct ItemListContent: View {
         }
         .accessibilityIdentifier("items.list")
         .navigationTitle("アイテム")
-        .searchable(text: $model.query, prompt: "タイトル・URL・ユーザー名")
+        // 検索欄はタイトルの下に常に出す。iOS 26 の既定(画面下に浮かぶ検索)だと、下端の同期の帯(RootView)と重なって押せない
+        .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "タイトル・URL・ユーザー名")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("追加", systemImage: "plus") { showNewItem = true }

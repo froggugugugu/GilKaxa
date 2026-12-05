@@ -126,6 +126,12 @@ final class LoopbackUITests: XCTestCase {
         items.row(named: "銀行").wait()
         items.row(named: "Wi-Fi").wait()
 
+        // 検索欄はタイトルの下に常に出ていて、下端の同期の帯と重ならない(iOS 26 の下に浮かぶ検索は帯と重なって押せなかった)
+        let searchField = app.searchFields.firstMatch.wait()
+        let syncBar = app.element("sync.bar").wait()
+        XCTAssertLessThanOrEqual(searchField.frame.maxY, syncBar.frame.minY, "検索欄が同期の帯に重なっている")
+        XCTAssertLessThan(searchField.frame.midY, app.windows.firstMatch.frame.midY, "検索欄は画面の上半分(タイトルの下)にある")
+
         // 検索(ユーザー名)
         items.search("hanako")
         items.row(named: "Wi-Fi").waitForDisappearance()

@@ -65,4 +65,5 @@
 - 入力のある画面は `Form` / `Section` の標準のセル(導入・キットの入口・解錠・編集)。自前の角丸カードの入力欄を作らない
 - 画面の題と取り消しは標準のナビゲーションバー(`NavigationStack` + `.principal` / `.cancellationAction`)。push で開く画面は `.inline`
 - 行の遷移は `NavigationLink(value: MainRoute)`(山形は OS が描く)
+- 一覧の検索欄は `.searchable(placement: .navigationBarDrawer(displayMode: .always))` でタイトルの下に常に出す。iOS 26 の既定(画面下に浮かぶ検索)は、下端に常に出す同期の帯と重なるので使わない
 - バーを持たない画面の見出しには `.accessibilityAddTraits(.isHeader)`
