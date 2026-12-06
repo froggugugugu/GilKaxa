@@ -384,6 +384,15 @@ class AppFactoryTest {
         assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
         val personal = assertNotNull(vault.personalVaultIdOrNull())
         val memberId = vault.memberId
+        // OS の候補ストアに載せる一覧: URL のあるログインだけ。パスワードは含まない
+        val identities = vault.autoFillIdentities()
+        assertEquals(listOf("https://bank.example/login", "https://shop.example"), identities.map { it.site }.sorted())
+        assertTrue(identities.all { it.username == "hanako" })
+        assertEquals(identities.map { it.recordId }.sorted(), identities.map { it.recordId })
+        val bankRecord = identities.single { it.site.contains("bank") }.recordId
+        assertEquals(AutoFillIdentity.recordId(personal, bank), bankRecord)
+        vault.lock()
+        assertTrue(vault.autoFillIdentities().isEmpty())
         rt.close()
 
         // 拡張(別のプロセスに相当): 同じ置き場を読むだけ
@@ -410,6 +419,9 @@ class AppFactoryTest {
         assertEquals(6, assertNotNull(c.totpCode).length)
         assertEquals("AutoFillCredential(<redacted>)", c.toString())
         assertNull(session.credential(personal, "00000000-0000-4000-8000-00000000ffff"))
+        // OS の候補から戻ってきた識別子で引く。形が違う識別子は null
+        assertEquals("bank-pw", assertNotNull(session.credential(bankRecord)).password)
+        for (bad in listOf("", "x", "$personal/", "$personal/$bank/extra", "../$bank", "$personal/${bank.uppercase()}")) assertNull(session.credential(bad), bad)
         assertNull(assertNotNull(session.credential(personal, forBank[2].itemId)).totpCode)
         // メモは値を返さない
         assertNull(session.candidates(emptyList()).firstOrNull { it.name == "メモ" })

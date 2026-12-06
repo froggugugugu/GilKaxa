@@ -44,6 +44,8 @@ import gkx.crypto.SealedBox
 import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
 import gkx.crypto.Wipe
+import gkx.domain.LoginItem
+import gkx.domain.UrlMatch
 import gkx.domain.KeyHierarchy
 import gkx.domain.MemberRole
 import gkx.domain.PersonalKeys
@@ -547,6 +549,20 @@ class UnlockedVault internal constructor(
 
     /** 削除する(削除の版を積む。履歴は残る)。 */
     fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }.afterWrite()
+
+    // ---- 自動入力(FR-019) ----
+
+    /**
+     * OS の候補ストアに載せる一覧(URL のあるログイン。端末が鍵を持つすべての保管庫から)。パスワードは含まない。
+     * 順序は保管庫・アイテムの ID 順(同じ中身なら同じ一覧)。ロック中は空(呼び出し側はロック中に候補を消さないこと)。
+     */
+    fun autoFillIdentities(): List<AutoFillIdentity> = readOr(emptyList()) {
+        items.list().mapNotNull { v ->
+            val login = v.content as? LoginItem ?: return@mapNotNull null
+            val url = login.url?.takeIf { UrlMatch.parse(it) != null } ?: return@mapNotNull null
+            AutoFillIdentity(AutoFillIdentity.recordId(v.vaultId, v.itemId), url, login.username)
+        }.sortedBy { it.recordId }
+    }
 
     // ---- 他のアプリからの取り込み(FR-027) ----
 

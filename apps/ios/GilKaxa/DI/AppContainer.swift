@@ -84,11 +84,15 @@ final class AppContainer: ObservableObject, SessionLocker {
     /// バックグラウンドから設定時間が過ぎたらロックする(T52)。
     private(set) lazy var autoLock = AutoLockController(locker: self)
     private var stateWatch: Watch?
+    /// OS の候補ストアへの登録(自動入力の候補。T110)。解錠中は同期の状態が変わるたびにそろえる。
+    private let identities: CredentialIdentitySync
+    private var identityWatch: Watch?
     /// 接続の復帰を Kotlin の自動同期に知らせる(`AppRuntime.onNetworkAvailable`)。
     private var network: NetworkMonitor?
 
-    init(factory: StageFactory = .live, router: AppRouter? = nil) {
+    init(factory: StageFactory = .live, router: AppRouter? = nil, identities: CredentialIdentitySync? = nil) {
         self.router = router ?? AppRouter()
+        self.identities = identities ?? CredentialIdentitySync()
         do {
             let p = try factory.platform();             bootLog.append(.platform); platform = p
             let c = try factory.crypto(p);              bootLog.append(.crypto);   crypto = c
@@ -125,7 +129,32 @@ final class AppContainer: ObservableObject, SessionLocker {
         guard let runtime = app?.runtime else { return }
         router.apply(runtime.currentState) // 最初の描画から正しい画面にする
         stateWatch = runtime.watchState { [weak self] state in
-            MainActor.assumeIsolated { self?.router.apply(state) }
+            MainActor.assumeIsolated {
+                self?.router.apply(state)
+                self?.syncCredentialIdentities(for: state)
+            }
+        }
+    }
+
+    /// OS の候補ストアを保管庫の中身にそろえる。
+    /// 解錠中: 同期の状態が変わるたび(編集・同期・取り込みの後)にそろえる。ロック中: そのまま残す(選ぶと拡張が生体を求める)。
+    /// 未導入・端末鍵が無い: 全部消す。端末が無効化されたとき(解錠中に同期が `deviceRevoked` になったとき)も消す。
+    private func syncCredentialIdentities(for state: AppState) {
+        identityWatch?.cancel()
+        identityWatch = nil
+        switch state {
+        case let unlocked as AppStateUnlocked:
+            let vault = unlocked.vault
+            identityWatch = vault.watchSyncStatus { [weak self, weak vault] info in
+                MainActor.assumeIsolated {
+                    guard let self, let vault, !vault.isLocked else { return }
+                    if SyncState(kotlin: info) == .deviceRevoked { self.identities.clear() } else { self.identities.update(vault.credentialIdentities) }
+                }
+            }
+        case is AppStateNotEnrolled, is AppStateDeviceKeyMissing:
+            identities.clear()
+        default:
+            break
         }
     }
 

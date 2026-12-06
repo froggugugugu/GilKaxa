@@ -9,6 +9,7 @@ import gkx.domain.LoginItem
 import gkx.domain.PersonalKeys
 import gkx.domain.TotpUri
 import gkx.domain.UrlMatch
+import gkx.domain.isCanonicalUuid
 import gkx.platform.Clock
 import gkx.platform.SystemClock
 import gkx.storage.LocalDb
@@ -29,6 +30,27 @@ enum class AutoFillUnavailable {
 sealed interface AutoFillOpenResult {
     class Ready(val reader: AutoFillReader) : AutoFillOpenResult
     class Unavailable(val reason: AutoFillUnavailable) : AutoFillOpenResult
+}
+
+/**
+ * OS の候補ストアに載せる 1 件(サイトとユーザー名。パスワードは含まない)。QuickType バーの候補になる(FR-019。Q-M2-3)。
+ * [recordId] は拡張へ戻ってくる識別子で、[AutoFillSession.credential] に渡す。
+ */
+class AutoFillIdentity(val recordId: String, val site: String, val username: String) {
+    override fun toString(): String = "AutoFillIdentity($recordId)"
+
+    companion object {
+        private const val SEPARATOR = "/"
+
+        fun recordId(vaultId: String, itemId: String): String = vaultId + SEPARATOR + itemId
+
+        /** [recordId] を (保管庫, アイテム) に戻す。形が違えば null(どちらも正規形の UUID)。 */
+        internal fun parse(recordId: String): Pair<String, String>? {
+            val parts = recordId.split(SEPARATOR)
+            if (parts.size != 2 || !isCanonicalUuid(parts[0]) || !isCanonicalUuid(parts[1])) return null
+            return parts[0] to parts[1]
+        }
+    }
 }
 
 /** 候補の 1 件(秘密は含まない)。[matchesSite] は開いているサイトの候補か。 */
@@ -145,6 +167,10 @@ class AutoFillSession internal constructor(
         val code = login.totp?.let(TotpUri::parse)?.code(clock.nowEpochMillis() / 1000)
         return AutoFillCredential(login.username, login.password, code)
     }
+
+    /** OS の候補から選ばれた 1 件([AutoFillIdentity.recordId])の値。形が違う識別子は null。 */
+    fun credential(recordId: String): AutoFillCredential? =
+        AutoFillIdentity.parse(recordId)?.let { (vaultId, itemId) -> credential(vaultId, itemId) }
 
     /** 鍵をゼロ化する。何度呼んでもよい。 */
     fun close() = session.lock()
