@@ -36,7 +36,7 @@ shared/
 ├── domain/                # L2 鍵階層・保管庫・アイテム・版・権限
 ├── storage/               # L3 ローカル DB(SQLDelight)
 ├── sync/                  # L3 同期エンジン、API クライアント
-├── app/                   # L4。onboarding / vault / admin がユースケース。device / common はユースケースではない共有の土台。wiring が組み立ての入口(Swift への公開面)
+├── app/                   # L4。onboarding / vault / admin / importer がユースケース。device / common はユースケースではない共有の土台。wiring が組み立ての入口(Swift への公開面)
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
 apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Sync / Admin / Security)。Tests/ と UITests/ を持つ
@@ -77,7 +77,7 @@ tools/                     # check-layers.sh など
 | `storage`、`sync` | `domain`、`platform` |
 | `app` | `domain`、`storage`、`sync`、`crypto`、`platform` |
 
-- `shared/app` の `onboarding` / `vault` / `admin` は互いに import しない。共有するものは `device` / `common`(ユースケースではない土台)か `shared/domain` に置く。`shared/sync` の `SignedCaller` と JSON は共通部品。
+- `shared/app` の `onboarding` / `vault` / `admin` / `importer` は互いに import しない。共有するものは `device` / `common`(ユースケースではない土台)か `shared/domain` に置く。`shared/sync` の `SignedCaller` と JSON は共通部品。
 - 復元の宣言の判定は `shared/domain` の純粋関数 `RestoreAcceptance`、送り直しの計画は `shared/app` の `RestoreResyncPlanner`(同期エンジンが pull 後・push 前に呼ぶ)、管理者の宣言の作成は `RestoreAdmin`。
 - UI(`apps/`)から `sodium` や `shared.crypto` を直接 import しない。`tools/check-layers.sh` が検査する。
 - 暗号処理は `shared/crypto` の外に書かない。

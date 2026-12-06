@@ -129,6 +129,7 @@
 - 自動ロックの期限を延ばすのは利用者の操作の入口(`UnlockedSession.touch()`)だけ。鍵を開く処理、同期のたびの一覧の読み直し(`ItemRepository.list` / `restoreMarkedItems`)、409 の作り直しは `ensureUnlocked()` で確かめるだけにする(自動同期で解錠が続かない)
 - SK は端末に置く(`Wiring.secretKeys`。iOS は `KeychainSecretKeyStore`、JVM・Loopback はメモリ)。`UnlockGate.unlockWithPassword` は SK が空なら端末の SK を使い、入力された SK で解錠できたらそれを置く。導入・キットでの登録・復旧の完了(`finishOnboarding(enableBiometrics)` など)は SK を置き、指定があれば生体の口にも鍵を預ける。iOS は生体が使えれば `true` を渡す。XCUITest は導入で Face ID が入らないよう、各テストの最初にシミュレータの生体を未登録にする
 - クレジットカード(`CreditCardItem`)の番号の保存値は半角数字だけ(8〜19 桁)。区切りと伏せ字(`•••• 1111`。下 4 桁だけ)は `CardNumber` が表示のたびに作り、保存値に戻さない。Luhn に合わない番号は警告だけで保存は拒まない(`ItemForm.cardNumberLooksMistyped`)。有効期限の保存値は `YYYY-MM`(入力は `MM/YY` も受け、表示は `MM/YY`。`CardExpiry`)
+- 他のアプリからの取り込みは `gkx.app.importer` を通す。橋渡し側(iOS は Swift)は取り込み元の型を中立モデル(`ImportedItem` / `ImportedCredential`)へ写すだけにし、変換・重複まとめ・除外の判断は `ImportPlanner.plan`(純粋関数。同じ入力から同じ計画)に置く。CXF の JSON は解析しない(iOS の受け渡しは OS の型で届く。ファイルからの取り込みは今後)。パスキーは取り込まず再登録の案内に入れる(S-7 と ADR-019 の後に見直す)。扱わない種類・規則に合わない値は黙って捨てず `ImportPlan.excluded` に理由つきで入れる。同じサイト(URL のホスト)で同じユーザー名のログインは新しい方へまとめ、パスワードが違っていたら `MergedGroup.passwordsDiffer` で知らせる。見本とテストは合成の値だけ(実データを入れない)
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。

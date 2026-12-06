@@ -98,7 +98,7 @@ tasks.withType<Test>().configureEach {
 // 逆向き(ユースケース・土台 → wiring)は禁止(組み立ての都合が下へ漏れないように)。
 val checkUseCaseImports = tasks.register("checkUseCaseImports") {
     group = "verification"
-    description = "shared/app のユースケース間(admin / onboarding / vault)の直接依存が無いことを検査する"
+    description = "shared/app のユースケース間(admin / onboarding / vault / importer)の直接依存が無いことを検査する"
     val sources = fileTree("src") {
         include("*Main/kotlin/gkx/app/**/*.kt")
     }
@@ -107,7 +107,7 @@ val checkUseCaseImports = tasks.register("checkUseCaseImports") {
     val marker = layout.buildDirectory.file("checks/useCaseImports.ok")
     outputs.file(marker)
     doLast {
-        val useCases = setOf("admin", "onboarding", "vault")
+        val useCases = setOf("admin", "onboarding", "vault", "importer")
         val shared = setOf("device", "common")
         val compositionRoots = setOf("wiring")
         val ref = Regex("""\bgkx\.app\.([a-z]+)\b""")
