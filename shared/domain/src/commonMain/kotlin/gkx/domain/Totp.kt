@@ -65,6 +65,15 @@ object TotpUri {
         return (PREFIX + "?secret=" + base32Encode(secret)).takeIf { parse(it) != null }
     }
 
+    /**
+     * 部品から保存値(URI)を組み立てる(取り込み元が秘密・桁数・周期を別々に渡すとき)。検証はしない([parse] に通るかは呼び出し側が確かめる)。
+     * [algorithmName] は英数字だけを通す(それ以外は読めない URI になり、取り込みで値の不正として扱われる)。
+     */
+    fun build(secret: ByteArray, algorithmName: String, digits: Int, periodSeconds: Int): String {
+        val algorithm = algorithmName.takeIf { it.isNotEmpty() && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' } } ?: "-"
+        return PREFIX + "?secret=" + base32Encode(secret) + "&algorithm=" + algorithm.uppercase() + "&digits=" + digits + "&period=" + periodSeconds
+    }
+
     private fun smallInt(s: String): Int? = if (s.length in 1..4 && s.all { it in '0'..'9' }) s.toInt() else null
 
     /** `%XX` を戻す(結果は UTF-8 として正しいこと)。`+` は空白にしない(Base32 の値に空白は要らない)。 */

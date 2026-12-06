@@ -171,8 +171,27 @@ struct LoopbackDebugOverlay: ViewModifier {
     }
 }
 
+/// 合成の取り込み(XCUITest 用。実データは入れない)。同じサイト・同じユーザー名の重複、パスキー、対応していない種類を含む。
+struct SampleImportSource: ImportSource {
+    func load() async throws -> ImportBatch {
+        func login(_ title: String, _ user: String, _ pass: String, _ url: String, _ at: Int64) -> ImportedItem {
+            ImportedItem(title: title, modifiedAt: KotlinLong(value: at), credentials: [ImportedCredentialPassword(username: user, password: pass, urls: [url])])
+        }
+        return ImportBatch(sourceName: "合成の取り込み元", items: [
+            login("銀行(古い)", "hanako", "old-pw", "https://bank.example/login", 100),
+            login("銀行", "hanako", "new-pw", "https://bank.example", 300),
+            login("通販", "hanako", "shop-pw", "https://shop.example", 100),
+            ImportedItem(title: "Wi-Fi", modifiedAt: nil, credentials: [ImportedCredentialNote(text: "ルーターの裏")]),
+            ImportedItem(title: "予備のカード", modifiedAt: nil, credentials: [ImportedCredentialCard(number: "4111 1111 1111 1111", holder: "TARO", expiry: "07/31", code: "123")]),
+            ImportedItem(title: "GitHub", modifiedAt: nil, credentials: [ImportedCredentialPasskey(relyingParty: "github.com", username: "taro")]),
+            ImportedItem(title: "自宅", modifiedAt: nil, credentials: [ImportedCredentialUnsupported(kind: "wifi")]),
+        ], diagnostics: ["sample"])
+    }
+}
+
 private struct LoopbackDebugPanel: View {
     @ObservedObject var harness: LoopbackHarness
+    @EnvironmentObject private var imports: ImportCoordinator
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -191,6 +210,14 @@ private struct LoopbackDebugPanel: View {
                     Button("オフラインにする") { harness.setOnline(false) }.accessibilityIdentifier("debug.loopback.goOffline")
                     Button("オンラインに戻す") { harness.setOnline(true) }.accessibilityIdentifier("debug.loopback.goOnline")
                     Text("itemWrites=\(harness.itemWrites)").accessibilityIdentifier("debug.loopback.itemWrites")
+                }
+                Section("取り込み") {
+                    // パネルを閉じてから届ける(シートを 2 枚重ねない)
+                    Button("合成の取り込みを届ける") {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { imports.receive(SampleImportSource()) }
+                    }
+                    .accessibilityIdentifier("debug.loopback.importSample")
                 }
                 Section("2 台目の端末") {
                     Button("2 台目を導入(メンバー「子」)") { Task { await harness.enrollSecondDevice() } }

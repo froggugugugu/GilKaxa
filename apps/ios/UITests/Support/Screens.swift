@@ -329,6 +329,13 @@ struct LoopbackPanel {
         app.buttons["debug.loopback.close"].waitForDisappearance()
     }
 
+    /// 合成の取り込みを届ける(パネルは自分で閉じ、確認画面が開く)。
+    func deliverSampleImport() {
+        open()
+        app.buttons["debug.loopback.importSample"].tapVisible(in: app)
+        app.buttons["debug.loopback.close"].waitForDisappearance()
+    }
+
     /// パネルを開いて操作し、閉じる。
     func with(_ body: (LoopbackPanel) -> Void) {
         open()

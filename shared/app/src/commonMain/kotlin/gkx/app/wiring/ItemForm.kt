@@ -1,5 +1,6 @@
 package gkx.app.wiring
 
+import gkx.app.importer.ImportPlan
 import gkx.domain.CardExpiry
 import gkx.domain.CardNumber
 import gkx.domain.CreditCardItem
@@ -139,6 +140,9 @@ class ItemForm(
 
         fun creditCard(name: String, number: String, expiry: String, holder: String, code: String, notes: String): ItemForm =
             ItemForm(ItemFormKind.CREDIT_CARD, name, "", "", "", notes, "", "", number, expiry, holder, code)
+
+        /** 取り込みの計画が取り込むアイテム(計画の順)。確認画面で中身を見せるときに使う。 */
+        fun ofPlan(plan: ImportPlan): List<ItemForm> = plan.items.map { of(it.content) }
 
         internal fun of(content: ItemContent): ItemForm = when (content) {
             is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "", content.totp ?: "")

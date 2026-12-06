@@ -5,9 +5,14 @@
   ATS の例外(ADR-017): サーバーは tailnet の MagicDNS 名(*.ts.net)と自己署名の証明書で待ち受ける。
   アプリは SPKI 固定で証明書を受け入れるが、ATS は信頼された CA の証明書でないと接続を止めるため、*.ts.net に限って外す。
   IP アドレスや他のドメインは ATS のまま。平文の http は InviteQr が https:// 以外を拒否するので使われない。
+  NSUserActivityTypes: ほかのアプリからの取り込み(iOS 26 の資格情報の受け渡し)で、OS が本体へ渡す活動の種類。
 -->
 <plist version="1.0">
 <dict>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>ASCredentialExchangeActivity</string>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>

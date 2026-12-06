@@ -218,6 +218,51 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertTrue(items.row(named: "GitHub").exists)
     }
 
+    // MARK: 3c. 他のアプリからの取り込み(T113。合成の値)
+
+    func testImportConfirmCancelThenApproveAndSecondImportAddsNothing() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let panel = LoopbackPanel(app: app)
+
+        // 確認画面: 件数・まとめ・取り込まないものが出る。キャンセルすると何も増えない
+        panel.deliverSampleImport()
+        let summary = app.element("import.summary").wait(UIWait.slow, "確認画面が開く")
+        XCTAssertTrue(summary.label.contains("4 件"), summary.label)
+        XCTAssertTrue(app.element("import.merged").exists, "重複をまとめた件数")
+        XCTAssertTrue(app.element("import.passkeys").exists || app.staticTexts["github.com / taro"].exists, "パスキーの案内")
+        app.element("import.unsupported").tapVisible(in: app)
+        app.buttons["import.cancel"].tap()
+        app.buttons["import.cancel"].waitForDisappearance()
+        XCTAssertEqual(app.count(prefix: "items.row."), 0, "キャンセルでは何も書かない")
+
+        // 承認: 4 件が入る(銀行は新しい方の 1 件)
+        panel.deliverSampleImport()
+        app.buttons["import.approve"].wait(UIWait.slow).tap()
+        app.element("import.done").wait()
+        app.buttons["import.cancel"].tap()
+        app.buttons["import.cancel"].waitForDisappearance()
+        items.row(named: "銀行").wait()
+        items.row(named: "通販").wait()
+        items.row(named: "Wi-Fi").wait()
+        items.row(named: "予備のカード").wait()
+        XCTAssertEqual(app.count(prefix: "items.row."), 4)
+        let bank = items.open(named: "銀行")
+        bank.toggleReveal()
+        bank.password.waitForLabel("==", "new-pw")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 同じ取り込みをもう一度: 新しく取り込むものは無い
+        panel.deliverSampleImport()
+        let again = app.element("import.summary").wait(UIWait.slow)
+        XCTAssertTrue(again.label.contains("ありません"), again.label)
+        XCTAssertTrue(app.element("import.alreadyPresent").exists)
+        XCTAssertFalse(app.buttons["import.approve"].exists, "取り込むものが無ければ承認のボタンを出さない")
+        app.buttons["import.cancel"].tap()
+        app.buttons["import.cancel"].waitForDisappearance()
+        XCTAssertEqual(app.count(prefix: "items.row."), 4)
+    }
+
     // MARK: 4. オフラインの編集 → 復帰後の同期
 
     func testOfflineEditIsSentAfterReconnecting() {

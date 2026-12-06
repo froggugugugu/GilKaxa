@@ -1,5 +1,7 @@
 package gkx.app.importer
 
+import gkx.domain.TotpUri
+
 /**
  * 取り込みの中立モデル。取り込み元の形(iOS の資格情報の受け渡しが渡す OS の型、将来のファイル形式)に依らない単純な値。
  * 橋渡し側(iOS は Swift)が取り込み元の型をここへ写し、変換・重複まとめ・除外の判断は [ImportPlanner] だけが行う。
@@ -22,6 +24,10 @@ sealed interface ImportedCredential {
 
     /** ワンタイムコードの設定。`otpauth://` の文字列か、Base32 の設定キー。 */
     class Totp(val uriOrSecret: String) : ImportedCredential {
+        /** 取り込み元が部品で渡すとき(iOS の受け渡しは秘密のバイト列・アルゴリズム名・桁数・周期)。読めない組み合わせは計画で値の不正になる。 */
+        constructor(secret: ByteArray, algorithmName: String, digits: Int, periodSeconds: Int) :
+            this(TotpUri.build(secret, algorithmName, digits, periodSeconds))
+
         override fun toString(): String = "Totp(<redacted>)"
     }
 

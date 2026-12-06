@@ -9,8 +9,8 @@ import gkx.domain.LoginItem
 import gkx.domain.SecureNoteItem
 import gkx.domain.TotpUri
 
-/** 取り込む 1 件。[sources] はこの 1 件にまとめた入力の位置([ImportedItem] の並びの番号。先頭が採用した値の元)。 */
-class PlannedItem(val content: ItemContent, val modifiedAt: Long?, val sources: List<Int>) {
+/** 取り込む 1 件(中身は低層の型なので外へは出さない。画面には [ImportPlan.summary] と wiring の `ItemForm` で見せる)。[sources] はこの 1 件にまとめた入力の位置([ImportedItem] の並びの番号。先頭が採用した値の元)。 */
+class PlannedItem internal constructor(internal val content: ItemContent, val modifiedAt: Long?, val sources: List<Int>) {
     override fun toString(): String = "PlannedItem(${content.type}, sources=$sources)"
 }
 
@@ -23,7 +23,7 @@ class MergedGroup(val kept: Int, val dropped: List<Int>, val passwordsDiffer: Bo
 }
 
 /** すでに保管庫にあるアイテム(取り込みで増やさないための照合用)。[itemId] は案内に使う。 */
-class ExistingItem(val itemId: String, val content: ItemContent) {
+internal class ExistingItem(val itemId: String, val content: ItemContent) {
     override fun toString(): String = "ExistingItem($itemId)"
 }
 
@@ -62,8 +62,47 @@ class ImportPlan(
     val inputCount: Int,
     val alreadyPresent: List<AlreadyPresent> = emptyList(),
 ) {
+    /** 確認画面向けの要約。 */
+    fun summary(): ImportSummary {
+        fun of(reason: ExclusionReason) = excluded.filter { it.reason == reason }
+        val unsupported = of(ExclusionReason.UNSUPPORTED_KIND)
+        return ImportSummary(
+            inputCount = inputCount,
+            importCount = items.size,
+            mergedCount = merged.sumOf { it.dropped.size },
+            mergedWithDifferentPasswords = merged.count { it.passwordsDiffer },
+            alreadyPresentCount = alreadyPresent.size,
+            alreadyPresentWithDifferentPasswords = alreadyPresent.count { it.passwordsDiffer },
+            passkeyLabels = of(ExclusionReason.PASSKEY_NEEDS_REENROLLMENT).map { it.label },
+            unsupportedCount = unsupported.size,
+            unsupportedKinds = unsupported.map { it.kind }.distinct().sorted(),
+            invalidLabels = of(ExclusionReason.INVALID_VALUE).map { it.label },
+            emptyCount = of(ExclusionReason.EMPTY).size,
+        )
+    }
+
     override fun toString(): String =
         "ImportPlan(items=${items.size}, merged=${merged.size}, excluded=${excluded.size}, alreadyPresent=${alreadyPresent.size}, input=$inputCount)"
+}
+
+/**
+ * 確認画面に出す計画の要約(件数と、秘密を含まない名前だけ)。
+ * [unsupportedKinds] は扱わない種類の名前(重複なし・名前順)、[passkeyLabels] と [invalidLabels] は案内に出す名前(入力の順)。
+ */
+class ImportSummary(
+    val inputCount: Int,
+    val importCount: Int,
+    val mergedCount: Int,
+    val mergedWithDifferentPasswords: Int,
+    val alreadyPresentCount: Int,
+    val alreadyPresentWithDifferentPasswords: Int,
+    val passkeyLabels: List<String>,
+    val unsupportedCount: Int,
+    val unsupportedKinds: List<String>,
+    val invalidLabels: List<String>,
+    val emptyCount: Int,
+) {
+    override fun toString(): String = "ImportSummary(import=$importCount, input=$inputCount)"
 }
 
 enum class ImportFailure {
@@ -109,7 +148,7 @@ object ImportPlanner {
 
     fun plan(input: List<ImportedItem>): ImportPlanResult = plan(input, emptyList())
 
-    fun plan(input: List<ImportedItem>, existing: List<ExistingItem>): ImportPlanResult {
+    internal fun plan(input: List<ImportedItem>, existing: List<ExistingItem>): ImportPlanResult {
         if (input.size > MAX_ITEMS) return ImportPlanResult.Failed(ImportFailure.TOO_MANY_ITEMS)
         var chars = 0L
         for (item in input) {

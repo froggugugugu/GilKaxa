@@ -6,6 +6,7 @@ import gkx.app.importer.ImportedCredential.Passkey
 import gkx.app.importer.ImportedCredential.Password
 import gkx.app.importer.ImportedCredential.Totp
 import gkx.app.importer.ImportedCredential.Unsupported
+import gkx.crypto.OtpAlgorithm
 import gkx.domain.CreditCardItem
 import gkx.domain.ItemSchema
 import gkx.domain.LoginItem
@@ -206,6 +207,55 @@ class ImportPlannerTest {
         assertTrue(q.alreadyPresent.single().passwordsDiffer)
         // 保管庫が空なら従来どおり
         assertTrue(plan(*input.toTypedArray()).alreadyPresent.isEmpty())
+    }
+
+    @Test
+    fun totpFromPartsBecomesAUri() {
+        val secretBytes = "12345678901234567890".encodeToByteArray()
+        val defaultAlgorithm = OtpAlgorithm.DEFAULT.wire.lowercase() // 取り込み元は小文字の名前で渡す
+        val p = plan(
+            item("a", Password("u", "p", listOf("https://a.example")), Totp(secretBytes, "sha256", 8, 60)),
+            item("b", Password("u", "p", listOf("https://b.example")), Totp(secretBytes, defaultAlgorithm, 6, 30)),
+            item("c", Password("u", "p", listOf("https://c.example")), Totp(secretBytes, "x-999", 6, 30)),
+            item("d", Password("u", "p", listOf("https://d.example")), Totp(secretBytes, defaultAlgorithm, 12, 30)),
+            item("e", Password("u", "p", listOf("https://e.example")), Totp(ByteArray(0), defaultAlgorithm, 6, 30)),
+        )
+        assertEquals("otpauth://totp/?secret=$secret&algorithm=SHA256&digits=8&period=60", (p.items[0].content as LoginItem).totp)
+        assertEquals("otpauth://totp/?secret=$secret&algorithm=${OtpAlgorithm.DEFAULT.wire}&digits=6&period=30", (p.items[1].content as LoginItem).totp)
+        // 読めない組み合わせ: ログインは取り込み、コードだけを値の不正として報告する
+        assertEquals(listOf(null, null, null), p.items.drop(2).map { (it.content as LoginItem).totp })
+        assertEquals(listOf(2, 3, 4), p.excluded.filter { it.reason == ExclusionReason.INVALID_VALUE }.map { it.source })
+    }
+
+    @Test
+    fun summaryCountsEveryOutcome() {
+        val existing = listOf(ExistingItem("id-1", LoginItem("x", "u", "vault", "https://x.example")))
+        val p = assertIs<ImportPlanResult.Planned>(
+            ImportPlanner.plan(
+                listOf(
+                    login("A", "u", "1", "https://a.example", 1), login("A2", "u", "2", "https://a.example", 2), login("A3", "u", "2", "https://a.example", 3),
+                    login("X", "u", "other", "https://x.example"),
+                    item("GitHub", Passkey("github.com", "taro")),
+                    item("免許", Unsupported("driversLicense")), item("Wi-Fi", Unsupported("wifi")), item("Wi-Fi 2", Unsupported("wifi")),
+                    item("壊れたカード", Card("x", "", "", "")),
+                    item("空"),
+                    item("メモ", Note("n")),
+                ),
+                existing,
+            ),
+        ).plan
+        val s = p.summary()
+        assertEquals(11, s.inputCount)
+        assertEquals(2, s.importCount)
+        assertEquals(2, s.mergedCount)
+        assertEquals(1, s.mergedWithDifferentPasswords)
+        assertEquals(1, s.alreadyPresentCount)
+        assertEquals(1, s.alreadyPresentWithDifferentPasswords)
+        assertEquals(listOf("github.com / taro"), s.passkeyLabels)
+        assertEquals(3, s.unsupportedCount)
+        assertEquals(listOf("driversLicense", "wifi"), s.unsupportedKinds)
+        assertEquals(listOf("壊れたカード"), s.invalidLabels)
+        assertEquals(1, s.emptyCount)
     }
 
     @Test
