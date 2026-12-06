@@ -75,6 +75,16 @@ class AutoFillReader private constructor(
     private val record: AccountRecord,
     private val clock: Clock,
 ) {
+    /**
+     * 本体が最後に同期できた時刻(Unix ミリ秒)。まだ同期していなければ null。
+     * 拡張は同期しないので、候補がいつの時点のものかを画面に出すのに使う(FR-019)。
+     */
+    val lastSyncedAtMillis: Long? get() = try {
+        db.syncState().lastSyncedAt
+    } catch (t: Throwable) {
+        null
+    }
+
     /** 生体の口の項目を引くためのメンバー ID。 */
     val memberId: String get() = record.memberId
 

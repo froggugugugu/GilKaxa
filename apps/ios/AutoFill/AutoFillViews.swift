@@ -67,6 +67,9 @@ struct AutoFillRootView: View {
             if !model.others.isEmpty {
                 Section(model.matching.isEmpty ? "すべてのログイン" : "そのほかのログイン") { rows(model.others) }
             }
+            Section {} footer: {
+                Text(model.syncNote).accessibilityIdentifier("autofill.syncNote")
+            }
         }
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "名前・ユーザー名・URL")
     }

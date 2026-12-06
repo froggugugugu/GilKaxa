@@ -7,6 +7,7 @@ private final class StubAutoFillVault: AutoFillVault {
     var list: [AutoFillCandidateModel] = []
     var values: [String: AutoFillValue] = [:]
     var closed = 0
+    var lastSyncedAt: Date?
     var askedSites: [[String]] = []
     func candidates(for sites: [String]) -> [AutoFillCandidateModel] { askedSites.append(sites); return list }
     func value(vaultId: String, itemId: String) -> AutoFillValue? { values[vaultId + "/" + itemId] }
@@ -58,6 +59,7 @@ final class AutoFillViewModelTests: XCTestCase {
         await m.unlock(sites: ["https://bank.example/login"])
         XCTAssertEqual(m.state, .list)
         XCTAssertEqual(vault.askedSites, [["https://bank.example/login"]])
+        XCTAssertTrue(m.syncNote.contains("まだ同期していません"))
         XCTAssertEqual(m.matching.map(\.name), ["銀行"])
         XCTAssertEqual(m.others.map(\.name), ["通販"])
         XCTAssertEqual(m.select(vault.list[0]), AutoFillValue(username: "hanako", password: "pw"))
@@ -179,6 +181,7 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         let list = opened.candidates(for: ["https://www.bank.example"])
         XCTAssertEqual(list.map(\.name), ["銀行", "通販"])
         XCTAssertEqual(list.map(\.matchesSite), [true, false])
+        XCTAssertNotNil(opened.lastSyncedAt, "本体が最後に同期した時刻")
         XCTAssertEqual(opened.value(recordId: record), AutoFillValue(username: "hanako", password: "bank-pw"))
         XCTAssertEqual(opened.value(vaultId: list[1].vaultId, itemId: list[1].itemId)?.password, "shop-pw")
         XCTAssertNil(opened.value(recordId: "x"))

@@ -67,6 +67,10 @@ final class KotlinAutoFillVault: AutoFillVault {
         session.credential(recordId: recordId).map { AutoFillValue(username: $0.username, password: $0.password) }
     }
 
+    var lastSyncedAt: Date? {
+        reader.lastSyncedAtMillis.map { Date(timeIntervalSince1970: TimeInterval($0.int64Value) / 1000) }
+    }
+
     func close() {
         session.close()
         reader.close()

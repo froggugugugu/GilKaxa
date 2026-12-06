@@ -398,6 +398,7 @@ class AppFactoryTest {
         // 拡張(別のプロセスに相当): 同じ置き場を読むだけ
         val reader = assertIs<AutoFillOpenResult.Ready>(AutoFillReader.open(dir)).reader
         assertEquals(memberId, reader.memberId)
+        assertNotNull(reader.lastSyncedAtMillis, "本体が最後に同期した時刻を読める")
         // 違う鍵・壊れた鍵では開かない
         assertNull(reader.unlock(ByteArray(32) { 7 }))
         assertNull(reader.unlock(ByteArray(3)))

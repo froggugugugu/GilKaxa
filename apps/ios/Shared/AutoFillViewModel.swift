@@ -25,6 +25,8 @@ protocol AutoFillVault: AnyObject {
     func candidates(for sites: [String]) -> [AutoFillCandidateModel]
     func value(vaultId: String, itemId: String) -> AutoFillValue?
     func value(recordId: String) -> AutoFillValue?
+    /// 本体が最後に同期できた時刻(まだ同期していなければ nil)。拡張は同期しない。
+    var lastSyncedAt: Date? { get }
     func close()
 }
 
@@ -58,6 +60,8 @@ final class AutoFillViewModel: ObservableObject {
     @Published private(set) var state: State = .locked
     @Published private(set) var candidates: [AutoFillCandidateModel] = []
     @Published var query = ""
+    /// 本体が最後に同期できた時刻(候補がいつの時点のものか)。
+    @Published private(set) var lastSyncedAt: Date?
 
     private let backend: AutoFillBackend
     private var vault: AutoFillVault?
@@ -74,6 +78,7 @@ final class AutoFillViewModel: ObservableObject {
         case .unlocked(let v):
             vault = v
             candidates = v.candidates(for: sites)
+            lastSyncedAt = v.lastSyncedAt
             state = .list
         case .needsApp: state = .needsApp
         case .cancelled, .failed: state = .retry
@@ -107,6 +112,16 @@ final class AutoFillViewModel: ObservableObject {
 
     var matching: [AutoFillCandidateModel] { filtered.filter(\.matchesSite) }
     var others: [AutoFillCandidateModel] { filtered.filter { !$0.matchesSite } }
+
+    /// 一覧の下に出す文。拡張は同期しないので、候補は本体が最後に同期した時点のもの。
+    var syncNote: String {
+        guard let lastSyncedAt else { return "まだ同期していません。GilKaxa のアプリを開くと同期します。" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return "最後の同期: \(f.string(from: lastSyncedAt))。新しい変更は、GilKaxa のアプリを開くと反映されます。"
+    }
 
     /// 鍵をゼロ化する(拡張の画面を閉じるとき。何度呼んでもよい)。
     func close() {
