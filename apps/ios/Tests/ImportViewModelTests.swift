@@ -69,9 +69,10 @@ final class ImportViewModelTests: XCTestCase {
         XCTAssertNotNil(c.pending)
     }
 
-    /// iOS の受け渡しの型 → 中立モデル → 計画(Kotlin)。秘密鍵は Kotlin へ渡らず、パスキーは再登録の案内になる。
+    /// iOS の受け渡しの型 → 中立モデル → 計画(Kotlin)。
+    /// パスキーの型は SDK の版で初期化子が違う(26.4 で引数が増えた)ので、ここでは作らない。パスキーの扱いは Kotlin のテストと XCUITest が確かめる。
     func testCredentialExchangeTypesMapToTheNeutralModel() throws {
-        guard #available(iOS 26.4, *) else { throw XCTSkip("テストで使う初期化子が iOS 26.4 以降") }
+        guard #available(iOS 26.0, *) else { throw XCTSkip("資格情報の受け渡しは iOS 26 以降") }
         func field(_ v: String) -> ASImportableEditableField { ASImportableEditableField(id: nil, fieldType: .string, value: v) }
         let scope = ASImportableCredentialScope(urls: [URL(string: "https://bank.example/login")!])
         let secret = Data("12345678901234567890123456789012".utf8) // RFC 6238 付録 B(SHA-256)の秘密
@@ -80,7 +81,6 @@ final class ImportViewModelTests: XCTestCase {
                 .basicAuthentication(.init(userName: field("hanako"), password: field("pw"))),
                 .totp(.init(secret: secret, period: 30, digits: 6, userName: nil, algorithm: .sha256, issuer: nil)),
                 .note(.init(content: field("メモ"))),
-                .passkey(.init(credentialID: Data([9]), relyingPartyIdentifier: "bank.example", userName: "hanako", userDisplayName: "花子", userHandle: Data([8]), key: Data([0x30, 1, 2]), fido2Extensions: nil)),
             ], tags: []),
             ASImportableItem(id: Data([2]), created: Date(timeIntervalSince1970: 10), lastModified: Date(timeIntervalSince1970: 20), title: "カード", credentials: [
                 .creditCard(.init(number: field("4111 1111 1111 1111"), fullName: field("TARO"), cardType: nil, verificationNumber: field("123"), pin: nil, expiryDate: field("2031-07"), validFrom: nil)),
@@ -98,12 +98,11 @@ final class ImportViewModelTests: XCTestCase {
         XCTAssertEqual(batch.items.count, 3)
         XCTAssertEqual(batch.items[0].modifiedAt?.int64Value, 300)
         XCTAssertFalse(batch.diagnostics.joined().contains("pw"), "形の記録に秘密を入れない")
-        XCTAssertTrue(batch.diagnostics.contains { $0.contains("passkey key: len=3 head=30") }, "\(batch.diagnostics)")
+        XCTAssertTrue(batch.diagnostics.contains { $0.hasPrefix("kinds: ") && $0.contains("wifi×1") }, "\(batch.diagnostics)")
 
         let planned = try XCTUnwrap(ImportPlanner.shared.plan(input: batch.items) as? ImportPlanResultPlanned).plan
         let s = planned.summary()
         XCTAssertEqual(s.importCount, 2)
-        XCTAssertEqual(s.passkeyLabels, ["bank.example / hanako"])
         XCTAssertEqual(s.unsupportedKinds, ["wifi"])
         let forms = ItemForm.companion.ofPlan(plan: planned)
         XCTAssertEqual(forms.first?.username, "hanako")
