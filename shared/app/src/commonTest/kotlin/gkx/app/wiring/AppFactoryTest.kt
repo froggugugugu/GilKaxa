@@ -362,4 +362,69 @@ class AppFactoryTest {
         assertEquals(r.toJson(), back.toJson())
         assertFailsWith<gkx.sync.JsonException> { AccountRecord.parse("{\"v\":2}") }
     }
+
+    // ---- 自動入力拡張用の読み取り専用の入口(T109。ADR-018) ----
+
+    @Test
+    fun autoFillReaderListsMatchingLoginsAndNeverWrites() {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val bio = FakeBiometrics()
+        // 未導入: 接続情報が無い
+        assertEquals(AutoFillUnavailable.NOT_ENROLLED, assertIs<AutoFillOpenResult.Unavailable>(AutoFillReader.open(dir)).reason)
+
+        val rt = testFactory(dir, server, InMemoryDeviceKeyVault(), biometrics = bio).launch()
+        val (vault, _) = onboard(assertIs<AppState.NotEnrolled>(rt.currentState).setup, server, "admin", enableBiometrics = true)
+        assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
+        val uri = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        val bank = assertIs<AppResult.Ok<String>>(vault.createItem(ItemForm.login("銀行", "hanako", "bank-pw", "https://bank.example/login", "", uri))).value
+        assertIs<AppResult.Ok<String>>(vault.createItem(ItemForm.login("通販", "hanako", "shop-pw", "https://shop.example", "")))
+        assertIs<AppResult.Ok<String>>(vault.createItem(ItemForm.login("URL なし", "u", "p", "", "")))
+        assertIs<AppResult.Ok<String>>(vault.createItem(ItemForm.secureNote("メモ", "body")))
+        assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
+        val personal = assertNotNull(vault.personalVaultIdOrNull())
+        val memberId = vault.memberId
+        rt.close()
+
+        // 拡張(別のプロセスに相当): 同じ置き場を読むだけ
+        val reader = assertIs<AutoFillOpenResult.Ready>(AutoFillReader.open(dir)).reader
+        assertEquals(memberId, reader.memberId)
+        // 違う鍵・壊れた鍵では開かない
+        assertNull(reader.unlock(ByteArray(32) { 7 }))
+        assertNull(reader.unlock(ByteArray(3)))
+        val secrets = assertNotNull(runSync { bio.load(memberId) })
+        val session = assertNotNull(reader.unlock(secrets.personalSecretKey))
+
+        val forBank = session.candidates(listOf("https://www.bank.example/account"))
+        assertEquals(listOf("銀行", "URL なし", "通販"), forBank.map { it.name })
+        assertEquals(listOf(true, false, false), forBank.map { it.matchesSite })
+        assertEquals("hanako", forBank[0].username)
+        assertEquals(personal, forBank[0].vaultId)
+        assertEquals(bank, forBank[0].itemId)
+        assertTrue(session.candidates(listOf("https://evil-bank.example")).none { it.matchesSite })
+        assertTrue(session.candidates(emptyList()).none { it.matchesSite })
+
+        val c = assertNotNull(session.credential(personal, bank))
+        assertEquals("hanako", c.username)
+        assertEquals("bank-pw", c.password)
+        assertEquals(6, assertNotNull(c.totpCode).length)
+        assertEquals("AutoFillCredential(<redacted>)", c.toString())
+        assertNull(session.credential(personal, "00000000-0000-4000-8000-00000000ffff"))
+        assertNull(assertNotNull(session.credential(personal, forBank[2].itemId)).totpCode)
+        // メモは値を返さない
+        assertNull(session.candidates(emptyList()).firstOrNull { it.name == "メモ" })
+
+        // 閉じたら鍵はゼロ化され、何も返さない
+        session.close()
+        assertTrue(secrets.personalSecretKey.all { it == 0.toByte() })
+        assertTrue(session.candidates(listOf("https://bank.example")).isEmpty())
+        assertNull(session.credential(personal, bank))
+        reader.close()
+
+        // 拡張は何も書いていない: 本体を開き直すと、送信待ちは空のまま・アイテムは 4 件のまま
+        val again = testFactory(dir, server, InMemoryDeviceKeyVault(), biometrics = bio).launch()
+        assertIs<AppState.DeviceKeyMissing>(again.currentState) // 端末鍵はテストごとのメモリ(本番は Keychain)。DB と接続情報は読めている
+        again.close()
+        assertEquals(4, server.putCount)
+    }
 }

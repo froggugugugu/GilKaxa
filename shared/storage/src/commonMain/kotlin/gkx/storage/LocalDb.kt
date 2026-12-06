@@ -222,6 +222,18 @@ class LocalDb private constructor(
             return LocalDb(driver, db, backup)
         }
 
+        /**
+         * すでにある DB を、何も書かずに開く(自動入力拡張用。ADR-018)。スキーマの作成・移行・初期行の追加をしない。
+         * DB が無い(表が無い)・版がこのアプリの対応版と違うときは [StorageException](本体を開いて移行させる)。
+         */
+        fun openExisting(driver: SqlDriver, schema: SqlSchema<QueryResult.Value<Unit>> = StorageDb.Schema): LocalDb {
+            if (!hasTable(driver, "schema_version")) throw StorageException("DB がまだ無い")
+            val db = StorageDb(driver)
+            val current = db.storageQueries.selectSchemaVersion().executeAsOneOrNull() ?: throw StorageException("schema_version が空")
+            if (current != schema.version) throw StorageException("DB の版($current)がこのアプリの対応版(${schema.version})と違う")
+            return LocalDb(driver, db, null)
+        }
+
         /** 移行前の複製を作る先を探す回数(基本のパス + 連番)。 */
         const val MAX_BACKUP_ATTEMPTS = 16
 
