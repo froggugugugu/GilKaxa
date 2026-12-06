@@ -39,6 +39,8 @@ private final class MemoryStore: BiometricSecretStore {
         return items[account].map { .data($0) } ?? .invalidated
     }
     func delete(account: String) { items[account] = nil }
+    var shared: [(String, Data)] = []
+    func shareIfNeeded(_ data: Data, account: String) { shared.append((account, data)) }
 }
 
 private func bytes(_ n: Int, _ seed: UInt8 = 1) -> KotlinByteArray {
@@ -68,6 +70,26 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
         XCTAssertEqual(s?.personalSecretKey.toData(), bytes(32).toData())
         XCTAssertEqual(s?.adminSignSeed?.toData(), bytes(32, 9).toData())
         XCTAssertEqual(auth.authCount, 1)
+    }
+
+    /// 読めた秘密は、拡張と共有する置き場へ置き直す機会として置き場に渡す(M1 で預けた項目の移行。ADR-018)。
+    /// 読めなかったとき(取り消し・不一致・無効化)は渡さない。
+    func testSuccessfulLoadOffersTheSecretForSharing() async throws {
+        let auth = MockAuthenticator(), store = MemoryStore()
+        let bio = make(auth, store)
+        bio.save(memberId: member, personalSecretKey: bytes(32), adminSignSeed: nil)
+        XCTAssertTrue(store.shared.isEmpty)
+        _ = try await bio.load(memberId: member)
+        XCTAssertEqual(store.shared.map(\.0), [member])
+        XCTAssertEqual(store.shared.first?.1, store.items[member])
+        for failure in [BiometricSecretRead.cancelled, .failed] {
+            store.readOverride = failure
+            _ = try await bio.load(memberId: member)
+        }
+        auth.result = .cancelled
+        store.readOverride = nil
+        _ = try await bio.load(memberId: member)
+        XCTAssertEqual(store.shared.count, 1)
     }
 
     func testMemberWithoutAdminSeed() async throws {

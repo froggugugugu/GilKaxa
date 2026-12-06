@@ -155,11 +155,24 @@ final class AppContainer: ObservableObject, SessionLocker {
         platform?.factory?.autoLockAfterMillis = settings.sessionAutoLockMillis
     }
 
-    /// 本番のデータの置き場所(Application Support/GilKaxa)。【仮定】ARCH §6.1 の App Group コンテナは、AutoFill 拡張を足すとき(M2)に移す。
-    nonisolated static func defaultDataDirectory() -> String {
+    /// M1 のデータの置き場所(本体のサンドボックスの Application Support/GilKaxa)。
+    nonisolated static func legacyDataDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("GilKaxa", isDirectory: true).path
+        return base.appendingPathComponent("GilKaxa", isDirectory: true)
+    }
+
+    /// 本番のデータの置き場所。自動入力拡張と共有する App Group のコンテナ(ADR-018)。
+    /// M1 のデータが本体のサンドボックスに残っていれば、DB を開く前に移す。App Group が使えない・移せないときは、
+    /// 旧い場所を使い続ける(データは失わない。拡張からは読めない)。
+    nonisolated static func defaultDataDirectory() -> String {
+        dataDirectory(legacy: legacyDataDirectory(), shared: SharedContainer.directory())
+    }
+
+    nonisolated static func dataDirectory(legacy: URL, shared: URL?, fileManager: FileManager = .default) -> String {
+        guard let shared else { return legacy.path }
+        if case .failed = DataDirectoryMigration.migrate(from: legacy, to: shared, fileManager: fileManager) { return legacy.path }
+        return shared.path
     }
 }
 

@@ -71,6 +71,12 @@ protocol BiometricSecretStore {
     /// [context] を `kSecUseAuthenticationContext` に渡して読む。Face ID を確かめるのは OS(項目のアクセス制御)。
     func read(account: String, context: LAContext) -> BiometricSecretRead
     func delete(account: String)
+    /// 読めた秘密が拡張と共有する置き場に無ければ、そこへ置き直す(M1 で預けた項目の移行)。既定は何もしない。
+    func shareIfNeeded(_ data: Data, account: String)
+}
+
+extension BiometricSecretStore {
+    func shareIfNeeded(_ data: Data, account: String) {}
 }
 
 /// 生体解錠の秘密の置き場。項目には `SecAccessControl`(`WhenPasscodeSetThisDeviceOnly` + `.biometryCurrentSet`)を付ける。
@@ -80,6 +86,8 @@ protocol BiometricSecretStore {
 /// 暫定の強化(ADR-003 の代替案「Keychain のアクセス制御のみ」)。Secure Enclave で包む本命は T32。
 struct KeychainSecretStore: BiometricSecretStore {
     var service: String = "app.gilkaxa.biometric-secrets"
+    /// 自動入力拡張と共有するアクセスグループ(App Group の名前。ADR-018)。nil なら本体だけの項目にする。
+    var accessGroup: String? = SharedContainer.appGroup
 
     private func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
@@ -106,7 +114,32 @@ struct KeychainSecretStore: BiometricSecretStore {
         var q = query(account)
         q[kSecValueData as String] = data
         q[kSecAttrAccessControl as String] = access
+        if let accessGroup {
+            var sharedQuery = q
+            sharedQuery[kSecAttrAccessGroup as String] = accessGroup
+            let status = SecItemAdd(sharedQuery as CFDictionary, nil)
+            if status == errSecSuccess { return true }
+            // App Group のエンタイトルメントが無い署名では共有の置き場に書けない。本体だけの項目として置く(拡張からは使えない)
+            guard status == errSecMissingEntitlement else { return false }
+        }
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// 共有の置き場にこの項目があるか(属性だけ。Face ID の画面は出さない)。
+    private func existsInSharedGroup(account: String) -> Bool {
+        guard let accessGroup else { return true }
+        let silent = LAContext()
+        silent.interactionNotAllowed = true
+        var q = query(account)
+        q[kSecAttrAccessGroup as String] = accessGroup
+        q[kSecReturnAttributes as String] = true
+        q[kSecUseAuthenticationContext as String] = silent
+        let status = SecItemCopyMatching(q as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    func shareIfNeeded(_ data: Data, account: String) {
+        if !existsInSharedGroup(account: account) { _ = write(data, account: account) }
     }
 
     func read(account: String, context: LAContext) -> BiometricSecretRead {
@@ -216,6 +249,8 @@ final class FaceIDBiometricUnlock: NSObject, BiometricUnlock {
         switch read {
         case .data(let data):
             guard let parts = SecretPayload.decode(data) else { return nil }
+            // M1 で預けた項目は本体だけの置き場にある。読めたこの機会に、拡張と共有する置き場へ置き直す(ADR-018)
+            store.shareIfNeeded(data, account: memberId)
             return BiometricSecrets(
                 personalSecretKey: KotlinByteArray(data: parts.personal),
                 adminSignSeed: parts.admin.map { KotlinByteArray(data: $0) }

@@ -641,7 +641,7 @@ personal_x25519_pk ◀─ 管理者署名 ─ member directory
 | 端末鍵 | Secure Enclave の P-256 鍵。`.privateKeyUsage` + `.biometryCurrentSet`。`SecKeyCreateEciesEncryptedData` で包む【仮定:公式確認は S-2】 | Android Keystore(StrongBox が使えれば StrongBox)+ BiometricPrompt、`setInvalidatedByBiometricEnrollment(true)`【仮定】 |
 | 包むもの | 端末秘密 `DS`(32B): `DS` から `crypto_kdf` で (a) personal_sk 用の包み鍵、(b) 端末署名鍵の包み鍵を派生 | 同様 |
 | 生体登録変更 | 鍵が無効化され復号不能 → マスターパスワード + シークレットキーで再登録(Q-14) | 同様 |
-| 拡張との共有 | Keychain アクセスグループ(アプリ + AutoFill 拡張) | — |
+| 拡張との共有 | App Group `group.app.gilkaxa` のコンテナに端末の DB と接続情報を置く。Keychain で共有するのは生体の口だけ(アクセスグループ = App Group の名前)。SK と端末の署名鍵は共有しない。拡張は読み取り専用・生体だけ・通信なし(ADR-018) | — |
 | シークレットキー SK | 端末の Keychain に置く(`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`、生体の制御なし。`KeychainSecretKeyStore`)。置くのは確かめ済みの SK だけ(導入・キットでの新端末登録・復旧の完了時、SK を入力したパスワードでの解錠の成功時)。パスワードでの解錠はマスターパスワードだけを入力する。SK だけでは鍵を開けない(T-04)。RC は置かない(A.2a)(2026-12-05 人間の決定) | 同様【仮定】 |
 | 導入直後の生体 | 導入・キットでの新端末登録・復旧の完了時、生体が使えれば鍵を生体の口に預ける(最初のロックから Face ID で戻れる)(2026-12-05 人間の決定) | 同様【仮定】 |
 

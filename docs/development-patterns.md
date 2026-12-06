@@ -119,6 +119,7 @@
 | 実機の iPhone が実サーバーに `-1200`(`-9802`)でつながらない | SPKI 固定で証明書を受け入れても、ATS が自己署名の証明書を止める。`localhost` の UITest には ATS がかからないので気づけない | `apps/ios/Support/Info.plist` で `ts.net` にだけ例外を付ける(ADR-017)。`AppTransportSecurityTests` が範囲を確かめる |
 | 実機に入れるために Xcode で Team を選ぶと pbxproj に Team ID が入る | Signing & Capabilities の Team はターゲットの設定(pbxproj)に書かれる | Team ID は `apps/ios/Config/Local.xcconfig`(Git 管理外。`Base.xcconfig` が `#include?` で読む)に置く。pbxproj に入ったら `make ios-check` が失敗する |
 | アイテムを保存した直後に iOS の「パスワードを保存しますか?」が出る | 伏せ字の欄(`SecureField`)に入力したまま画面を閉じると、iOS がログインとみなして自分のパスワードアプリへの保存を勧める。`textContentType(.oneTimeCode)` では止まらない(iOS 26 のシミュレータで確認) | カードのセキュリティコードは通常の `TextField` にする(伏せるのは詳細画面)。ログインのパスワード欄で同じことが起きるかは実機で確かめる(H14)。XCUITest が「押せない」で落ちたら、失敗時の画面の階層に `Sheet` が無いかを見る |
+| 実機へのビルドが App Group の署名で失敗する | 本体のエンタイトルメント(`apps/ios/Support/GilKaxa.entitlements`)に App Group がある。プロビジョニングに同じ App Group が要る | Xcode の自動署名で登録する(Signing & Capabilities に App Groups が出る)。シミュレータと CI は Team なしで通る |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約
@@ -130,6 +131,7 @@
 - SK は端末に置く(`Wiring.secretKeys`。iOS は `KeychainSecretKeyStore`、JVM・Loopback はメモリ)。`UnlockGate.unlockWithPassword` は SK が空なら端末の SK を使い、入力された SK で解錠できたらそれを置く。導入・キットでの登録・復旧の完了(`finishOnboarding(enableBiometrics)` など)は SK を置き、指定があれば生体の口にも鍵を預ける。iOS は生体が使えれば `true` を渡す。XCUITest は導入で Face ID が入らないよう、各テストの最初にシミュレータの生体を未登録にする
 - クレジットカード(`CreditCardItem`)の番号の保存値は半角数字だけ(8〜19 桁)。区切りと伏せ字(`•••• 1111`。下 4 桁だけ)は `CardNumber` が表示のたびに作り、保存値に戻さない。Luhn に合わない番号は警告だけで保存は拒まない(`ItemForm.cardNumberLooksMistyped`)。有効期限の保存値は `YYYY-MM`(入力は `MM/YY` も受け、表示は `MM/YY`。`CardExpiry`)
 - 他のアプリからの取り込みは `gkx.app.importer` を通す。橋渡し側(iOS は Swift)は取り込み元の型を中立モデル(`ImportedItem` / `ImportedCredential`)へ写すだけにし、変換・重複まとめ・除外の判断は `ImportPlanner.plan`(純粋関数。同じ入力から同じ計画)に置く。CXF の JSON は解析しない(iOS の受け渡しは OS の型で届く。ファイルからの取り込みは今後)。パスキーは取り込まず再登録の案内に入れる(S-7 と ADR-019 の後に見直す)。扱わない種類・規則に合わない値は黙って捨てず `ImportPlan.excluded` に理由つきで入れる。同じサイト(URL のホスト)で同じユーザー名のログインは新しい方へまとめ、パスワードが違っていたら `MergedGroup.passwordsDiffer` で知らせる。見本とテストは合成の値だけ(実データを入れない)
+- iOS の端末のデータ(`gilkaxa.db`・`account.json`)は App Group `group.app.gilkaxa` のコンテナに置く(自動入力拡張と共有。ADR-018)。M1 の置き場(本体のサンドボックス)からは起動時に `DataDirectoryMigration` が移す(複製 → 照合 → 置き換え → 旧い場所の削除。DB を開く前に呼ぶ)。移せない・App Group が使えないときは旧い場所を使い続ける。拡張と共有する Keychain の項目は生体の口だけ(アクセスグループ = App Group の名前)。SK と端末の署名鍵は共有しない。M1 で預けた生体の口は、次に生体で解錠できたときに共有の置き場へ置き直す(`shareIfNeeded`)
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
