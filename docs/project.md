@@ -44,6 +44,7 @@ make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 5 シナリ�
 make ios-devices         # つながっている実機の UDID
 make ios-spike-s3        # 実機で KDF のベンチ(IOS_DEVICE= IOS_TEAM=)。結果は GKX-S3 の行
 make ios-spike-s2        # 実機で Secure Enclave の包みと無効化(STEP=1|2|3 IOS_DEVICE= IOS_TEAM=)
+make ios-spike-s4        # 実機に入っている Debug ビルドを S-4 の計測の用意で起動(IOS_DEVICE= COUNT=。手順は docs/spikes/S-4.md)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
 make ci-lock-go          # CI 用。go mod tidy
 

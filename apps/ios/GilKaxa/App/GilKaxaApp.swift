@@ -9,13 +9,22 @@ struct GilKaxaApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                #if DEBUG
-                .modifier(LoopbackDebugOverlay()) // `-gkxLoopback 1` のときだけ操作パネルの入口を出す(XCUITest 用)
-                #endif
-                .environmentObject(container)
-                .environmentObject(container.router)
-                .environmentObject(imports)
+            #if DEBUG
+            // `-gkxSpikeS4 <件数>`: S-4 の計測の用意だけを行う(SpikeS4Setup.swift)
+            if let count = DebugLaunch.spikeS4Count { SpikeS4View(count: count) } else { root }
+            #else
+            root
+            #endif
         }
+    }
+
+    private var root: some View {
+        RootView()
+            #if DEBUG
+            .modifier(LoopbackDebugOverlay()) // `-gkxLoopback 1` のときだけ操作パネルの入口を出す(XCUITest 用)
+            #endif
+            .environmentObject(container)
+            .environmentObject(container.router)
+            .environmentObject(imports)
     }
 }

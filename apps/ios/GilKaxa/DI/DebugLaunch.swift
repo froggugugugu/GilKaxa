@@ -8,6 +8,7 @@ import SwiftUI
 /// | -------- | ---- |
 /// | `-gkxLoopback 1` | 通信の代わりにプロセス内の模擬サーバー(`LoopbackServer`)を使う。端末鍵はメモリ、Face ID は本物の口(`FaceIDBiometricUnlock`)。データは起動ごとに新しい一時ディレクトリ。画面の端に操作パネル(`debug.loopback.*`)を出す |
 /// | `-gkxAutoLockSeconds <秒>` | 自動ロックの設定を書く(0 = 背面に移ったらすぐロック。解錠のシナリオ用) |
+/// | `-gkxSpikeS4 <件数>` | S-4 の計測の用意(`SpikeS4Setup.swift`)。合成のログインを計測用の置き場に作る。実データは開かない |
 /// | `-gkxFreshData 1` | 本番の組み立て(実サーバーと通信)のまま、データだけを起動ごとに新しい一時ディレクトリに置く(実サーバーの XCUITest 用) |
 ///
 /// `LoopbackServer` は端末署名を検証しない模擬なので、ここ以外(本番の経路)から作らない。
@@ -21,6 +22,9 @@ enum DebugLaunch {
     /// 起動引数に応じた組み立て。どちらも無ければ nil(本番と同じ組み立て)。
     @MainActor static func stageFactory() -> StageFactory? {
         applyAutoLockArgument()
+        // S-4 の計測の用意(`-gkxSpikeS4 <件数>`。SpikeS4Setup.swift)。指定が無い普通の起動では、残っている計測用のデータを片付ける
+        if spikeS4Count != nil { return idleStageFactory }
+        SpikeS4Setup.cleanUp()
         if let harness = loopback {
             let server = harness.server
             return .make(dataDirectory: newDataDirectory("app")) { dir in
