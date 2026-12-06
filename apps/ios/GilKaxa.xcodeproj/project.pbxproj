@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A10000000000000000000035 /* GilKaxaAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000029 /* GilKaxaAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		A10000000000000000000001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -21,13 +25,35 @@
 			remoteGlobalIDString = A10000000000000000000003;
 			remoteInfo = GilKaxa;
 		};
+		A10000000000000000000032 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1000000000000000000002E;
+			remoteInfo = GilKaxaAutoFill;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A10000000000000000000034 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000000000000000000035 /* GilKaxaAutoFill.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000005 /* GilKaxa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GilKaxa.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000006 /* GilKaxaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000007 /* GilKaxaUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000027 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		A10000000000000000000029 /* GilKaxaAutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GilKaxaAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -44,6 +70,11 @@
 		A1000000000000000000000A /* UITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = UITests;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000002A /* AutoFill */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AutoFill;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -70,6 +101,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000000002C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -77,6 +115,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000008 /* GilKaxa */,
+				A1000000000000000000002A /* AutoFill */,
 				A10000000000000000000009 /* Tests */,
 				A1000000000000000000000A /* UITests */,
 				A10000000000000000000028 /* Config */,
@@ -90,6 +129,7 @@
 				A10000000000000000000005 /* GilKaxa.app */,
 				A10000000000000000000006 /* GilKaxaTests.xctest */,
 				A10000000000000000000007 /* GilKaxaUITests.xctest */,
+				A10000000000000000000029 /* GilKaxaAutoFill.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -113,10 +153,12 @@
 				A10000000000000000000012 /* Sources */,
 				A1000000000000000000000B /* Frameworks */,
 				A10000000000000000000013 /* Resources */,
+				A10000000000000000000034 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A10000000000000000000033 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000008 /* GilKaxa */,
@@ -174,6 +216,28 @@
 			productReference = A10000000000000000000007 /* GilKaxaUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		A1000000000000000000002E /* GilKaxaAutoFill */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000002F /* Build configuration list for PBXNativeTarget "GilKaxaAutoFill" */;
+			buildPhases = (
+				A1000000000000000000002B /* Sources */,
+				A1000000000000000000002C /* Frameworks */,
+				A1000000000000000000002D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1000000000000000000002A /* AutoFill */,
+			);
+			name = GilKaxaAutoFill;
+			packageProductDependencies = (
+			);
+			productName = GilKaxaAutoFill;
+			productReference = A10000000000000000000029 /* GilKaxaAutoFill.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -210,6 +274,7 @@
 				A10000000000000000000003 /* GilKaxa */,
 				A10000000000000000000015 /* GilKaxaTests */,
 				A1000000000000000000001A /* GilKaxaUITests */,
+				A1000000000000000000002E /* GilKaxaAutoFill */,
 			);
 		};
 /* End PBXProject section */
@@ -230,6 +295,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A1000000000000000000001D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000002D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -282,6 +354,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000000002B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -294,6 +373,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000003 /* GilKaxa */;
 			targetProxy = A10000000000000000000004 /* PBXContainerItemProxy */;
+		};
+		A10000000000000000000033 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1000000000000000000002E /* GilKaxaAutoFill */;
+			targetProxy = A10000000000000000000032 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -523,6 +607,50 @@
 			};
 			name = Release;
 		};
+		A10000000000000000000030 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Support/AutoFill.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Support/AutoFill-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID でパスワード保管庫を解錠します。";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		A10000000000000000000031 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Support/AutoFill.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Support/AutoFill-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Face ID でパスワード保管庫を解錠します。";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -558,6 +686,15 @@
 			buildConfigurations = (
 				A1000000000000000000001F /* Debug */,
 				A10000000000000000000020 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000000000000000000002F /* Build configuration list for PBXNativeTarget "GilKaxaAutoFill" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000030 /* Debug */,
+				A10000000000000000000031 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -7,7 +7,7 @@ GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成
 - **サーバー** `server/`(Go 1.26、単一バイナリ `gilkaxad`)。SQLite に暗号文だけを保存する同期サーバー。Tailscale 上でだけ待ち受ける
 - **共通部** `shared/`(Kotlin Multiplatform、JVM と iOS)。暗号コア・ドメイン・同期・ローカル DB
 
-- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
+- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。自動入力拡張 `apps/ios/AutoFill/`(ターゲット `GilKaxaAutoFill`。本体に同梱。いまは案内だけを出す足場)。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
 
 契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。
 
@@ -38,7 +38,7 @@ make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻
 make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
-make ios-check           # apps/ios のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査
+make ios-check           # apps/ios(本体と自動入力拡張)のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査
 make ios-uitest          # XCUITest(Loopback の 6 シナリオ)
 make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 5 シナリオ(導入・CRUD・オフライン復帰・キットで新端末登録・パスワード忘却の復旧。Docker が無ければ Skip。GKX_UITEST_ONLY で絞れる)
 make ios-devices         # つながっている実機の UDID

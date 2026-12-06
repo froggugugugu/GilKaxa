@@ -120,6 +120,7 @@
 | 実機に入れるために Xcode で Team を選ぶと pbxproj に Team ID が入る | Signing & Capabilities の Team はターゲットの設定(pbxproj)に書かれる | Team ID は `apps/ios/Config/Local.xcconfig`(Git 管理外。`Base.xcconfig` が `#include?` で読む)に置く。pbxproj に入ったら `make ios-check` が失敗する |
 | アイテムを保存した直後に iOS の「パスワードを保存しますか?」が出る | 伏せ字の欄(`SecureField`)に入力したまま画面を閉じると、iOS がログインとみなして自分のパスワードアプリへの保存を勧める。`textContentType(.oneTimeCode)` では止まらない(iOS 26 のシミュレータで確認) | カードのセキュリティコードは通常の `TextField` にする(伏せるのは詳細画面)。ログインのパスワード欄で同じことが起きるかは実機で確かめる(H14)。XCUITest が「押せない」で落ちたら、失敗時の画面の階層に `Sheet` が無いかを見る |
 | 実機へのビルドが App Group の署名で失敗する | 本体のエンタイトルメント(`apps/ios/Support/GilKaxa.entitlements`)に App Group がある。プロビジョニングに同じ App Group が要る | Xcode の自動署名で登録する(Signing & Capabilities に App Groups が出る)。シミュレータと CI は Team なしで通る |
+| 拡張が OS に登録されたかをシミュレータで確かめたい | 設定アプリを開かなくても分かる | `xcrun simctl install` の後に `xcrun simctl spawn <端末> pluginkit -m -p com.apple.authentication-services-credential-provider-ui`。`app.gilkaxa.ios.autofill` が出れば登録済み |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約
