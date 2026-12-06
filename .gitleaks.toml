@@ -8,6 +8,7 @@ description = "公開のテストベクタ・テスト用の固定値・libsodiu
 paths = [
   '''^protocol/vectors/''',
   '''/commonTest/''',
+  '''/(jvm|ios)Test/''',  # Kotlin のテストの固定値(2026-12-06: 取り込みの変異テストの合成の otpauth 文字列が generic-api-key に当たった。RFC 6238 の公開の値)
   '''^apps/ios/(Tests|UITests)/''',  # iOS のテストの固定値(2026-12-05: 仮のシークレットキー表記が generic-api-key に当たった)
   '''_test\.go$''',
   '''(^|/)build-libsodium\.sh$''',
