@@ -12,6 +12,8 @@ struct CredentialIdentity: Equatable {
     let recordId: String
     let site: String
     let username: String
+    /// ワンタイムコードの設定があるか(コードの欄の候補にも載せる。iOS 18 以降)。
+    var hasOneTimeCode = false
 }
 
 /// OS の候補ストアの口(テストでは差し替える)。
@@ -27,11 +29,20 @@ struct SystemCredentialIdentityStore: CredentialIdentityStoring {
     func isEnabled() async -> Bool { await ASCredentialIdentityStore.shared.state().isEnabled }
 
     func replaceAll(_ identities: [CredentialIdentity]) async -> Bool {
-        let list: [any ASCredentialIdentity] = identities.map {
+        var list: [any ASCredentialIdentity] = identities.map {
             ASPasswordCredentialIdentity(
                 serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0.site, type: .URL),
                 user: $0.username, recordIdentifier: $0.recordId
             )
+        }
+        if #available(iOS 18.0, *) {
+            // コードの欄の候補(FR-016)。預けるのはサイトと表示用の名前だけで、コードの設定は預けない
+            list += identities.filter(\.hasOneTimeCode).map {
+                ASOneTimeCodeCredentialIdentity(
+                    serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0.site, type: .URL),
+                    label: $0.username.isEmpty ? $0.site : $0.username, recordIdentifier: $0.recordId
+                )
+            }
         }
         do {
             try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(list)
@@ -86,6 +97,6 @@ final class CredentialIdentitySync {
 extension UnlockedVault {
     /// OS の候補ストアに載せる一覧(Kotlin が決める)。
     var credentialIdentities: [CredentialIdentity] {
-        autoFillIdentities().map { CredentialIdentity(recordId: $0.recordId, site: $0.site, username: $0.username) }
+        autoFillIdentities().map { CredentialIdentity(recordId: $0.recordId, site: $0.site, username: $0.username, hasOneTimeCode: $0.hasOneTimeCode) }
     }
 }

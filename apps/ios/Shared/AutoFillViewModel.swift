@@ -11,6 +11,8 @@ struct AutoFillCandidateModel: Identifiable, Equatable {
     let username: String
     let url: String
     let matchesSite: Bool
+    /// ワンタイムコードの設定があるか(コードの欄の一覧に出す。FR-016)。
+    var hasOneTimeCode = false
     var id: String { vaultId + "/" + itemId }
 }
 
@@ -20,11 +22,28 @@ struct AutoFillValue: Equatable {
     let password: String
 }
 
+/// 拡張が何を求められているか。
+enum AutoFillKind: Equatable {
+    /// ユーザー名とパスワード。
+    case password
+    /// ワンタイムコード(コードの欄。iOS 18 以降)。
+    case oneTimeCode
+}
+
+/// 拡張が OS に返すもの。
+enum AutoFillOutput: Equatable {
+    case password(AutoFillValue)
+    case oneTimeCode(String)
+}
+
 /// 生体で開いた後の読み取り(Kotlin の `AutoFillSession`)。
 protocol AutoFillVault: AnyObject {
     func candidates(for sites: [String]) -> [AutoFillCandidateModel]
     func value(vaultId: String, itemId: String) -> AutoFillValue?
     func value(recordId: String) -> AutoFillValue?
+    /// いまのワンタイムコード(計算は Kotlin)。設定が無ければ nil。
+    func oneTimeCode(vaultId: String, itemId: String) -> String?
+    func oneTimeCode(recordId: String) -> String?
     /// 本体が最後に同期できた時刻(まだ同期していなければ nil)。拡張は同期しない。
     var lastSyncedAt: Date? { get }
     func close()
@@ -63,6 +82,9 @@ final class AutoFillViewModel: ObservableObject {
     /// 本体が最後に同期できた時刻(候補がいつの時点のものか)。
     @Published private(set) var lastSyncedAt: Date?
 
+    /// 何を求められているか(呼び出しの入口で決まる)。コードの欄では、コードの設定があるログインだけを出す。
+    @Published private(set) var kind: AutoFillKind = .password
+
     private let backend: AutoFillBackend
     private var vault: AutoFillVault?
     private var unlocking = false
@@ -70,14 +92,16 @@ final class AutoFillViewModel: ObservableObject {
     init(backend: AutoFillBackend) { self.backend = backend }
 
     /// 一覧の入口: 生体で開いて、開いているサイトの候補を先頭に並べる。
-    func unlock(sites: [String]) async {
+    func unlock(sites: [String], kind: AutoFillKind = .password) async {
         guard vault == nil, !unlocking else { return }
         unlocking = true
         defer { unlocking = false }
+        self.kind = kind
         switch await backend.unlock() {
         case .unlocked(let v):
             vault = v
-            candidates = v.candidates(for: sites)
+            let all = v.candidates(for: sites)
+            candidates = kind == .oneTimeCode ? all.filter(\.hasOneTimeCode) : all
             lastSyncedAt = v.lastSyncedAt
             state = .list
         case .needsApp: state = .needsApp
@@ -85,18 +109,24 @@ final class AutoFillViewModel: ObservableObject {
         }
     }
 
-    /// 候補を選んだとき。生体が通っていなければ nil。
-    func select(_ candidate: AutoFillCandidateModel) -> AutoFillValue? {
+    /// 候補を選んだとき。生体が通っていなければ nil。コードの欄ではコードだけを返す(パスワードは取り出さない)。
+    func select(_ candidate: AutoFillCandidateModel) -> AutoFillOutput? {
         guard state == .list else { return nil }
-        return vault?.value(vaultId: candidate.vaultId, itemId: candidate.itemId)
+        switch kind {
+        case .password: return vault?.value(vaultId: candidate.vaultId, itemId: candidate.itemId).map(AutoFillOutput.password)
+        case .oneTimeCode: return vault?.oneTimeCode(vaultId: candidate.vaultId, itemId: candidate.itemId).map(AutoFillOutput.oneTimeCode)
+        }
     }
 
     /// QuickType バーの候補が選ばれたとき: 生体で開いて、その 1 件の値だけを返す。開けない・見つからないときは nil
     ///(`state` が理由。`needsApp` / `retry`、見つからなければ一覧へ)。
-    func provide(recordId: String, sites: [String]) async -> AutoFillValue? {
-        await unlock(sites: sites)
+    func provide(recordId: String, sites: [String], kind: AutoFillKind = .password) async -> AutoFillOutput? {
+        await unlock(sites: sites, kind: kind)
         guard state == .list else { return nil }
-        return vault?.value(recordId: recordId)
+        switch kind {
+        case .password: return vault?.value(recordId: recordId).map(AutoFillOutput.password)
+        case .oneTimeCode: return vault?.oneTimeCode(recordId: recordId).map(AutoFillOutput.oneTimeCode)
+        }
     }
 
     /// 検索の絞り込み(名前・ユーザー名・URL。空白区切りの語をすべて含む)。開いているサイトの候補が先頭のまま。

@@ -390,6 +390,8 @@ class AppFactoryTest {
         assertTrue(identities.all { it.username == "hanako" })
         assertEquals(identities.map { it.recordId }.sorted(), identities.map { it.recordId })
         val bankRecord = identities.single { it.site.contains("bank") }.recordId
+        // ワンタイムコードの設定があるかだけを載せる(設定の中身は載せない)
+        assertEquals(listOf(true, false), identities.sortedBy { it.site }.map { it.hasOneTimeCode })
         assertEquals(AutoFillIdentity.recordId(personal, bank), bankRecord)
         vault.lock()
         assertTrue(vault.autoFillIdentities().isEmpty())
@@ -424,6 +426,14 @@ class AppFactoryTest {
         assertEquals("bank-pw", assertNotNull(session.credential(bankRecord)).password)
         for (bad in listOf("", "x", "$personal/", "$personal/$bank/extra", "../$bank", "$personal/${bank.uppercase()}")) assertNull(session.credential(bad), bad)
         assertNull(assertNotNull(session.credential(personal, forBank[2].itemId)).totpCode)
+        // ワンタイムコードだけを引く(コードの欄への入力)。設定が無いログイン・形が違う識別子は null
+        assertEquals(listOf(true, false, false), forBank.map { it.hasOneTimeCode })
+        // 時刻で変わるので形だけを見る(値は OtpVectorsTest と TotpTest)
+        for (code in listOf(session.oneTimeCode(bankRecord), session.oneTimeCode(personal, bank))) {
+            assertTrue(assertNotNull(code).let { it.length == 6 && it.all(Char::isDigit) })
+        }
+        assertNull(session.oneTimeCode(personal, forBank[2].itemId))
+        assertNull(session.oneTimeCode("$personal/"))
         // メモは値を返さない
         assertNull(session.candidates(emptyList()).firstOrNull { it.name == "メモ" })
 
@@ -432,6 +442,7 @@ class AppFactoryTest {
         assertTrue(secrets.personalSecretKey.all { it == 0.toByte() })
         assertTrue(session.candidates(listOf("https://bank.example")).isEmpty())
         assertNull(session.credential(personal, bank))
+        assertNull(session.oneTimeCode(bankRecord))
         reader.close()
 
         // 拡張は何も書いていない: 本体を開き直すと、送信待ちは空のまま・アイテムは 4 件のまま

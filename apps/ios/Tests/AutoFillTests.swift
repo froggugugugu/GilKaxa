@@ -12,6 +12,9 @@ private final class StubAutoFillVault: AutoFillVault {
     func candidates(for sites: [String]) -> [AutoFillCandidateModel] { askedSites.append(sites); return list }
     func value(vaultId: String, itemId: String) -> AutoFillValue? { values[vaultId + "/" + itemId] }
     func value(recordId: String) -> AutoFillValue? { values[recordId] }
+    var codes: [String: String] = [:]
+    func oneTimeCode(vaultId: String, itemId: String) -> String? { codes[vaultId + "/" + itemId] }
+    func oneTimeCode(recordId: String) -> String? { codes[recordId] }
     func close() { closed += 1 }
 }
 
@@ -45,8 +48,8 @@ private final class DictionaryStore: BiometricSecretStore {
 /// 自動入力拡張の画面の状態(T111)。生体が通るまで候補も値も出さない。
 @MainActor
 final class AutoFillViewModelTests: XCTestCase {
-    private func candidate(_ item: String, _ name: String, user: String = "hanako", url: String = "https://bank.example", matches: Bool) -> AutoFillCandidateModel {
-        AutoFillCandidateModel(vaultId: "v", itemId: item, name: name, username: user, url: url, matchesSite: matches)
+    private func candidate(_ item: String, _ name: String, user: String = "hanako", url: String = "https://bank.example", matches: Bool, code: Bool = false) -> AutoFillCandidateModel {
+        AutoFillCandidateModel(vaultId: "v", itemId: item, name: name, username: user, url: url, matchesSite: matches, hasOneTimeCode: code)
     }
 
     func testUnlockShowsCandidatesAndSelectionReturnsTheValue() async {
@@ -62,7 +65,7 @@ final class AutoFillViewModelTests: XCTestCase {
         XCTAssertTrue(m.syncNote.contains("まだ同期していません"))
         XCTAssertEqual(m.matching.map(\.name), ["銀行"])
         XCTAssertEqual(m.others.map(\.name), ["通販"])
-        XCTAssertEqual(m.select(vault.list[0]), AutoFillValue(username: "hanako", password: "pw"))
+        XCTAssertEqual(m.select(vault.list[0]), .password(AutoFillValue(username: "hanako", password: "pw")))
         XCTAssertNil(m.select(vault.list[1]), "開けないアイテムは値なし")
         // 検索(名前・ユーザー名・URL)
         m.query = "taro"
@@ -106,13 +109,46 @@ final class AutoFillViewModelTests: XCTestCase {
         XCTAssertEqual(backend.calls, 2, "開いた後は生体を求め直さない")
     }
 
+    /// コードの欄(FR-016): コードの設定があるログインだけを出し、返すのはコードだけ(パスワードは取り出さない)。
+    func testOneTimeCodeListShowsOnlyLoginsWithCodeAndReturnsOnlyTheCode() async {
+        let vault = StubAutoFillVault()
+        vault.list = [candidate("1", "銀行", matches: true, code: true), candidate("2", "通販", matches: false)]
+        vault.values["v/1"] = AutoFillValue(username: "hanako", password: "pw")
+        vault.codes["v/1"] = "123456"
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        await m.unlock(sites: ["https://bank.example"], kind: .oneTimeCode)
+        XCTAssertEqual(m.kind, .oneTimeCode)
+        XCTAssertEqual(m.candidates.map(\.name), ["銀行"])
+        XCTAssertEqual(m.select(vault.list[0]), .oneTimeCode("123456"))
+        XCTAssertNil(m.select(vault.list[1]), "コードの設定が無いログインは何も返さない")
+        m.close()
+        XCTAssertNil(m.select(vault.list[0]))
+    }
+
+    func testProvideOneTimeCodeNeedsBiometricsAndReturnsOnlyTheRequestedCode() async {
+        let vault = StubAutoFillVault()
+        vault.list = [candidate("1", "銀行", matches: true, code: true)]
+        vault.codes["v/1"] = "654321"
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        let found = await m.provide(recordId: "v/1", sites: ["https://bank.example"], kind: .oneTimeCode)
+        XCTAssertEqual(found, .oneTimeCode("654321"))
+        let missing = await m.provide(recordId: "v/9", sites: ["https://bank.example"], kind: .oneTimeCode)
+        XCTAssertNil(missing)
+        XCTAssertEqual(m.state, .list)
+        for result in [AutoFillUnlockResult.cancelled, .failed, .needsApp] {
+            let locked = AutoFillViewModel(backend: StubAutoFillBackend(result))
+            let v = await locked.provide(recordId: "v/1", sites: [], kind: .oneTimeCode)
+            XCTAssertNil(v)
+        }
+    }
+
     func testProvideReturnsOnlyTheRequestedRecord() async {
         let vault = StubAutoFillVault()
         vault.list = [candidate("1", "銀行", matches: true)]
         vault.values["v/1"] = AutoFillValue(username: "hanako", password: "pw")
         let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
         let found = await m.provide(recordId: "v/1", sites: ["https://bank.example"])
-        XCTAssertEqual(found, AutoFillValue(username: "hanako", password: "pw"))
+        XCTAssertEqual(found, .password(AutoFillValue(username: "hanako", password: "pw")))
         // 見つからない識別子(削除された候補など): 値は返さず、一覧を見せる
         let missing = await m.provide(recordId: "v/9", sites: ["https://bank.example"])
         XCTAssertNil(missing)

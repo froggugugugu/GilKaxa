@@ -560,7 +560,7 @@ class UnlockedVault internal constructor(
         items.list().mapNotNull { v ->
             val login = v.content as? LoginItem ?: return@mapNotNull null
             val url = login.url?.takeIf { UrlMatch.parse(it) != null } ?: return@mapNotNull null
-            AutoFillIdentity(AutoFillIdentity.recordId(v.vaultId, v.itemId), url, login.username)
+            AutoFillIdentity(AutoFillIdentity.recordId(v.vaultId, v.itemId), url, login.username, login.hasOneTimeCode())
         }.sortedBy { it.recordId }
     }
 

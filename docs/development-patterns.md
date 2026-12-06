@@ -34,7 +34,7 @@
 - 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
 - 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
 - 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
-- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。`-gkxSpikeS4 <件数>` は S-4 の計測の用意(合成のログインを App Group の `GilKaxa-S4` に作る。そのあいだ DEBUG の拡張はそこを読む。本体を普通に起動すると片付く。`docs/spikes/S-4.md`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
 
 ---
 
@@ -137,6 +137,7 @@
 - iOS の端末のデータ(`gilkaxa.db`・`account.json`)は App Group `group.app.gilkaxa` のコンテナに置く(自動入力拡張と共有。ADR-018)。M1 の置き場(本体のサンドボックス)からは起動時に `DataDirectoryMigration` が移す(複製 → 照合 → 置き換え → 旧い場所の削除。DB を開く前に呼ぶ)。移せない・App Group が使えないときは旧い場所を使い続ける。拡張と共有する Keychain の項目は生体の口だけ(アクセスグループ = App Group の名前)。SK と端末の署名鍵は共有しない。M1 で預けた生体の口は、次に生体で解錠できたときに共有の置き場へ置き直す(`shareIfNeeded`)
 - 自動入力の照合は `gkx.domain.UrlMatch.matches(保存した URL, 開いているサイト)` だけで決める(Swift で比べない)。ホストの一致か、開いている側が保存した側の下位ドメイン。区切りは `.`、IP とラベル 1 つのホストは完全一致、保存が `https` で開いているのが `http` なら出さない。公開サフィックスの一覧は使わない
 - 自動入力拡張は `gkx.app.wiring.AutoFillReader.open(置き場)` → 生体の口から読んだ個人秘密鍵で `unlock` → `AutoFillSession`(候補の一覧と、選ばれた 1 件の値)だけを使う。DB は `LocalDb.openExisting`(作成・移行・書き込みなし。版が違えば開かない)で開き、同期もしない。使い終わったら `close`(鍵をゼロ化)。QuickType バーの候補は、本体が OS の候補ストアへ預ける(`CredentialIdentitySync`。載せる一覧は `UnlockedVault.autoFillIdentities` = URL のあるログインのサイトとユーザー名。パスワードは預けない)。解錠中に同期の状態が変わるたびにそろえ、ロックでは消さず、未導入・端末鍵なし・端末の無効化で全部消す。拡張へは `recordId`(保管庫 ID/アイテム ID)が戻り、`AutoFillSession.credential(recordId)` で引く
+- ワンタイムコードの自動入力(FR-016。iOS 18 以降の API。拡張の Info.plist の `ProvidesOneTimeCodes`)は、パスワードと同じ経路を通る: コードの欄では `prepareOneTimeCodeCredentialList` → 生体 → コードの設定があるログインだけの一覧 → `AutoFillSession.oneTimeCode`(計算は Kotlin。パスワードは取り出さない)→ `completeOneTimeCodeRequest`。OS の候補ストアには、コードの設定があるログインを `ASOneTimeCodeCredentialIdentity` でも預ける(サイトと表示名だけ。設定の中身は預けない)。iOS 17 にはコードの欄の入口が無い(代わりの手段は入れていない)
 - パスキー(`PasskeyItem`。ADR-019)の秘密鍵は PKCS#8 の DER で、アイテムの JSON には標準の Base64 で入れる。保存できるのは `Pkcs8P256.looksValid`(形だけの検査。暗号の計算はしない)に通る鍵だけ。画面向けの `ItemForm` は種類 `PASSKEY` で名前・サイト・ユーザー名だけを持ち、秘密鍵を運ばない(Swift に渡さない)。そのため `ItemForm` からは保存できず(`validate` が `kind` の違反を返す)、iOS の詳細画面は編集を出さない。削除のときは「サイトの設定でも削除してください」と案内する
 - 拡張の画面(`apps/ios/AutoFill`)は、呼ばれるたびに生体を求め、生体が通るまで候補も値も出さない。QuickType バーの候補が選ばれたときも「画面が要る」と答えてから生体を通す(`provideCredentialWithoutUserInteraction` では値を返さない)。開けない理由(未導入・本体で未解錠・生体が使えない・生体の登録の変更・DB の版が違う)はまとめて「GilKaxa を開いて解錠してください」に倒す。画面を閉じるときに鍵をゼロ化する
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。

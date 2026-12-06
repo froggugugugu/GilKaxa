@@ -35,8 +35,9 @@ sealed interface AutoFillOpenResult {
 /**
  * OS の候補ストアに載せる 1 件(サイトとユーザー名。パスワードは含まない)。QuickType バーの候補になる(FR-019。Q-M2-3)。
  * [recordId] は拡張へ戻ってくる識別子で、[AutoFillSession.credential] に渡す。
+ * [hasOneTimeCode] はワンタイムコードの設定があるか(コードの欄の候補にも載せる。FR-016)。設定の中身は含まない。
  */
-class AutoFillIdentity(val recordId: String, val site: String, val username: String) {
+class AutoFillIdentity(val recordId: String, val site: String, val username: String, val hasOneTimeCode: Boolean) {
     override fun toString(): String = "AutoFillIdentity($recordId)"
 
     companion object {
@@ -53,8 +54,16 @@ class AutoFillIdentity(val recordId: String, val site: String, val username: Str
     }
 }
 
-/** 候補の 1 件(秘密は含まない)。[matchesSite] は開いているサイトの候補か。 */
-class AutoFillCandidate(val vaultId: String, val itemId: String, val name: String, val username: String, val url: String, val matchesSite: Boolean) {
+/** 候補の 1 件(秘密は含まない)。[matchesSite] は開いているサイトの候補か。[hasOneTimeCode] はワンタイムコードの設定があるか。 */
+class AutoFillCandidate(
+    val vaultId: String,
+    val itemId: String,
+    val name: String,
+    val username: String,
+    val url: String,
+    val matchesSite: Boolean,
+    val hasOneTimeCode: Boolean,
+) {
     override fun toString(): String = "AutoFillCandidate($vaultId/$itemId, matchesSite=$matchesSite)"
 }
 
@@ -161,7 +170,7 @@ class AutoFillSession internal constructor(
             val login = v.content as? LoginItem ?: continue
             val url = login.url ?: ""
             val matches = url.isNotEmpty() && serviceIdentifiers.any { UrlMatch.matches(url, it) }
-            out += AutoFillCandidate(v.vaultId, v.itemId, login.name, login.username, url, matches)
+            out += AutoFillCandidate(v.vaultId, v.itemId, login.name, login.username, url, matches, login.hasOneTimeCode())
         }
         return out.sortedWith(compareByDescending<AutoFillCandidate> { it.matchesSite }.thenBy { it.name }.thenBy { it.username }.thenBy { it.itemId })
     }
@@ -182,6 +191,27 @@ class AutoFillSession internal constructor(
     fun credential(recordId: String): AutoFillCredential? =
         AutoFillIdentity.parse(recordId)?.let { (vaultId, itemId) -> credential(vaultId, itemId) }
 
+    /**
+     * 選ばれた 1 件の、いまのワンタイムコード(コードの欄への入力。FR-016)。パスワードは取り出さない。
+     * 無い・削除済み・開けない・ログインでない・コードの設定が無い(読めない)・閉じた後は null。
+     */
+    fun oneTimeCode(vaultId: String, itemId: String): String? {
+        val view = try {
+            items.get(vaultId, itemId)
+        } catch (e: SessionLockedException) {
+            return null
+        }
+        val login = view?.content as? LoginItem ?: return null
+        return login.totp?.let(TotpUri::parse)?.code(clock.nowEpochMillis() / 1000)
+    }
+
+    /** OS の候補から選ばれた 1 件([AutoFillIdentity.recordId])のワンタイムコード。形が違う識別子は null。 */
+    fun oneTimeCode(recordId: String): String? =
+        AutoFillIdentity.parse(recordId)?.let { (vaultId, itemId) -> oneTimeCode(vaultId, itemId) }
+
     /** 鍵をゼロ化する。何度呼んでもよい。 */
     fun close() = session.lock()
 }
+
+/** ワンタイムコードの設定があり、読めるか。 */
+internal fun LoginItem.hasOneTimeCode(): Boolean = totp?.let(TotpUri::parse) != null

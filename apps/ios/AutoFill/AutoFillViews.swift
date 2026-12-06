@@ -7,7 +7,9 @@ struct AutoFillRootView: View {
     let sites: [String]
     /// QuickType バーの候補から来たときの識別子(一覧から来たときは nil)。
     let recordId: String?
-    let onFill: (AutoFillValue) -> Void
+    /// 何を求められているか(パスワードか、ワンタイムコードか)。
+    var kind: AutoFillKind = .password
+    let onFill: (AutoFillOutput) -> Void
     let onCancel: () -> Void
 
     var body: some View {
@@ -27,9 +29,9 @@ struct AutoFillRootView: View {
     private func start() async {
         if let recordId {
             // 選ばれた 1 件が見つかればそのまま入力する。見つからなければ(削除された候補など)一覧を見せる
-            if let value = await model.provide(recordId: recordId, sites: sites) { onFill(value) }
+            if let value = await model.provide(recordId: recordId, sites: sites, kind: kind) { onFill(value) }
         } else {
-            await model.unlock(sites: sites)
+            await model.unlock(sites: sites, kind: kind)
         }
     }
 
@@ -57,7 +59,7 @@ struct AutoFillRootView: View {
     private var list: some View {
         List {
             if model.filtered.isEmpty {
-                Text(model.candidates.isEmpty ? "ログインがありません" : "一致するログインがありません")
+                Text(model.candidates.isEmpty ? (kind == .oneTimeCode ? "ワンタイムコードを設定したログインがありません" : "ログインがありません") : "一致するログインがありません")
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("autofill.empty")
             }
@@ -70,6 +72,9 @@ struct AutoFillRootView: View {
             Section {} footer: {
                 Text(model.syncNote).accessibilityIdentifier("autofill.syncNote")
             }
+            #if DEBUG
+            if SpikeS4.isActive { SpikeS4Section(model: model) }
+            #endif
         }
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "名前・ユーザー名・URL")
     }
@@ -128,3 +133,40 @@ struct AutoFillConfiguredView: View {
         }
     }
 }
+
+#if DEBUG
+/// S-4 の計測値(`docs/spikes/S-4.md`)。計測用の置き場があるあいだだけ一覧の下に出す。件数・時間・メモリだけで、秘密は出ない。
+private struct SpikeS4Section: View {
+    @ObservedObject var model: AutoFillViewModel
+    @State private var rows: [(String, String)] = []
+
+    var body: some View {
+        Section {
+            ForEach(rows, id: \.0) { row in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.0).font(.caption).foregroundStyle(.secondary)
+                    Text(row.1).font(.footnote.monospacedDigit())
+                }
+            }
+            Button("測り直す(検索を含む)") { measure() }
+        } header: {
+            Text("S-4 計測(合成のログイン)")
+        } footer: {
+            Text("計測用の合成データを表示しています。GilKaxa のアプリを普通に開くと、実データに戻ります。")
+        }
+        .task { measure() }
+    }
+
+    /// 検索の絞り込み(全件に対する 1 回)の時間を足して、表示を更新する。
+    private func measure() {
+        let recorder = SpikeS4.Recorder.shared
+        let before = model.query
+        model.query = "site 1999 hanako"
+        let hits = recorder.time("検索の絞り込み(全件に 1 回)") { model.filtered.count }
+        model.query = before
+        recorder.set("検索の一致", "\(hits) 件")
+        recorder.memory("検索の後")
+        rows = recorder.snapshot
+    }
+}
+#endif
