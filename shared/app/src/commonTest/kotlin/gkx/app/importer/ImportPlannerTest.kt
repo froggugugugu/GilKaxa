@@ -170,6 +170,45 @@ class ImportPlannerTest {
     }
 
     @Test
+    fun exactDuplicatesMergeForAnyKind() {
+        val p = plan(
+            item("Wi-Fi", Note("ルーターの裏")), item("Wi-Fi", Note("ルーターの裏")),
+            item("c", Card("4111111111111111", "", "", "")), item("c", Card("4111 1111 1111 1111", "", "", "")),
+            item("x", Password("", "p", listOf("https://a.example"))), item("x", Password("", "p", listOf("https://a.example"))),
+            item("Wi-Fi", Note("別の内容")),
+        )
+        assertEquals(listOf("Wi-Fi", "c", "x", "Wi-Fi"), p.items.map { it.content.name })
+        assertEquals(listOf(0 to listOf(1), 2 to listOf(3), 4 to listOf(5)), p.merged.map { it.kept to it.dropped })
+        assertTrue(p.merged.none { it.passwordsDiffer })
+    }
+
+    @Test
+    fun itemsAlreadyInTheVaultAreNotImportedAgain() {
+        val existing = listOf(
+            ExistingItem("id-bank", LoginItem("銀行", "hanako", "vault-pw", "https://bank.example")),
+            ExistingItem("id-note", SecureNoteItem("Wi-Fi", "ルーターの裏")),
+            ExistingItem("id-bank-2", LoginItem("銀行(古い)", "hanako", "x", "https://bank.example")),
+        )
+        val input = listOf(
+            login("Bank", "hanako", "vault-pw", "https://BANK.example/login"),
+            login("Bank 2", "taro", "t", "https://bank.example"),
+            item("Wi-Fi", Note("ルーターの裏")),
+            item("Wi-Fi", Note("別の内容")),
+            login("Bank 3", "hanako", "different", "bank.example"),
+        )
+        val p = assertIs<ImportPlanResult.Planned>(ImportPlanner.plan(input, existing)).plan
+        assertEquals(listOf("Bank 2", "Wi-Fi"), p.items.map { it.content.name })
+        // 入力の中の重複は先にまとまり(Bank と Bank 3)、まとめた 1 件が保管庫の先頭の一致と照合される
+        assertEquals(listOf(Triple(listOf(0, 4), "id-bank", false), Triple(listOf(2), "id-note", false)), p.alreadyPresent.map { Triple(it.sources, it.existingItemId, it.passwordsDiffer) })
+        // 保管庫と違うパスワードだけが来たとき
+        val q = assertIs<ImportPlanResult.Planned>(ImportPlanner.plan(listOf(login("Bank", "hanako", "different", "bank.example")), existing)).plan
+        assertTrue(q.items.isEmpty())
+        assertTrue(q.alreadyPresent.single().passwordsDiffer)
+        // 保管庫が空なら従来どおり
+        assertTrue(plan(*input.toTypedArray()).alreadyPresent.isEmpty())
+    }
+
+    @Test
     fun hostExtraction() {
         val cases = mapOf(
             "https://Example.com/login" to "example.com", "example.com" to "example.com", "http://user:pw@a.example:8080/x" to "a.example",

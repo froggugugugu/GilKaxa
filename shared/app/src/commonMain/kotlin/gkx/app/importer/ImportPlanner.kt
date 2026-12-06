@@ -22,6 +22,19 @@ class MergedGroup(val kept: Int, val dropped: List<Int>, val passwordsDiffer: Bo
     override fun toString(): String = "MergedGroup(kept=$kept, dropped=$dropped, passwordsDiffer=$passwordsDiffer)"
 }
 
+/** すでに保管庫にあるアイテム(取り込みで増やさないための照合用)。[itemId] は案内に使う。 */
+class ExistingItem(val itemId: String, val content: ItemContent) {
+    override fun toString(): String = "ExistingItem($itemId)"
+}
+
+/**
+ * すでに保管庫にあるので取り込まなかったもの。[sources] は入力の位置、[existingItemId] は保管庫の側。
+ * 保管庫の値は上書きしない。[passwordsDiffer] は、取り込み元のパスワードが保管庫と違う(利用者に知らせる)。
+ */
+class AlreadyPresent(val sources: List<Int>, val existingItemId: String, val passwordsDiffer: Boolean) {
+    override fun toString(): String = "AlreadyPresent(sources=$sources, existing=$existingItemId, passwordsDiffer=$passwordsDiffer)"
+}
+
 enum class ExclusionReason {
     /** パスキー。サイトでの再登録を案内する。 */
     PASSKEY_NEEDS_REENROLLMENT,
@@ -47,8 +60,10 @@ class ImportPlan(
     val merged: List<MergedGroup>,
     val excluded: List<Exclusion>,
     val inputCount: Int,
+    val alreadyPresent: List<AlreadyPresent> = emptyList(),
 ) {
-    override fun toString(): String = "ImportPlan(items=${items.size}, merged=${merged.size}, excluded=${excluded.size}, input=$inputCount)"
+    override fun toString(): String =
+        "ImportPlan(items=${items.size}, merged=${merged.size}, excluded=${excluded.size}, alreadyPresent=${alreadyPresent.size}, input=$inputCount)"
 }
 
 enum class ImportFailure {
@@ -79,7 +94,10 @@ sealed interface ImportPlanResult {
  *
  * 重複まとめ: 同じサイト(URL のホスト。小文字・末尾の `.` を除く)で同じユーザー名のログインを 1 件にする。
  * 残すのは更新が新しい方、同じ(または不明)なら入力の順で先の方。ワンタイムコードとメモは、残す側に無ければ引き継ぐ。
- * ホストが取れない・ユーザー名が空のログインはまとめない(別のものを誤ってまとめないため)。
+ * ホストが取れない・ユーザー名が空のログインと、ログイン以外は、内容がすべて同じときだけまとめる(別のものを誤ってまとめないため)。
+ *
+ * 保管庫との照合: すでに保管庫に同じもの(同じサイトとユーザー名のログイン、または内容がすべて同じアイテム)があれば取り込まず、
+ * [ImportPlan.alreadyPresent] に入れる。保管庫の値は上書きしない(同じ取り込みを繰り返しても増えない・変わらない)。
  *
  * 上限を超えた入力は全体を失敗にする([ImportFailure])。例外は投げない。
  */
@@ -89,7 +107,9 @@ object ImportPlanner {
     const val MAX_TOTAL_CHARS = 64 * 1024 * 1024
     const val FALLBACK_NAME = "(名前なし)"
 
-    fun plan(input: List<ImportedItem>): ImportPlanResult {
+    fun plan(input: List<ImportedItem>): ImportPlanResult = plan(input, emptyList())
+
+    fun plan(input: List<ImportedItem>, existing: List<ExistingItem>): ImportPlanResult {
         if (input.size > MAX_ITEMS) return ImportPlanResult.Failed(ImportFailure.TOO_MANY_ITEMS)
         var chars = 0L
         for (item in input) {
@@ -103,8 +123,26 @@ object ImportPlanner {
         input.forEachIndexed { index, item -> convert(index, item, drafts, excluded) }
 
         val merged = ArrayList<MergedGroup>()
-        val items = dedupe(drafts, merged)
-        return ImportPlanResult.Planned(ImportPlan(items, merged, excluded, input.size))
+        val deduped = dedupe(drafts, merged)
+
+        // 保管庫との照合(保管庫の側で先に出たものを相手にする)
+        val inVault = LinkedHashMap<String, ExistingItem>()
+        for (e in existing) {
+            dedupeKey(e.content)?.let { k -> if (k !in inVault) inVault[k] = e }
+            exactKey(e.content).let { k -> if (k !in inVault) inVault[k] = e }
+        }
+        val items = ArrayList<PlannedItem>(deduped.size)
+        val present = ArrayList<AlreadyPresent>()
+        for (d in deduped) {
+            val match = dedupeKey(d.content)?.let { inVault[it] } ?: inVault[exactKey(d.content)]
+            if (match == null) {
+                items += d
+            } else {
+                val differ = d.content is LoginItem && match.content is LoginItem && d.content.password != match.content.password
+                present += AlreadyPresent(d.sources, match.itemId, differ)
+            }
+        }
+        return ImportPlanResult.Planned(ImportPlan(items, merged, excluded, input.size, present))
     }
 
     private fun size(item: ImportedItem): Long {
@@ -189,10 +227,8 @@ object ImportPlanner {
         val slots = LinkedHashMap<String, MutableList<PlannedItem>>()
         val order = ArrayList<Any>() // PlannedItem(まとめない)か String(キー)
         for (d in drafts) {
-            val key = dedupeKey(d.content)
-            if (key == null) {
-                order += d
-            } else {
+            val key = dedupeKey(d.content) ?: exactKey(d.content)
+            run {
                 val list = slots[key]
                 if (list == null) {
                     slots[key] = mutableListOf(d)
@@ -216,15 +252,18 @@ object ImportPlanner {
             // 新しい方を残す。更新が同じ・不明なら入力の順で先(安定な整列なので順は保たれる)
             val ranked = group.sortedByDescending { it.modifiedAt ?: Long.MIN_VALUE }
             val winner = ranked[0]
-            var content = winner.content as LoginItem
+            var content = winner.content
             var differ = false
-            for (other in ranked.drop(1)) {
-                val o2 = other.content as LoginItem
-                if (o2.password != content.password) differ = true
-                content = content.copy(notes = content.notes ?: o2.notes, totp = content.totp ?: o2.totp)
+            if (content is LoginItem) {
+                var login: LoginItem = content
+                for (other in ranked.drop(1)) {
+                    val o2 = other.content as? LoginItem ?: continue
+                    if (o2.password != login.password) differ = true
+                    login = login.copy(notes = login.notes ?: o2.notes, totp = login.totp ?: o2.totp)
+                }
+                // 引き継いだ結果が規則に合わなくなることは無い(どちらも検証済みの値)が、念のため確かめる
+                if (ItemSchema.validate(login).isEmpty()) content = login
             }
-            // 引き継いだ結果が規則に合わなくなることは無い(どちらも検証済みの値)が、念のため確かめる
-            if (ItemSchema.validate(content).isNotEmpty()) content = winner.content
             val sources = ranked.flatMap { it.sources }
             out += PlannedItem(content, winner.modifiedAt, sources)
             merged += MergedGroup(winner.sources[0], ranked.drop(1).flatMap { it.sources }, differ)
@@ -232,11 +271,14 @@ object ImportPlanner {
         return out
     }
 
+    /** 内容がすべて同じものをまとめるキー(直列化した保存値。決定論的)。サイトとユーザー名のキーとは接頭辞で分ける。 */
+    private fun exactKey(content: ItemContent): String = "=" + ItemSchema.encode(content).decodeToString()
+
     /** まとめるキー(ログインで、ホストとユーザー名の両方があるときだけ)。 */
     private fun dedupeKey(content: ItemContent): String? {
         if (content !is LoginItem || content.username.isEmpty()) return null
         val host = content.url?.let(::hostOf) ?: return null
-        return host + "\u0000" + content.username
+        return "@" + host + "\u0000" + content.username
     }
 
     /**

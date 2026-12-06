@@ -8,6 +8,12 @@ import gkx.app.admin.ServerIdentity
 import gkx.app.device.DeviceRequestSigner
 import gkx.app.device.RandomNonceSource
 import gkx.app.device.restoreGuard
+import gkx.app.importer.ExistingItem
+import gkx.app.importer.ImportFailure
+import gkx.app.importer.ImportPlan
+import gkx.app.importer.ImportPlanResult
+import gkx.app.importer.ImportPlanner
+import gkx.app.importer.ImportedItem
 import gkx.app.onboarding.DeviceEnrollUseCase
 import gkx.app.onboarding.EnrollUseCase
 import gkx.app.onboarding.EnrolledAccount
@@ -117,6 +123,9 @@ sealed interface AppError {
 
     /** アイテム(または印の付いた復元前の版)が無い・削除済み。 */
     data object NotFound : AppError
+
+    /** 取り込みの入力が上限を超えた(全体を取り込まない)。 */
+    data class ImportTooLarge(val reason: ImportFailure) : AppError
 
     /** 入力が `ItemSchema` の検証に通らない。 */
     data class InvalidItem(val issues: List<ItemFormIssue>) : AppError
@@ -538,6 +547,42 @@ class UnlockedVault internal constructor(
 
     /** 削除する(削除の版を積む。履歴は残る)。 */
     fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }.afterWrite()
+
+    // ---- 他のアプリからの取り込み(FR-027) ----
+
+    /**
+     * 取り込みの計画を作る(まだ何も書かない)。取り込み先は個人保管庫で、すでにそこにあるものは取り込まない([ImportPlan.alreadyPresent])。
+     * 画面はこの計画を見せ、利用者が承認したら [applyImport] に渡す。
+     */
+    fun planImport(input: List<ImportedItem>): AppResult<ImportPlan> = guarded { importPlan(input) }.let { r ->
+        when (r) {
+            is AppResult.Err -> r
+            is AppResult.Ok -> when (val p = r.value) {
+                is ImportPlanResult.Planned -> AppResult.Ok(p.plan)
+                is ImportPlanResult.Failed -> AppResult.Err(AppError.ImportTooLarge(p.reason))
+            }
+        }
+    }
+
+    private fun importPlan(input: List<ImportedItem>): ImportPlanResult {
+        val vaultId = items.personalVaultId()
+        val existing = items.list(vaultId).mapNotNull { v -> v.content?.let { ExistingItem(v.itemId, it) } }
+        return ImportPlanner.plan(input, existing)
+    }
+
+    /**
+     * 承認された計画を個人保管庫に書く。成功なら書いた件数。書き込みは送信待ちに積まれ、ほかの編集と同じ自動同期で送られる。
+     * 途中で失敗すると、そこまでの分は書かれている。同じ取り込みをやり直せば、書けた分は [ImportPlan.alreadyPresent] になり重複しない。
+     */
+    fun applyImport(plan: ImportPlan): AppResult<Int> = guarded {
+        val vaultId = items.personalVaultId()
+        var written = 0
+        for (item in plan.items) {
+            items.create(item.content, vaultId)
+            written++
+        }
+        written
+    }.also { if (it is AppResult.Ok && it.value > 0) autoSync?.requestSoon() }
 
     /** 恒久的に拒否されて送れなかった変更(古い順)。ロック中は空。 */
     fun rejectedChanges(): List<RejectedChange> = readOr(emptyList()) { items.rejectedChanges() }

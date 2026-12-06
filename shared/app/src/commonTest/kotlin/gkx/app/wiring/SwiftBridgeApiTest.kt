@@ -2,6 +2,11 @@ package gkx.app.wiring
 
 import gkx.app.admin.AdminResult
 import gkx.app.admin.MemberState
+import gkx.app.importer.ImportFailure
+import gkx.app.importer.ImportPlan
+import gkx.app.importer.ImportPlanner
+import gkx.app.importer.ImportedCredential
+import gkx.app.importer.ImportedItem
 import gkx.app.onboarding.KitSaveMethod
 import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.OnboardingState
@@ -265,6 +270,84 @@ class SwiftBridgeApiTest {
         assertNull(v.personalVaultIdOrNull())
         assertEquals(AppError.NoPersonalVault, assertIs<AppResult.Err>(v.createItem(login)).error)
         assertEquals(0, d.db.outbox.size())
+    }
+
+    // ---- 他のアプリからの取り込み(FR-027。T112) ----
+
+    private fun imported(title: String, user: String, pass: String, url: String, at: Long? = null) =
+        ImportedItem(title, at, listOf(ImportedCredential.Password(user, pass, listOf(url))))
+
+    @Test
+    fun importWritesToPersonalVaultAndASecondImportAddsNothing() {
+        val server = MockServer()
+        val d = Device(M_A, server, KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        val personal = assertNotNull(v.personalVaultIdOrNull())
+        // 3 つの取り込み元を模した入力(同じサイト・同じユーザー名が 3 回)。合成の値
+        val input = listOf(
+            imported("Bank (Apple)", "hanako", "old", "https://bank.example/login", 100),
+            imported("Bank (Chrome)", "hanako", "new", "https://bank.example", 300),
+            imported("Bank (1Password)", "hanako", "mid", "bank.example", 200),
+            ImportedItem("Wi-Fi", null, listOf(ImportedCredential.Note("ルーターの裏"))),
+            ImportedItem("カード", null, listOf(ImportedCredential.Card("4111 1111 1111 1111", "TARO", "07/31", "123"))),
+            ImportedItem("GitHub", null, listOf(ImportedCredential.Passkey("github.com", "taro"))),
+        )
+        val plan = assertIs<AppResult.Ok<ImportPlan>>(v.planImport(input)).value
+        assertEquals(3, plan.items.size)
+        assertEquals(1, plan.merged.size)
+        assertEquals(1, plan.excluded.size)
+        assertTrue(plan.alreadyPresent.isEmpty())
+        assertEquals(0, d.db.outbox.size(), "計画を作っただけでは何も書かない")
+        assertTrue(v.listItems().isEmpty())
+
+        assertEquals(AppResult.Ok(3), v.applyImport(plan))
+        val names = v.listItems().filter { it.vaultId == personal }.mapNotNull { v.itemForm(it)?.name }.sorted()
+        assertEquals(listOf("Bank (Chrome)", "Wi-Fi", "カード"), names)
+        assertEquals(3, d.db.outbox.size(), "送信待ちに積まれる")
+        d.sync()
+        assertEquals(0, d.db.outbox.size(), "同期で送られる")
+
+        // 同じ入力をもう一度: 何も増えない(保管庫の値も変わらない)
+        val again = assertIs<AppResult.Ok<ImportPlan>>(v.planImport(input)).value
+        assertTrue(again.items.isEmpty())
+        assertEquals(3, again.alreadyPresent.size)
+        assertEquals(AppResult.Ok(0), v.applyImport(again))
+        assertEquals(3, v.listItems().size)
+        assertEquals(0, d.db.outbox.size())
+
+        // 保管庫と違うパスワードの同じログイン: 上書きせず、違いを知らせる
+        val changed = assertIs<AppResult.Ok<ImportPlan>>(v.planImport(listOf(imported("Bank", "hanako", "another", "https://bank.example")))).value
+        assertTrue(changed.items.isEmpty())
+        assertTrue(changed.alreadyPresent.single().passwordsDiffer)
+        assertEquals("new", v.listItems().mapNotNull { v.itemForm(it) }.single { it.name == "Bank (Chrome)" }.password)
+    }
+
+    @Test
+    fun importFailuresAreResults() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        val tooMany = List(ImportPlanner.MAX_ITEMS + 1) { ImportedItem("n", null, emptyList()) }
+        assertEquals(AppError.ImportTooLarge(ImportFailure.TOO_MANY_ITEMS), assertIs<AppResult.Err>(v.planImport(tooMany)).error)
+        val plan = assertIs<AppResult.Ok<ImportPlan>>(v.planImport(listOf(imported("a", "u", "p", "https://a.example")))).value
+        v.lock()
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.planImport(emptyList())).error)
+        assertEquals(AppError.Locked, assertIs<AppResult.Err>(v.applyImport(plan)).error)
+        // 個人保管庫がまだ無い
+        val fresh = vaultOf(Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false))
+        assertEquals(AppError.NoPersonalVault, assertIs<AppResult.Err>(fresh.planImport(emptyList())).error)
+        assertEquals(AppError.NoPersonalVault, assertIs<AppResult.Err>(fresh.applyImport(plan)).error)
+    }
+
+    @Test
+    fun importOfFiveHundredItemsSyncs() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        val input = List(500) { i -> imported("サイト $i", "user$i", "pw$i", "https://s$i.example") }
+        val plan = assertIs<AppResult.Ok<ImportPlan>>(v.planImport(input)).value
+        assertEquals(AppResult.Ok(500), v.applyImport(plan))
+        d.sync()
+        assertEquals(0, d.db.outbox.size())
+        assertEquals(500, v.listItems().size)
     }
 
     // ---- パスワード変更を促す一覧(FR-011。本人の端末) ----
