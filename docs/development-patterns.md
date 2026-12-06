@@ -137,6 +137,7 @@
 - iOS の端末のデータ(`gilkaxa.db`・`account.json`)は App Group `group.app.gilkaxa` のコンテナに置く(自動入力拡張と共有。ADR-018)。M1 の置き場(本体のサンドボックス)からは起動時に `DataDirectoryMigration` が移す(複製 → 照合 → 置き換え → 旧い場所の削除。DB を開く前に呼ぶ)。移せない・App Group が使えないときは旧い場所を使い続ける。拡張と共有する Keychain の項目は生体の口だけ(アクセスグループ = App Group の名前)。SK と端末の署名鍵は共有しない。M1 で預けた生体の口は、次に生体で解錠できたときに共有の置き場へ置き直す(`shareIfNeeded`)
 - 自動入力の照合は `gkx.domain.UrlMatch.matches(保存した URL, 開いているサイト)` だけで決める(Swift で比べない)。ホストの一致か、開いている側が保存した側の下位ドメイン。区切りは `.`、IP とラベル 1 つのホストは完全一致、保存が `https` で開いているのが `http` なら出さない。公開サフィックスの一覧は使わない
 - 自動入力拡張は `gkx.app.wiring.AutoFillReader.open(置き場)` → 生体の口から読んだ個人秘密鍵で `unlock` → `AutoFillSession`(候補の一覧と、選ばれた 1 件の値)だけを使う。DB は `LocalDb.openExisting`(作成・移行・書き込みなし。版が違えば開かない)で開き、同期もしない。使い終わったら `close`(鍵をゼロ化)
+- パスキー(`PasskeyItem`。ADR-019)の秘密鍵は PKCS#8 の DER で、アイテムの JSON には標準の Base64 で入れる。保存できるのは `Pkcs8P256.looksValid`(形だけの検査。暗号の計算はしない)に通る鍵だけ。画面向けの `ItemForm` は種類 `PASSKEY` で名前・サイト・ユーザー名だけを持ち、秘密鍵を運ばない(Swift に渡さない)。そのため `ItemForm` からは保存できず(`validate` が `kind` の違反を返す)、iOS の詳細画面は編集を出さない。削除のときは「サイトの設定でも削除してください」と案内する
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。

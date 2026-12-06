@@ -18,12 +18,13 @@ extension ItemDraft {
         case .login: return .login
         case .secureNote: return .secureNote
         case .creditCard: return .creditCard
+        case .passkey: return .passkey
         }
     }
 
     /// Kotlin の `ItemForm` から(`KotlinItemsGateway.itemForm(view)` の結果)。
     init(kotlin f: ItemForm) {
-        self.init(kind: f.kind == .secureNote ? .secureNote : (f.kind == .creditCard ? .creditCard : .login))
+        self.init(kind: f.kind == .secureNote ? .secureNote : (f.kind == .creditCard ? .creditCard : (f.kind == .passkey ? .passkey : .login)))
         name = f.name
         username = f.username
         password = f.password

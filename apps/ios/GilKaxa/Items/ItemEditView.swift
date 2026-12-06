@@ -26,7 +26,7 @@ struct ItemEditContent: View {
             if model.isNew {
                 Section {
                     Picker("種類", selection: $model.draft.kind) {
-                        ForEach(ItemKind.allCases, id: \.self) { Text($0.title).tag($0) }
+                        ForEach(ItemKind.creatable, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("edit.kind")

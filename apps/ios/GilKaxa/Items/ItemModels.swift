@@ -6,12 +6,18 @@ import Foundation
 
 enum ItemKind: String, Equatable, CaseIterable {
     case login, secureNote, creditCard
+    /// パスキー(読み取り専用。秘密鍵は画面に来ない。ADR-019)。新規作成・編集の種類には出さない。
+    case passkey
+
+    /// 編集画面で新しく作れる種類。
+    static var creatable: [ItemKind] { [.login, .secureNote, .creditCard] }
 
     var title: String {
         switch self {
         case .login: return "ログイン"
         case .secureNote: return "セキュアメモ"
         case .creditCard: return "カード"
+        case .passkey: return "パスキー"
         }
     }
 
@@ -20,6 +26,7 @@ enum ItemKind: String, Equatable, CaseIterable {
         case .login: return "key.fill"
         case .secureNote: return "note.text"
         case .creditCard: return "creditcard.fill"
+        case .passkey: return "person.badge.key.fill"
         }
     }
 }
@@ -56,6 +63,8 @@ struct ItemDraft: Equatable {
         case totp
         // カード(Kotlin の項目名)
         case number, expiry, holder, code
+        /// パスキーのサイト(RP ID)
+        case site
 
         var title: String {
             switch self {
@@ -70,6 +79,7 @@ struct ItemDraft: Equatable {
             case .expiry: return "有効期限"
             case .holder: return "名義"
             case .code: return "セキュリティコード"
+            case .site: return "サイト"
             }
         }
 
@@ -126,6 +136,7 @@ struct ItemDraft: Equatable {
         case .expiry: return cardExpiry
         case .holder: return cardHolder
         case .code: return cardCode
+        case .site: return url
         }
     }
 }

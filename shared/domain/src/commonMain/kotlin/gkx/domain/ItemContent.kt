@@ -5,6 +5,7 @@ enum class ItemType(val wire: String) {
     LOGIN("login"),
     SECURE_NOTE("secure_note"),
     CREDIT_CARD("credit_card"),
+    PASSKEY("passkey"),
 }
 
 /**
@@ -77,6 +78,8 @@ enum class OpenFailure {
  * ```
  * login:       {"type":"login","name":S,"username":S,"password":S,"url":S?,"notes":S?,"totp":S?}
  * secure_note: {"type":"secure_note","name":S,"body":S}
+ * passkey:     {"type":"passkey","name":S,"rp_id":S,"username":S,"display_name":S?,"user_handle":B64,"credential_id":B64,
+ *               "private_key":B64(PKCS#8 の DER。ADR-019),"created_at":N?}
  * credit_card: {"type":"credit_card","name":S,"number":S(数字のみ),"expiry":"YYYY-MM"?,"holder":S?,"code":S?,"notes":S?}
  * ```
  * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
@@ -120,6 +123,16 @@ object ItemSchema {
                 if (content.code != null && !CARD_CODE.matches(content.code)) errors += "code が数字 3〜4 桁でない"
                 limit("notes", content.notes, MAX_TEXT)
             }
+            is PasskeyItem -> {
+                if (content.relyingParty.isBlank()) errors += "rp_id が空"
+                limit("rp_id", content.relyingParty, MAX_FIELD)
+                limit("username", content.username, MAX_FIELD)
+                limit("display_name", content.displayName, MAX_FIELD)
+                if (content.userHandle.isEmpty() || content.userHandle.size > PasskeyItem.MAX_USER_HANDLE) errors += "user_handle が 1〜${PasskeyItem.MAX_USER_HANDLE} バイトでない"
+                if (content.credentialId.isEmpty() || content.credentialId.size > PasskeyItem.MAX_CREDENTIAL_ID) errors += "credential_id が 1〜${PasskeyItem.MAX_CREDENTIAL_ID} バイトでない"
+                if (!Pkcs8P256.looksValid(content.privateKey)) errors += "private_key が P-256 の鍵として読めない"
+                if (content.createdAt != null && content.createdAt < 0) errors += "created_at が負"
+            }
         }
         return errors
     }
@@ -146,6 +159,15 @@ object ItemSchema {
                 content.holder?.let { fields["holder"] = JsonString(it) }
                 content.code?.let { fields["code"] = JsonString(it) }
                 content.notes?.let { fields["notes"] = JsonString(it) }
+            }
+            is PasskeyItem -> {
+                fields["rp_id"] = JsonString(content.relyingParty)
+                fields["username"] = JsonString(content.username)
+                content.displayName?.let { fields["display_name"] = JsonString(it) }
+                fields["user_handle"] = JsonString(ItemBytes.encode(content.userHandle))
+                fields["credential_id"] = JsonString(ItemBytes.encode(content.credentialId))
+                fields["private_key"] = JsonString(ItemBytes.encode(content.privateKey))
+                content.createdAt?.let { fields["created_at"] = JsonNumber(it.toString()) }
             }
         }
         return Json.stringify(JsonObject(fields)).encodeToByteArray()
@@ -203,6 +225,25 @@ object ItemSchema {
                 if (!expiryOk || !holderOk || !codeOk || !notesOk) return bad
                 CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes)
             }
+            ItemType.PASSKEY.wire -> {
+                val (displayName, displayOk) = optStr("display_name")
+                val createdAt = when (val v = obj.fields["created_at"]) {
+                    null, JsonNull -> null
+                    is JsonNumber -> v.raw.toLongOrNull() ?: return bad
+                    else -> return bad
+                }
+                if (!displayOk) return bad
+                PasskeyItem(
+                    name = name,
+                    relyingParty = str("rp_id") ?: return bad,
+                    username = str("username") ?: return bad,
+                    displayName = displayName,
+                    userHandle = ItemBytes.decode(str("user_handle") ?: return bad) ?: return bad,
+                    credentialId = ItemBytes.decode(str("credential_id") ?: return bad) ?: return bad,
+                    privateKey = ItemBytes.decode(str("private_key") ?: return bad) ?: return bad,
+                    createdAt = createdAt,
+                )
+            }
             else -> return bad
         }
         return if (validate(content).isEmpty()) ItemOpenResult.Opened(content) else bad
@@ -243,6 +284,12 @@ object ItemDisplay {
                 content.code?.let { add(secret("code", it)) }
                 content.notes?.let { add(secret("notes", it)) }
             }
+            // 秘密鍵・ユーザーハンドル・クレデンシャル ID は出さない(ADR-019 (h))
+            is PasskeyItem -> listOf(
+                DisplayField("name", content.name, false),
+                DisplayField("site", content.relyingParty, false),
+                DisplayField("username", content.username, false),
+            )
         }
     }
 }

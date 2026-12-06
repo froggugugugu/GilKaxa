@@ -9,11 +9,22 @@ import gkx.domain.ItemContent
 import gkx.domain.ItemDisplay
 import gkx.domain.ItemSchema
 import gkx.domain.LoginItem
+import gkx.domain.PasskeyItem
 import gkx.domain.SecureNoteItem
 import gkx.domain.TotpUri
 
 /** [ItemForm] の種類(`ItemContent` の [LoginItem] / [SecureNoteItem])。 */
-enum class ItemFormKind { LOGIN, SECURE_NOTE, CREDIT_CARD }
+enum class ItemFormKind {
+    LOGIN,
+    SECURE_NOTE,
+    CREDIT_CARD,
+
+    /**
+     * パスキー(読み取り専用)。この形は名前・サイト([ItemForm.url] に RP ID)・ユーザー名だけを持ち、秘密鍵などは持たない(ADR-019 (h))。
+     * そのため、この形からは保存できない([ItemForm.validate] が違反を返す)。
+     */
+    PASSKEY,
+}
 
 /**
  * 検証の違反 1 件。[field] は項目名(`name` / `username` / `password` / `url` / `notes` / `body`)、
@@ -78,6 +89,7 @@ class ItemForm(
             totp.ifBlank { null }?.let { TotpUri.normalize(it) ?: it },
         )
         ItemFormKind.SECURE_NOTE -> SecureNoteItem(name, body)
+        ItemFormKind.PASSKEY -> throw IllegalArgumentException(PASSKEY_READ_ONLY) // 秘密鍵を持たないので作れない(validate が先に止める)
         // 区切りを除けない入力(数字以外が混じる・桁数が範囲外)はそのまま渡し、検証で違反にする
         ItemFormKind.CREDIT_CARD -> CreditCardItem(
             name, CardNumber.normalize(cardNumber) ?: cardNumber, cardExpiry.ifBlank { null }?.let { CardExpiry.normalize(it) ?: it },
@@ -100,7 +112,7 @@ class ItemForm(
     }
 
     /** `ItemSchema.validate` の結果(空なら有効)。 */
-    fun validate(): List<String> = ItemSchema.validate(toContent())
+    fun validate(): List<String> = if (kind == ItemFormKind.PASSKEY) listOf(PASSKEY_READ_ONLY) else ItemSchema.validate(toContent())
 
     /** [validate] を項目ごとに分けたもの。 */
     fun issues(): List<ItemFormIssue> = validate().map(::issueOf)
@@ -109,7 +121,9 @@ class ItemForm(
 
     /** 表示用の項目(`ItemDisplay.fields`。先頭は `name`)。[revealSecrets] が false なら秘密は固定長の伏せ字。 */
     fun displayFields(revealSecrets: Boolean): List<ItemFormField> =
-        ItemDisplay.fields(toContent(), revealSecrets).map { f: DisplayField -> ItemFormField(f.label, f.text, f.isSecret) }
+        if (kind == ItemFormKind.PASSKEY) {
+            listOf(ItemFormField("name", name, false), ItemFormField("site", url, false), ItemFormField("username", username, false))
+        } else ItemDisplay.fields(toContent(), revealSecrets).map { f: DisplayField -> ItemFormField(f.label, f.text, f.isSecret) }
 
     override fun equals(other: Any?): Boolean =
         other is ItemForm && kind == other.kind && name == other.name && username == other.username && password == other.password &&
@@ -126,6 +140,9 @@ class ItemForm(
         const val MAX_NAME: Int = ItemSchema.MAX_NAME
         const val MAX_FIELD: Int = ItemSchema.MAX_FIELD
         const val MAX_TEXT: Int = ItemSchema.MAX_TEXT
+
+        /** パスキーの形から保存しようとしたときの違反(項目名 `kind`)。 */
+        const val PASSKEY_READ_ONLY: String = "kind がパスキー(この画面からは保存できない)"
 
         /** 伏せ字(`ItemDisplay.MASK`)。 */
         const val MASK: String = ItemDisplay.MASK
@@ -147,6 +164,7 @@ class ItemForm(
         internal fun of(content: ItemContent): ItemForm = when (content) {
             is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "", content.totp ?: "")
             is SecureNoteItem -> secureNote(content.name, content.body)
+            is PasskeyItem -> ItemForm(ItemFormKind.PASSKEY, content.name, content.username, "", content.relyingParty, "", "")
             is CreditCardItem -> creditCard(content.name, content.number, content.expiry ?: "", content.holder ?: "", content.code ?: "", content.notes ?: "")
         }
 

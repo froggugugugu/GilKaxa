@@ -34,7 +34,8 @@ struct ItemDetailContent: View {
         .navigationTitle(model.detail?.summary.name ?? "詳細")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if model.detail != nil {
+            // パスキーは編集できない(秘密鍵は画面に来ない。名前を変えるより、サイトで登録し直す)
+            if let d = model.detail, d.summary.kind != .passkey {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("編集") { router.push(.itemEdit(id: model.itemId)) }
                         .accessibilityIdentifier("detail.edit")
@@ -51,7 +52,9 @@ struct ItemDetailContent: View {
             .accessibilityIdentifier("detail.delete.confirm")
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("削除しても履歴には残ります。")
+            Text(model.detail?.summary.kind == .passkey
+                ? "削除しても履歴には残ります。サイトの設定でも、このパスキーを削除してください。"
+                : "削除しても履歴には残ります。")
         }
         .sheet(isPresented: $showHistory) {
             NavigationStack { ItemHistoryView(model: model) }

@@ -23,6 +23,7 @@ import gkx.domain.ItemSchema
 import gkx.domain.KeyHierarchy
 import gkx.domain.LoginItem
 import gkx.domain.MemberRole
+import gkx.domain.PasskeyItem
 import gkx.domain.RestoreRejectReason
 import gkx.domain.SecureNoteItem
 import gkx.platform.ManualClock
@@ -116,6 +117,28 @@ class SwiftBridgeApiTest {
         assertEquals(listOf("number", "expiry", "code"), broken.issues().map { it.field })
         assertFalse(ItemForm.login("n", "u", "p", "", "").cardNumberLooksMistyped)
         assertEquals("ItemForm(CREDIT_CARD, <redacted>)", form.toString())
+    }
+
+    @Test
+    fun passkeyFormIsReadOnlyAndCarriesNoKey() {
+        // 形だけ正しい入れ物(版 0・楕円曲線の公開鍵・P-256 の識別子・鍵の本体の入れ物)。鍵の値は合成
+        val header = byteArrayOf(0x30, 0x29, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x03, 0x01, 0x07, 0x04, 0x0F)
+        val key = header + ByteArray(15) { 9 }
+        val content = PasskeyItem("Example", "example.com", "alice", null, byteArrayOf(1), byteArrayOf(2), key, 1_795_000_000)
+        assertTrue(ItemSchema.validate(content).isEmpty())
+        val form = ItemForm.of(content)
+        assertEquals(ItemFormKind.PASSKEY, form.kind)
+        assertEquals(listOf("name" to "Example", "site" to "example.com", "username" to "alice"), form.displayFields(true).map { it.field to it.text })
+        assertFalse(form.displayFields(true).any { it.isSecret })
+        // この形からは保存できない(秘密鍵を持たないため)
+        assertFalse(form.isValid)
+        assertEquals(listOf("kind"), form.issues().map { it.field })
+        assertNull(form.totpCode(59))
+        assertFalse(form.cardNumberLooksMistyped)
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val v = vaultOf(d)
+        assertIs<AppError.InvalidItem>(assertIs<AppResult.Err>(v.createItem(form)).error)
+        assertEquals(0, d.db.outbox.size())
     }
 
     @Test
