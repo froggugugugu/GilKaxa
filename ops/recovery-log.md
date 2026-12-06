@@ -27,3 +27,19 @@ FR-014 の受け入れ基準「4 種の復旧を実際に行い、結果(成功 
 | 端末の紛失・故障 | `RealServerUITests.testEnrollNewDeviceWithKitAgainstRealServer`(実 gilkaxad。シミュレータ)、`AppFactoryTest.enrollAnotherDeviceWithKit` |
 | パスワードの忘却 | `RealServerUITests.testRecoverForgottenPasswordWithKitAgainstRealServer`(管理画面の「直近の復旧」まで)、`AppFactoryTest.recoverWithKitAfterForgettingThePassword` |
 | サーバー故障・家全体の被災 | `make restore-interop-test`(`RestoreInteropTest`。復元の宣言・攻撃 4 通り・家全体の被災) |
+
+## M2 のビルドでの再実施(H22。6 か月目判定の条件)
+
+M2 で、端末のデータの置き場(本体と自動入力拡張の共有の置き場)と、自動入力・取り込みが加わった。復旧の手順そのものは変わらないが、新しい端末で自動入力をオンにする段が増えた(`ops/recovery-device.md` 手順 4)。M2 のビルドで 4 種をもう一度行い、下に記録する。
+
+| シナリオ | 実施日 | 実施者 | 結果(成功 / 失敗) | 所要時間 | 自動入力まで使えたか | メモ |
+| -------- | ------ | ------ | ------------------- | -------- | -------------------- | ---- |
+| 端末の紛失・故障 | | | | | | |
+| パスワードの忘却 | | | | | | |
+| サーバー故障 | | | | | | |
+| 家全体の被災 | | | | | | |
+
+合わせて確かめること:
+
+- [ ] M1 のビルドを使っていた端末に M2 のビルドを上書きしても、アイテム・未送信の変更・Face ID での解錠が残る(データは起動時に共有の置き場へ移る)
+- [ ] 上書きのあと、Face ID で 1 回解錠すると、自動入力の拡張からも開ける(Face ID に預けた鍵が共有の置き場へ移る)
