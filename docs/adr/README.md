@@ -1,6 +1,6 @@
 # ADR 一覧
 
-設計判断の記録(Nygard 形式)。ADR-001〜011 は `docs/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012 以降は M1 で新しく決めたもの。
+設計判断の記録(Nygard 形式)。ADR-001〜011 は `docs/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012〜017 は M1 で新しく決めたもの、ADR-018 以降は M2。
 
 | # | タイトル | ステータス |
 | - | -------- | ---------- |
@@ -21,5 +21,6 @@
 | ADR-015 | [承認待ち・無効なメンバーの書き込みはクライアントで保留する](ADR_015_hold-pending-writes.md) | Accepted(人間の決定。M1 で新規) |
 | ADR-016 | [復旧の包み(recovery_wrap)の鍵にシークレットキーを混ぜる](ADR_016_recovery-wrap-binds-secret-key.md) | Accepted(人間の決定。2026-11-29) |
 | ADR-017 | [iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける](ADR_017_ats-exception-tsnet.md) | Accepted(人間の決定。2026-12-05) |
+| ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Proposed(人間の承認待ち。候補の作り方は S-4 で確定) |
 
 新しい判断は `/adr` の雛形(`.agents/skills/adr/references/adr-template.md`)で足し、この表に 1 行足す。置き換えるときは旧 ADR を `Superseded by ADR-NNN` にする。
