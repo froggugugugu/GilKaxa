@@ -43,12 +43,50 @@ struct ItemEditContent: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("edit.url")
                     TextField("メモ(任意)", text: $model.draft.notes, axis: .vertical).accessibilityIdentifier("edit.notes")
+                } else if model.draft.kind == .creditCard {
+                    TextField("カード番号", text: $model.draft.cardNumber)
+                        // textContentType(.creditCardNumber) は付けない(iOS が自分の自動入力へカードの保存を勧めるため)
+                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                        .accessibilityIdentifier("edit.cardNumber")
+                    TextField("有効期限(月/年。任意)", text: $model.draft.cardExpiry)
+                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                        .accessibilityIdentifier("edit.cardExpiry")
+                    TextField("名義(任意)", text: $model.draft.cardHolder)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                        .accessibilityIdentifier("edit.cardHolder")
+                    // 伏せ字の欄(SecureField)にしない。iOS がログインのパスワードとみなし、保存のあとに
+                    // 「パスワードを保存しますか?」を出して iOS のパスワードアプリへ写そうとするため(textContentType では止まらない)。
+                    // 編集中はカード番号も見えているので、伏せるのは詳細画面だけにする
+                    TextField("セキュリティコード(任意)", text: $model.draft.cardCode)
+                        .keyboardType(.numbersAndPunctuation).autocorrectionDisabled()
+                        .accessibilityIdentifier("edit.cardCode")
+                    TextField("メモ(任意)", text: $model.draft.notes, axis: .vertical).accessibilityIdentifier("edit.notes")
                 } else {
                     TextField("本文", text: $model.draft.body, axis: .vertical)
                         .lineLimit(4...12).accessibilityIdentifier("edit.body")
                 }
             } footer: {
-                Text("保存先: \(model.destinationName)")
+                VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                    if model.draft.cardNumberLooksMistyped {
+                        Label("カード番号に入力の誤りがあるかもしれません。確かめてください(このまま保存もできます)", systemImage: Theme.Symbol.failure)
+                            .foregroundStyle(Theme.Palette.warning)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("カード番号に入力の誤りがあるかもしれません。確かめてください(このまま保存もできます)")
+                            .accessibilityIdentifier("edit.cardNumberWarning")
+                    }
+                    Text("保存先: \(model.destinationName)")
+                }
+            }
+            if model.draft.kind == .login {
+                Section {
+                    TextField("設定キー、または otpauth:// の文字列", text: $model.draft.totp, axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("edit.totp")
+                } header: {
+                    Text("ワンタイムコード(任意)")
+                } footer: {
+                    Text("サイトの 2 段階認証の設定で表示される設定キー(英数字)を入れると、ここでコードを作れます。")
+                }
             }
             if !model.errors.isEmpty {
                 Section {

@@ -109,6 +109,75 @@ final class ItemsViewModelTests: XCTestCase {
         XCTAssertTrue(d2.updatedByText!.hasSuffix("(未送信)"))
     }
 
+    // ワンタイムコード: 詳細はコードを出し、設定の文字列は項目に出さない。コピーは秘密として扱う
+    func testTotpCodeIsShownAndCopiedAsSecret() {
+        let g = InMemoryItemsGateway(memberId: "me"); let spy = SpyCopier()
+        var d = ItemDraft.login(name: "GitHub", username: "taro", password: "pw")
+        d.totp = "gezd gnbv gy3t qojq gezd gnbv gy3t qojq" // RFC 6238 付録 B の秘密(設定キーだけの入力)
+        XCTAssertTrue(d.validate().isEmpty)
+        let id = g.seed(d)
+        let m = ItemDetailViewModel(itemId: id, gateway: g, copier: spy); m.reload()
+        let at59 = Date(timeIntervalSince1970: 59)
+        XCTAssertEqual(m.totpCode(at: at59), TotpCodeModel(code: "287082", secondsRemaining: 1, periodSeconds: 30))
+        XCTAssertEqual(m.totpCode(at: at59)?.displayText, "287 082")
+        XCTAssertNotEqual(m.totpCode(at: Date(timeIntervalSince1970: 60))?.code, "287082", "次の周期で変わる")
+        XCTAssertFalse(m.fields.contains { $0.field == .totp }, "設定の文字列は項目に出さない")
+        m.toggleReveal()
+        XCTAssertFalse(m.fields.contains { $0.field == .totp })
+        m.copyTotp(at: at59)
+        XCTAssertEqual(spy.copied.last?.0, "287082")
+        XCTAssertEqual(spy.copied.last?.1, true)
+        XCTAssertTrue(m.copiedTotp)
+        m.copy(m.fields.first { $0.field == .username }!)
+        XCTAssertFalse(m.copiedTotp)
+
+        // 設定が無いログイン・読めない設定
+        let plain = ItemDetailViewModel(itemId: g.seed(.login(name: "x", username: "u", password: "p")), gateway: g, copier: spy); plain.reload()
+        XCTAssertNil(plain.totpCode(at: at59))
+        var bad = ItemDraft.login(name: "x", username: "u", password: "p"); bad.totp = "!!"
+        XCTAssertEqual(bad.validate().map(\.field), [.totp])
+        XCTAssertNil(bad.totpCode(at: at59))
+    }
+
+    // 編集してもワンタイムコードの設定は残る(Kotlin との往復)
+    func testTotpSurvivesKotlinRoundTrip() {
+        var d = ItemDraft.login(name: "n", username: "u", password: "p")
+        d.totp = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        XCTAssertEqual(ItemDraft(kotlin: d.kotlinForm), d)
+    }
+
+    // カード: 保存値(数字だけ)と表示値(下 4 桁・区切り)は別。入力の誤りは警告だけ
+    func testCreditCardDisplayAndWarning() {
+        let g = InMemoryItemsGateway(memberId: "me")
+        let edit = ItemEditViewModel(itemId: nil, gateway: g)
+        edit.draft = .creditCard(name: "メイン", number: "4111 1111 1111 1111", expiry: "07/31", holder: "TARO", code: "123")
+        XCTAssertFalse(edit.draft.cardNumberLooksMistyped)
+        XCTAssertTrue(edit.save())
+        let item = g.list().first { $0.name == "メイン" }!
+        XCTAssertEqual(item.kind, .creditCard)
+        let m = ItemDetailViewModel(itemId: item.itemId, gateway: g, copier: SpyCopier()); m.reload()
+        XCTAssertEqual(m.fields.map(\.field), [.number, .expiry, .holder, .code])
+        XCTAssertEqual(m.fields.first { $0.field == .number }?.displayText, "•••• 1111")
+        XCTAssertEqual(m.fields.first { $0.field == .expiry }?.displayText, "07/31")
+        XCTAssertEqual(m.fields.first { $0.field == .code }?.displayText, ItemDisplayFormatter.mask)
+        m.toggleReveal()
+        XCTAssertEqual(m.fields.first { $0.field == .number }?.displayText, "4111 1111 1111 1111")
+        XCTAssertEqual(m.fields.first { $0.field == .code }?.displayText, "123")
+
+        var typo = ItemDraft.creditCard(name: "c", number: "4111 1111 1111 1112")
+        XCTAssertTrue(typo.cardNumberLooksMistyped)
+        XCTAssertTrue(typo.validate().isEmpty, "警告だけで保存は止めない")
+        typo.cardNumber = "4111-xxxx"; typo.cardExpiry = "13/31"; typo.cardCode = "12"
+        XCTAssertEqual(typo.validate().map(\.field), [.number, .expiry, .code])
+        XCTAssertFalse(ItemDraft.login(name: "n", username: "u", password: "p").cardNumberLooksMistyped)
+    }
+
+    // Kotlin の実物の保管庫を通すと、カード番号は数字だけの保存値で返る
+    func testCreditCardSurvivesKotlinRoundTrip() {
+        let d = ItemDraft.creditCard(name: "c", number: "4111111111111111", expiry: "2031-07", holder: "TARO", code: "123", notes: "m")
+        XCTAssertEqual(ItemDraft(kotlin: d.kotlinForm), d)
+    }
+
     // 伏せ字とコピー
     func testSecretsMaskedByDefaultAndCopy() {
         let g = gateway(); let spy = SpyCopier()

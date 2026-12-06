@@ -39,7 +39,7 @@ make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
 make ios-check           # apps/ios のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査
-make ios-uitest          # XCUITest(Loopback の 5 シナリオ)
+make ios-uitest          # XCUITest(Loopback の 6 シナリオ)
 make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 5 シナリオ(導入・CRUD・オフライン復帰・キットで新端末登録・パスワード忘却の復旧。Docker が無ければ Skip。GKX_UITEST_ONLY で絞れる)
 make ios-devices         # つながっている実機の UDID
 make ios-spike-s3        # 実機で KDF のベンチ(IOS_DEVICE= IOS_TEAM=)。結果は GKX-S3 の行

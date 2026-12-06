@@ -1,5 +1,6 @@
 package gkx.app.wiring
 
+import gkx.domain.CardExpiry
 import gkx.domain.CardNumber
 import gkx.domain.CreditCardItem
 import gkx.domain.DisplayField
@@ -8,6 +9,7 @@ import gkx.domain.ItemDisplay
 import gkx.domain.ItemSchema
 import gkx.domain.LoginItem
 import gkx.domain.SecureNoteItem
+import gkx.domain.TotpUri
 
 /** [ItemForm] の種類(`ItemContent` の [LoginItem] / [SecureNoteItem])。 */
 enum class ItemFormKind { LOGIN, SECURE_NOTE, CREDIT_CARD }
@@ -21,6 +23,11 @@ class ItemFormIssue(val field: String, val detail: String, val message: String) 
     override fun equals(other: Any?): Boolean = other is ItemFormIssue && other.message == message
     override fun hashCode(): Int = message.hashCode()
     override fun toString(): String = "ItemFormIssue($message)"
+}
+
+/** ある時点のワンタイムコード。[secondsRemaining] 秒後に切り替わる(1〜[periodSeconds])。`toString` はコードを出さない。 */
+class TotpCode(val code: String, val secondsRemaining: Int, val periodSeconds: Int) {
+    override fun toString(): String = "TotpCode(<redacted>)"
 }
 
 /** 表示用の 1 項目(`ItemDisplay.fields` の写し)。[text] は表示値(秘密は伏せ字)。コピーには [ItemForm] の保存値を使う。 */
@@ -64,11 +71,16 @@ class ItemForm(
 
     /** `ItemContent` へ写す(検証はしない)。 */
     internal fun toContent(): ItemContent = when (kind) {
-        ItemFormKind.LOGIN -> LoginItem(name, username, password, url.ifEmpty { null }, notes.ifEmpty { null }, totp.ifEmpty { null })
+        // ワンタイムコードの設定は URI にそろえる(秘密のキーだけの入力も受ける)。読めない入力はそのまま渡し、検証で違反にする
+        ItemFormKind.LOGIN -> LoginItem(
+            name, username, password, url.ifEmpty { null }, notes.ifEmpty { null },
+            totp.ifBlank { null }?.let { TotpUri.normalize(it) ?: it },
+        )
         ItemFormKind.SECURE_NOTE -> SecureNoteItem(name, body)
         // 区切りを除けない入力(数字以外が混じる・桁数が範囲外)はそのまま渡し、検証で違反にする
         ItemFormKind.CREDIT_CARD -> CreditCardItem(
-            name, CardNumber.normalize(cardNumber) ?: cardNumber, cardExpiry.ifEmpty { null }, cardHolder.ifEmpty { null },
+            name, CardNumber.normalize(cardNumber) ?: cardNumber, cardExpiry.ifBlank { null }?.let { CardExpiry.normalize(it) ?: it },
+            cardHolder.ifEmpty { null },
             cardCode.ifEmpty { null }, notes.ifEmpty { null },
         )
     }
@@ -76,6 +88,15 @@ class ItemForm(
     /** カード番号が Luhn の検査に合わない(入力の誤りの疑い)。警告に使い、保存は拒まない。カード以外・番号の形が違うときは false。 */
     val cardNumberLooksMistyped: Boolean
         get() = kind == ItemFormKind.CREDIT_CARD && (CardNumber.normalize(cardNumber)?.let { !CardNumber.passesLuhn(it) } ?: false)
+
+    /**
+     * [unixSeconds] の時点のワンタイムコード。設定が無い・読めない・ログインでないときは null。時刻は呼び出し側が渡す。
+     */
+    fun totpCode(unixSeconds: Long): TotpCode? {
+        if (kind != ItemFormKind.LOGIN || totp.isBlank() || unixSeconds < 0) return null
+        val config = TotpUri.normalize(totp)?.let(TotpUri::parse) ?: return null
+        return TotpCode(config.code(unixSeconds), config.secondsRemaining(unixSeconds), config.periodSeconds)
+    }
 
     /** `ItemSchema.validate` の結果(空なら有効)。 */
     fun validate(): List<String> = ItemSchema.validate(toContent())

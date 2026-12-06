@@ -118,6 +118,7 @@
 | シミュレータでキットの接続 QR を読めない | カメラが無い。QR は画像だけ | DEBUG ビルドだけ要素の値に文字列を載せる(`DebugAccessibilityValue`)。招待・キットの QR は DEBUG の貼り付け欄で入れる |
 | 実機の iPhone が実サーバーに `-1200`(`-9802`)でつながらない | SPKI 固定で証明書を受け入れても、ATS が自己署名の証明書を止める。`localhost` の UITest には ATS がかからないので気づけない | `apps/ios/Support/Info.plist` で `ts.net` にだけ例外を付ける(ADR-017)。`AppTransportSecurityTests` が範囲を確かめる |
 | 実機に入れるために Xcode で Team を選ぶと pbxproj に Team ID が入る | Signing & Capabilities の Team はターゲットの設定(pbxproj)に書かれる | Team ID は `apps/ios/Config/Local.xcconfig`(Git 管理外。`Base.xcconfig` が `#include?` で読む)に置く。pbxproj に入ったら `make ios-check` が失敗する |
+| アイテムを保存した直後に iOS の「パスワードを保存しますか?」が出る | 伏せ字の欄(`SecureField`)に入力したまま画面を閉じると、iOS がログインとみなして自分のパスワードアプリへの保存を勧める。`textContentType(.oneTimeCode)` では止まらない(iOS 26 のシミュレータで確認) | カードのセキュリティコードは通常の `TextField` にする(伏せるのは詳細画面)。ログインのパスワード欄で同じことが起きるかは実機で確かめる(H14)。XCUITest が「押せない」で落ちたら、失敗時の画面の階層に `Sheet` が無いかを見る |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
 
 ## 9. shared の規約
@@ -127,9 +128,9 @@
 - 自動同期は `gkx.app.wiring.AutoSync` が担う(Swift で再実装しない)。きっかけは 解錠の直後・書き込みの成功後(1.5 秒のデバウンス)・前面への復帰(`AppRuntime.onForeground()`)・接続の復帰(`onNetworkAvailable()`。iOS は `NetworkMonitor`)と、オフライン・失敗のあいだの再試行(30 秒〜5 分の指数バックオフ)。ロック中、端末の無効化(`DEVICE_REVOKED`)・指紋の不一致・規約バージョンの範囲外・巻き戻しの疑いでは自動で走らせない。承認待ち・復元の確認待ちは時間では再試行しない。JVM では既定で無効(`autoSyncDispatcher` が null)
 - 自動ロックの期限を延ばすのは利用者の操作の入口(`UnlockedSession.touch()`)だけ。鍵を開く処理、同期のたびの一覧の読み直し(`ItemRepository.list` / `restoreMarkedItems`)、409 の作り直しは `ensureUnlocked()` で確かめるだけにする(自動同期で解錠が続かない)
 - SK は端末に置く(`Wiring.secretKeys`。iOS は `KeychainSecretKeyStore`、JVM・Loopback はメモリ)。`UnlockGate.unlockWithPassword` は SK が空なら端末の SK を使い、入力された SK で解錠できたらそれを置く。導入・キットでの登録・復旧の完了(`finishOnboarding(enableBiometrics)` など)は SK を置き、指定があれば生体の口にも鍵を預ける。iOS は生体が使えれば `true` を渡す。XCUITest は導入で Face ID が入らないよう、各テストの最初にシミュレータの生体を未登録にする
-- クレジットカード(`CreditCardItem`)の番号の保存値は半角数字だけ(8〜19 桁)。区切りと伏せ字(`•••• 1111`。下 4 桁だけ)は `CardNumber` が表示のたびに作り、保存値に戻さない。Luhn に合わない番号は警告だけで保存は拒まない(`ItemForm.cardNumberLooksMistyped`)。有効期限は `YYYY-MM`
+- クレジットカード(`CreditCardItem`)の番号の保存値は半角数字だけ(8〜19 桁)。区切りと伏せ字(`•••• 1111`。下 4 桁だけ)は `CardNumber` が表示のたびに作り、保存値に戻さない。Luhn に合わない番号は警告だけで保存は拒まない(`ItemForm.cardNumberLooksMistyped`)。有効期限の保存値は `YYYY-MM`(入力は `MM/YY` も受け、表示は `MM/YY`。`CardExpiry`)
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
 - libsodium の版(1.0.22)は読み込み時に照合する。
-- ワンタイムコードは `gkx.crypto.Otp`(HMAC は OS 標準。ADR-005)で計算し、`otpauth://` の解析は `gkx.domain.TotpUri`、設定はログインの `totp`(URI の文字列のまま保存)に置く。アルゴリズム名は `OtpAlgorithm.fromWire` だけが解釈する(`shared/crypto` の外で綴ると `checkNoPrimitivesOutsideCrypto` が失敗する。テストの文字列も対象)。時刻は引数で渡す。`ItemForm` / Swift の `ItemDraft` は `totp` を運ぶ(編集で消さないため)
+- ワンタイムコードは `gkx.crypto.Otp`(HMAC は OS 標準。ADR-005)で計算し、`otpauth://` の解析は `gkx.domain.TotpUri`、設定はログインの `totp`(URI の文字列のまま保存)に置く。アルゴリズム名は `OtpAlgorithm.fromWire` だけが解釈する(`shared/crypto` の外で綴ると `checkNoPrimitivesOutsideCrypto` が失敗する。テストの文字列も対象)。時刻は引数で渡す。`ItemForm` / Swift の `ItemDraft` は `totp` を運ぶ(編集で消さないため)。画面は `ItemForm.totpCode(unixSeconds)` でコードと残り秒数を得る(Swift で計算しない)。設定キーだけの入力は保存のとき URI にそろう

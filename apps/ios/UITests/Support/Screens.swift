@@ -190,6 +190,25 @@ struct ItemEditScreen {
             : app.textFields["edit.body"].replaceText(body, in: app)
     }
 
+    /// ログインの入力のあとに、ワンタイムコードの設定キーを入れる。
+    func setTotp(_ secret: String) {
+        app.element("edit.totp").tapVisible(in: app)
+        let field = app.textViews["edit.totp"].exists ? app.textViews["edit.totp"] : app.textFields["edit.totp"]
+        field.replaceText(secret, in: app)
+    }
+
+    func fillCard(name: String, number: String, expiry: String, holder: String, code: String) {
+        let kind = app.segmentedControls["edit.kind"].wait()
+        kind.buttons["カード"].tap()
+        app.textFields["edit.name"].replaceText(name, in: app)
+        app.textFields["edit.cardNumber"].wait().replaceText(number, in: app)
+        app.textFields["edit.cardExpiry"].replaceText(expiry, in: app)
+        app.textFields["edit.cardHolder"].replaceText(holder, in: app)
+        app.textFields["edit.cardCode"].replaceText(code, in: app)
+    }
+
+    func setCardNumber(_ number: String) { app.textFields["edit.cardNumber"].wait().replaceText(number, in: app) }
+
     func setPassword(_ password: String) { app.secureTextFields["edit.password"].wait().replaceText(password, in: app) }
 
     func save() {
@@ -205,6 +224,8 @@ struct ItemDetailScreen {
     let app: XCUIApplication
 
     var password: XCUIElement { app.staticTexts["detail.field.password"] }
+    var totpCode: XCUIElement { app.staticTexts["detail.totp.code"] }
+    var cardNumber: XCUIElement { app.staticTexts["detail.field.number"] }
 
     func toggleReveal() { app.buttons["detail.reveal"].tapVisible(in: app) }
 

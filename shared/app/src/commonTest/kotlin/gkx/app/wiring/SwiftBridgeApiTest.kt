@@ -68,8 +68,29 @@ class SwiftBridgeApiTest {
     }
 
     @Test
+    fun totpCodeComesFromTheFormAndBareSecretsBecomeUris() {
+        val secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" // RFC 6238 付録 B の秘密
+        val typed = ItemForm.login("n", "u", "p", "", "", "gezd gnbv gy3t qojq gezd gnbv gy3t qojq")
+        assertTrue(typed.isValid)
+        assertEquals("otpauth://totp/?secret=$secret", (typed.toContent() as LoginItem).totp)
+        val code = assertNotNull(typed.totpCode(59))
+        assertEquals("287082", code.code)
+        assertEquals(1, code.secondsRemaining)
+        assertEquals(30, code.periodSeconds)
+        assertEquals("TotpCode(<redacted>)", code.toString())
+        assertEquals("081804", assertNotNull(ItemForm.of(typed.toContent()).totpCode(1111111109)).code)
+        // 設定が無い・読めない・ログイン以外は null(例外にしない)
+        assertNull(ItemForm.login("n", "u", "p", "", "").totpCode(59))
+        assertNull(ItemForm.login("n", "u", "p", "", "", "!!").totpCode(59))
+        assertNull(typed.totpCode(-1))
+        assertNull(ItemForm.secureNote("n", "b").totpCode(59))
+        assertEquals(listOf("totp"), ItemForm.login("n", "u", "p", "", "", "!!").issues().map { it.field })
+        assertNull((ItemForm.login("n", "u", "p", "", "", "  ").toContent() as LoginItem).totp)
+    }
+
+    @Test
     fun creditCardFormNormalizesNumberAndRoundTrips() {
-        val form = ItemForm.creditCard("メイン", "4111 1111-1111 1111", "2031-07", "TARO", "123", "memo")
+        val form = ItemForm.creditCard("メイン", "4111 1111-1111 1111", "07/31", "TARO", "123", "memo")
         assertEquals(ItemFormKind.CREDIT_CARD, form.kind)
         assertTrue(form.isValid)
         assertFalse(form.cardNumberLooksMistyped)

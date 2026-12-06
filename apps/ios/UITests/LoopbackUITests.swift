@@ -166,6 +166,58 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertTrue(items.row(named: "Wi-Fi").exists)
     }
 
+    // MARK: 3b. ワンタイムコードとカード(T114)
+
+    func testTotpCodeAndCreditCardCreateEditDelete() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+
+        // ログインに設定キーを入れると、詳細に 6 桁のコードと残り秒数が出る
+        let edit = items.add()
+        edit.fillLogin(name: "GitHub", username: "taro", password: "pw", url: "https://github.com")
+        edit.setTotp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        edit.save()
+        let login = items.open(named: "GitHub")
+        login.totpCode.wait()
+        let spoken = login.totpCode.label.replacingOccurrences(of: " ", with: "")
+        XCTAssertEqual(spoken.count, 6, "6 桁のコード")
+        XCTAssertTrue(spoken.allSatisfy(\.isNumber))
+        XCTAssertTrue(app.element("detail.totp.remaining").exists)
+        XCTAssertFalse(app.element("detail.field.totp").exists, "設定の文字列は出さない")
+        // 編集で別の項目を変えても、コードは残る
+        let relogin = login.edit()
+        relogin.setPassword("pw2")
+        relogin.save()
+        login.totpCode.wait()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // カード: 作成 → 伏せ字(下 4 桁)→ 表示 → 編集 → 削除
+        items.add().fillCard(name: "メインのカード", number: "4111 1111 1111 1111", expiry: "07/31", holder: "TARO YAMADA", code: "123")
+        XCTAssertFalse(app.element("edit.cardNumberWarning").exists)
+        ItemEditScreen(app: app).save()
+        let card = items.open(named: "メインのカード")
+        card.cardNumber.wait()
+        XCTAssertEqual(card.cardNumber.label, "•••• 1111", "既定は下 4 桁だけ")
+        XCTAssertEqual(app.staticTexts["detail.field.expiry"].label, "07/31")
+        card.toggleReveal()
+        card.cardNumber.waitForLabel("==", "4111 1111 1111 1111")
+        card.toggleReveal()
+
+        let editing = card.edit()
+        editing.setCardNumber("5555 5555 5555 4445") // 末尾を 1 つ変えた番号(検査に合わない)
+        app.element("edit.cardNumberWarning").wait(UIWait.normal, "入力の誤りの警告が出る")
+        editing.setCardNumber("5555 5555 5555 4444")
+        app.element("edit.cardNumberWarning").waitForDisappearance()
+        editing.save()
+        card.cardNumber.waitForLabel("==", "•••• 4444")
+        XCTAssertEqual(card.historyVersionCount(), 2)
+
+        card.delete()
+        items.list.wait()
+        items.row(named: "メインのカード").waitForDisappearance()
+        XCTAssertTrue(items.row(named: "GitHub").exists)
+    }
+
     // MARK: 4. オフラインの編集 → 復帰後の同期
 
     func testOfflineEditIsSentAfterReconnecting() {

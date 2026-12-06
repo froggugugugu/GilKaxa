@@ -50,6 +50,19 @@ class CreditCardTest {
     }
 
     @Test
+    fun expiryInputAndDisplay() {
+        assertEquals("2031-07", CardExpiry.normalize("2031-07"))
+        assertEquals("2031-07", CardExpiry.normalize("07/31"))
+        assertEquals("2031-07", CardExpiry.normalize(" 7 / 2031 "))
+        assertEquals("2031-12", CardExpiry.normalize("12/31"))
+        for (bad in listOf("", "13/31", "0/31", "07-31", "07/3", "07/031", "2031-13", "July 2031")) assertNull(CardExpiry.normalize(bad), bad)
+        assertEquals("07/31", CardExpiry.onCard("2031-07"))
+        assertEquals("x", CardExpiry.onCard("x"))
+        // 表示値を入力に戻しても保存値は同じ
+        assertEquals("2031-07", CardExpiry.normalize(CardExpiry.onCard("2031-07")))
+    }
+
+    @Test
     fun schemaRoundTripAndDeterministicOrder() {
         val full = CreditCardItem("メインのカード", visa, "2031-07", "TARO YAMADA", "123", "年会費あり")
         val json = ItemSchema.encode(full).decodeToString()
@@ -102,7 +115,7 @@ class CreditCardTest {
         assertTrue(hidden.getValue("number").isSecret)
         assertEquals(ItemDisplay.MASK, hidden.getValue("code").text)
         assertEquals(ItemDisplay.MASK, hidden.getValue("notes").text)
-        assertEquals("2031-07", hidden.getValue("expiry").text)
+        assertEquals("07/31", hidden.getValue("expiry").text)
         assertEquals("TARO", hidden.getValue("holder").text)
         assertFalse(hidden.values.any { it.text.contains(visa) || it.text.contains("123") && it.label == "code" })
         val shown = ItemDisplay.fields(item, revealSecrets = true).associate { it.label to it.text }

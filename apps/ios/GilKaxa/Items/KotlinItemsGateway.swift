@@ -7,14 +7,23 @@ extension ItemDraft {
     /// Kotlin の平坦な形へ(種類に無い項目は Kotlin 側が使わない)。
     var kotlinForm: ItemForm {
         ItemForm(
-            kind: kind == .secureNote ? .secureNote : .login,
-            name: name, username: username, password: password, url: url, notes: notes, body: body, totp: totp
+            kind: kotlinKind,
+            name: name, username: username, password: password, url: url, notes: notes, body: body, totp: totp,
+            cardNumber: cardNumber, cardExpiry: cardExpiry, cardHolder: cardHolder, cardCode: cardCode
         )
+    }
+
+    private var kotlinKind: ItemFormKind {
+        switch kind {
+        case .login: return .login
+        case .secureNote: return .secureNote
+        case .creditCard: return .creditCard
+        }
     }
 
     /// Kotlin の `ItemForm` から(`KotlinItemsGateway.itemForm(view)` の結果)。
     init(kotlin f: ItemForm) {
-        self.init(kind: f.kind == .secureNote ? .secureNote : .login)
+        self.init(kind: f.kind == .secureNote ? .secureNote : (f.kind == .creditCard ? .creditCard : .login))
         name = f.name
         username = f.username
         password = f.password
@@ -22,12 +31,26 @@ extension ItemDraft {
         notes = f.notes
         body = f.body
         totp = f.totp
+        cardNumber = f.cardNumber
+        cardExpiry = f.cardExpiry
+        cardHolder = f.cardHolder
+        cardCode = f.cardCode
     }
 
     /// 違反の一覧(空なら有効)。規則は Kotlin の `ItemSchema.validate`(`ItemForm.issues()`)。
     func validate() -> [ItemDraftError] {
         kotlinForm.issues().map(ItemDraftError.init(kotlin:))
     }
+
+    /// `date` の時点のワンタイムコード(設定が無い・読めないときは nil)。計算は Kotlin(`ItemForm.totpCode`)。
+    func totpCode(at date: Date) -> TotpCodeModel? {
+        kotlinForm.totpCode(unixSeconds: Int64(date.timeIntervalSince1970)).map {
+            TotpCodeModel(code: $0.code, secondsRemaining: Int($0.secondsRemaining), periodSeconds: Int($0.periodSeconds))
+        }
+    }
+
+    /// カード番号が入力の誤りらしい(Kotlin の Luhn の検査)。警告だけで、保存は止めない。
+    var cardNumberLooksMistyped: Bool { kotlinForm.cardNumberLooksMistyped }
 }
 
 extension ItemDraftError {
@@ -43,7 +66,8 @@ enum ItemDisplayFormatter {
 
     static func fields(_ draft: ItemDraft, revealSecrets: Bool) -> [ItemFieldModel] {
         draft.kotlinForm.displayFields(revealSecrets: revealSecrets).compactMap { f in
-            guard let field = ItemDraft.Field(rawValue: f.field), field != .name else { return nil }
+            // ワンタイムコードの設定(URI)は項目として出さない。詳細はコードを別の行で出す
+            guard let field = ItemDraft.Field(rawValue: f.field), field != .name, field != .totp else { return nil }
             return ItemFieldModel(field: field, displayText: f.text, rawValue: draft.value(field), isSecret: f.isSecret)
         }
     }

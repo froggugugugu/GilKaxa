@@ -110,7 +110,7 @@ private struct ItemRow: View {
     private var subtitle: String? {
         if let u = item.username, !u.isEmpty { return u }
         if let url = item.url, !url.isEmpty { return url }
-        return item.kind == .secureNote ? "セキュアメモ" : nil
+        return item.kind == .login ? nil : item.kind.title
     }
 }
 

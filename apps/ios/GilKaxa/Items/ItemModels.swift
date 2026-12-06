@@ -5,10 +5,23 @@ import Foundation
 // Swift には写さない。橋渡し(`ItemDraft` ⇔ `ItemForm`、`validate()`、`ItemDisplayFormatter`)は `KotlinItemsGateway.swift` に置く。
 
 enum ItemKind: String, Equatable, CaseIterable {
-    case login, secureNote
+    case login, secureNote, creditCard
 
-    var title: String { self == .login ? "ログイン" : "セキュアメモ" }
-    var symbol: String { self == .login ? "key.fill" : "note.text" }
+    var title: String {
+        switch self {
+        case .login: return "ログイン"
+        case .secureNote: return "セキュアメモ"
+        case .creditCard: return "カード"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .login: return "key.fill"
+        case .secureNote: return "note.text"
+        case .creditCard: return "creditcard.fill"
+        }
+    }
 }
 
 /// 復号できなかった理由(`ItemReadFailure` の写し)。
@@ -39,6 +52,10 @@ struct ItemDraftError: Equatable {
 struct ItemDraft: Equatable {
     enum Field: String, CaseIterable {
         case name, username, password, url, notes, body
+        /// ワンタイムコードの設定(`otpauth://`)。詳細にはコードを出し、設定そのものは出さない。
+        case totp
+        // カード(Kotlin の項目名)
+        case number, expiry, holder, code
 
         var title: String {
             switch self {
@@ -48,10 +65,15 @@ struct ItemDraft: Equatable {
             case .url: return "URL"
             case .notes: return "メモ"
             case .body: return "本文"
+            case .totp: return "ワンタイムコードの設定"
+            case .number: return "カード番号"
+            case .expiry: return "有効期限"
+            case .holder: return "名義"
+            case .code: return "セキュリティコード"
             }
         }
 
-        var isSecret: Bool { self == .password || self == .notes || self == .body }
+        var isSecret: Bool { [.password, .notes, .body, .totp, .number, .code].contains(self) }
     }
 
     var kind: ItemKind
@@ -61,8 +83,13 @@ struct ItemDraft: Equatable {
     var url = ""
     var notes = ""
     var body = ""
-    /// ログインのワンタイムコードの設定(`otpauth://`)。編集で消さないために運ぶ。画面の項目は T114 で足す。
+    /// ログインのワンタイムコードの設定(`otpauth://` か、秘密のキーだけ。保存のとき Kotlin が URI にそろえる)。
     var totp = ""
+    /// カードの項目。番号は区切り付きの入力も受け、保存のとき Kotlin が数字だけにそろえる。有効期限は `MM/YY` か `YYYY-MM`。
+    var cardNumber = ""
+    var cardExpiry = ""
+    var cardHolder = ""
+    var cardCode = ""
 
     init(kind: ItemKind = .login) { self.kind = kind }
 
@@ -70,6 +97,12 @@ struct ItemDraft: Equatable {
         var d = ItemDraft(kind: .login)
         d.name = name; d.username = username; d.password = password
         d.url = url ?? ""; d.notes = notes ?? ""
+        return d
+    }
+
+    static func creditCard(name: String, number: String, expiry: String = "", holder: String = "", code: String = "", notes: String = "") -> ItemDraft {
+        var d = ItemDraft(kind: .creditCard)
+        d.name = name; d.cardNumber = number; d.cardExpiry = expiry; d.cardHolder = holder; d.cardCode = code; d.notes = notes
         return d
     }
 
@@ -88,7 +121,25 @@ struct ItemDraft: Equatable {
         case .url: return url
         case .notes: return notes
         case .body: return body
+        case .totp: return totp
+        case .number: return cardNumber
+        case .expiry: return cardExpiry
+        case .holder: return cardHolder
+        case .code: return cardCode
         }
+    }
+}
+
+/// ある時点のワンタイムコード(Kotlin の `TotpCode` の写し)。`secondsRemaining` 秒後に切り替わる。
+struct TotpCodeModel: Equatable {
+    let code: String
+    let secondsRemaining: Int
+    let periodSeconds: Int
+
+    /// 読みやすい区切り(`123 456`)。コピーするのは `code`。
+    var displayText: String {
+        let half = code.count / 2
+        return code.count >= 6 ? "\(code.prefix(half)) \(code.suffix(code.count - half))" : code
     }
 }
 

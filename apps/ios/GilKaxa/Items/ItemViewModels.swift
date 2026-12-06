@@ -87,6 +87,7 @@ final class ItemDetailViewModel: ObservableObject {
     @Published private(set) var preRestore: [PreRestoreVersionModel] = []
     @Published var errorMessage: String?
     @Published private(set) var copiedField: ItemDraft.Field?
+    @Published private(set) var copiedTotp = false
 
     let itemId: String
     private let gateway: ItemsGateway
@@ -124,9 +125,21 @@ final class ItemDetailViewModel: ObservableObject {
 
     func toggleReveal() { revealSecrets.toggle() }
 
+    /// `date` の時点のワンタイムコード(ログインに設定があるときだけ)。
+    func totpCode(at date: Date) -> TotpCodeModel? { detail?.draft?.totpCode(at: date) }
+
+    /// いまのコードをコピーする(秘密として扱い、クリップボードから自動で消える)。
+    func copyTotp(at date: Date) {
+        guard let c = totpCode(at: date) else { return }
+        copier.copy(c.code, isSecret: true)
+        copiedTotp = true
+        copiedField = nil
+    }
+
     func copy(_ field: ItemFieldModel) {
         copier.copy(field.rawValue, isSecret: field.isSecret)
         copiedField = field.field
+        copiedTotp = false
     }
 
     func loadHistory() { history = gateway.history(itemId: itemId) }

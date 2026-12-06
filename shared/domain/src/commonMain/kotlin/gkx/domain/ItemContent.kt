@@ -89,7 +89,6 @@ object ItemSchema {
     const val MAX_TEXT = 100_000
 
     private val SUPPORTED = setOf(CURRENT)
-    private val EXPIRY = Regex("""^[0-9]{4}-(0[1-9]|1[0-2])$""")
     private val CARD_CODE = Regex("""^[0-9]{3,4}$""")
 
     fun isSupported(schemaVer: Int): Boolean = schemaVer in SUPPORTED
@@ -116,7 +115,7 @@ object ItemSchema {
             is SecureNoteItem -> limit("body", content.body, MAX_TEXT)
             is CreditCardItem -> {
                 if (!CardNumber.isStored(content.number)) errors += "number が数字 ${CardNumber.MIN_DIGITS}〜${CardNumber.MAX_DIGITS} 桁でない"
-                if (content.expiry != null && !EXPIRY.matches(content.expiry)) errors += "expiry が年月(YYYY-MM)でない"
+                if (content.expiry != null && !CardExpiry.isStored(content.expiry)) errors += "expiry が年月(YYYY-MM)でない"
                 limit("holder", content.holder, MAX_FIELD)
                 if (content.code != null && !CARD_CODE.matches(content.code)) errors += "code が数字 3〜4 桁でない"
                 limit("notes", content.notes, MAX_TEXT)
@@ -239,7 +238,7 @@ object ItemDisplay {
                 add(DisplayField("name", content.name, false))
                 // 伏せているあいだも下 4 桁は見せる(どのカードかを見分けるため)。保存値は変えない
                 add(DisplayField("number", if (revealSecrets) CardNumber.grouped(content.number) else CardNumber.masked(content.number), true))
-                content.expiry?.let { add(DisplayField("expiry", it, false)) }
+                content.expiry?.let { add(DisplayField("expiry", CardExpiry.onCard(it), false)) }
                 content.holder?.let { add(DisplayField("holder", it, false)) }
                 content.code?.let { add(secret("code", it)) }
                 content.notes?.let { add(secret("notes", it)) }

@@ -94,6 +94,14 @@ struct ItemDetailContent: View {
                 ForEach(model.fields) { f in
                     FieldRow(field: f, copied: model.copiedField == f.field) { model.copy(f) }
                 }
+                if model.totpCode(at: Date()) != nil {
+                    // 1 秒ごとに描き直す(コードと残り秒数は Kotlin が時刻から計算する)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let c = model.totpCode(at: context.date) {
+                            TotpRow(code: c, copied: model.copiedTotp) { model.copyTotp(at: Date()) }
+                        }
+                    }
+                }
             } footer: {
                 if let t = model.updatedByText {
                     Text(t).accessibilityIdentifier("detail.updatedBy")
@@ -147,6 +155,40 @@ private struct FieldRow: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("\(field.field.title)をコピー")
             .accessibilityIdentifier("detail.copy.\(field.field.rawValue)")
+        }
+    }
+}
+
+/// ワンタイムコードの行。コードと、切り替わるまでの残り秒数を出す。
+private struct TotpRow: View {
+    let code: TotpCodeModel
+    let copied: Bool
+    let onCopy: () -> Void
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text("ワンタイムコード").font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                Text(code.displayText)
+                    .font(.title3.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Theme.Palette.primaryText)
+                    .textSelection(.disabled)
+                    .accessibilityLabel(code.code.map(String.init).joined(separator: " "))
+                    .accessibilityIdentifier("detail.totp.code")
+            }
+            Spacer(minLength: 0)
+            Text("あと \(code.secondsRemaining) 秒")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(code.secondsRemaining <= 5 ? Theme.Palette.warning : Theme.Palette.secondaryText)
+                .accessibilityIdentifier("detail.totp.remaining")
+            Button(action: onCopy) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("ワンタイムコードをコピー")
+            .accessibilityIdentifier("detail.copy.totp")
         }
     }
 }
