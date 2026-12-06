@@ -321,6 +321,40 @@ for v in docs["seal"]["vectors"]:
         if seal_open(H(i["sealed_hex"]), H(i["recipient_pk_hex"]), H(i["recipient_sk_hex"])) is not None:
             fail(f"{v['id']}: 負例が開いてしまった")
 
+# totp: 生成器(Python の hmac)とは別経路 = RFC の表の写しと、openssl の HMAC で再計算
+import subprocess  # noqa: E402
+
+RFC6238 = {59: ("94287082", "46119246", "90693936"), 1111111109: ("07081804", "68084774", "25091201"),
+           1111111111: ("14050471", "67062674", "99943326"), 1234567890: ("89005924", "91819424", "93441116"),
+           2000000000: ("69279037", "90698825", "38618901"), 20000000000: ("65353130", "77737706", "47863826")}
+RFC4226 = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"]
+seen_rfc = 0
+for v in docs["totp"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    counter = i["unix_time"] // i["period"]
+    if counter != e["counter"] or len(e["code"]) != i["digits"]:
+        fail(f"{v['id']}: counter / 桁数")
+    pad = "=" * (-len(i["secret_base32"]) % 8)
+    if base64.b32decode(i["secret_base32"] + pad).hex() != i["secret_hex"]:
+        fail(f"{v['id']}: Base32")
+    r = subprocess.run(["openssl", "dgst", "-" + i["algorithm"].lower(), "-mac", "HMAC", "-macopt", "hexkey:" + i["secret_hex"], "-binary"],
+                       input=counter.to_bytes(8, "big"), capture_output=True, check=True)
+    mac = r.stdout
+    o = mac[-1] & 0x0F
+    code = str((int.from_bytes(mac[o:o + 4], "big") & 0x7FFFFFFF) % 10 ** i["digits"]).zfill(i["digits"])
+    if code != e["code"]:
+        fail(f"{v['id']}: openssl の HMAC と不一致")
+    if v["id"].startswith("rfc6238-"):
+        if e["code"] != RFC6238[i["unix_time"]][["SHA1", "SHA256", "SHA512"].index(i["algorithm"])]:
+            fail(f"{v['id']}: RFC 6238 の表と不一致")
+        seen_rfc += 1
+    if v["id"].startswith("rfc4226-"):
+        if e["code"] != RFC4226[counter]:
+            fail(f"{v['id']}: RFC 4226 の表と不一致")
+        seen_rfc += 1
+if seen_rfc != 28:
+    fail(f"totp: RFC のベクタが {seen_rfc} 件(28 件のはず)")
+
 # ---- 3. 別実装のモデルで再生
 for v in docs["version_sequence"]["vectors"]:
     head, seq, hist = {}, 0, {}

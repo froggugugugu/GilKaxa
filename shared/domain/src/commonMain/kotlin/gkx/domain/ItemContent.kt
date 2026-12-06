@@ -21,6 +21,8 @@ data class LoginItem(
     val password: String,
     val url: String? = null,
     val notes: String? = null,
+    /** ワンタイムコードの設定(`otpauth://totp/...` の URI。[TotpUri] で読む)。無ければ null。 */
+    val totp: String? = null,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.LOGIN
     override fun toString(): String = "LoginItem(<redacted>)"
@@ -55,7 +57,7 @@ enum class OpenFailure {
  * アイテム平文のスキーマ(`schema_ver` = [CURRENT])。
  *
  * ```
- * login:       {"type":"login","name":S,"username":S,"password":S,"url":S?,"notes":S?}
+ * login:       {"type":"login","name":S,"username":S,"password":S,"url":S?,"notes":S?,"totp":S?}
  * secure_note: {"type":"secure_note","name":S,"body":S}
  * ```
  * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
@@ -87,6 +89,8 @@ object ItemSchema {
                 limit("password", content.password, MAX_FIELD)
                 limit("url", content.url, MAX_FIELD)
                 limit("notes", content.notes, MAX_TEXT)
+                limit("totp", content.totp, MAX_FIELD)
+                if (content.totp != null && TotpUri.parse(content.totp) == null) errors += "totp が読めない"
             }
             is SecureNoteItem -> limit("body", content.body, MAX_TEXT)
         }
@@ -106,6 +110,7 @@ object ItemSchema {
                 fields["password"] = JsonString(content.password)
                 content.url?.let { fields["url"] = JsonString(it) }
                 content.notes?.let { fields["notes"] = JsonString(it) }
+                content.totp?.let { fields["totp"] = JsonString(it) }
             }
             is SecureNoteItem -> fields["body"] = JsonString(content.body)
         }
@@ -144,13 +149,15 @@ object ItemSchema {
             ItemType.LOGIN.wire -> {
                 val (url, urlOk) = optStr("url")
                 val (notes, notesOk) = optStr("notes")
-                if (!urlOk || !notesOk) return bad
+                val (totp, totpOk) = optStr("totp")
+                if (!urlOk || !notesOk || !totpOk) return bad
                 LoginItem(
                     name = name,
                     username = str("username") ?: return bad,
                     password = str("password") ?: return bad,
                     url = url,
                     notes = notes,
+                    totp = totp,
                 )
             }
             ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad)
@@ -179,6 +186,7 @@ object ItemDisplay {
                 add(secret("password", content.password))
                 content.url?.let { add(DisplayField("url", it, false)) }
                 content.notes?.let { add(secret("notes", it)) }
+                content.totp?.let { add(secret("totp", it)) }
             }
             is SecureNoteItem -> listOf(
                 DisplayField("name", content.name, false),

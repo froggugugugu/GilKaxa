@@ -8,7 +8,7 @@ extension ItemDraft {
     var kotlinForm: ItemForm {
         ItemForm(
             kind: kind == .secureNote ? .secureNote : .login,
-            name: name, username: username, password: password, url: url, notes: notes, body: body
+            name: name, username: username, password: password, url: url, notes: notes, body: body, totp: totp
         )
     }
 
@@ -21,6 +21,7 @@ extension ItemDraft {
         url = f.url
         notes = f.notes
         body = f.body
+        totp = f.totp
     }
 
     /// 違反の一覧(空なら有効)。規則は Kotlin の `ItemSchema.validate`(`ItemForm.issues()`)。

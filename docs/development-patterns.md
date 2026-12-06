@@ -131,3 +131,4 @@
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
 - libsodium の版(1.0.22)は読み込み時に照合する。
+- ワンタイムコードは `gkx.crypto.Otp`(HMAC は OS 標準。ADR-005)で計算し、`otpauth://` の解析は `gkx.domain.TotpUri`、設定はログインの `totp`(URI の文字列のまま保存)に置く。アルゴリズム名は `OtpAlgorithm.fromWire` だけが解釈する(`shared/crypto` の外で綴ると `checkNoPrimitivesOutsideCrypto` が失敗する。テストの文字列も対象)。時刻は引数で渡す。`ItemForm` / Swift の `ItemDraft` は `totp` を運ぶ(編集で消さないため)

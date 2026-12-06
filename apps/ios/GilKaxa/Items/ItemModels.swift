@@ -61,6 +61,8 @@ struct ItemDraft: Equatable {
     var url = ""
     var notes = ""
     var body = ""
+    /// ログインのワンタイムコードの設定(`otpauth://`)。編集で消さないために運ぶ。画面の項目は T114 で足す。
+    var totp = ""
 
     init(kind: ItemKind = .login) { self.kind = kind }
 

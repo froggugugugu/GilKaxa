@@ -2,7 +2,7 @@
 
 ## ステータス
 
-Accepted(M1 の範囲外。M2)
+Accepted(TOTP の HMAC は 2026-12-06 に実装。パスキーの ES256 は未実装)
 
 ## コンテキスト
 
@@ -11,6 +11,14 @@ libsodium は HMAC-SHA1 と P-256 ECDSA を持たない。自前実装は避け�
 ## 判断
 
 `shared/crypto` のインターフェース越しに `expect` / `actual` で、iOS は CommonCrypto / CryptoKit、Android は `javax.crypto` を使う。
+
+### 実装(2026-12-06。TOTP)
+
+- 置き場は `shared/crypto` の `OsMac`(`internal expect object`)。iOS は CommonCrypto の `CCHmac`(`platform.CoreCrypto`)、JVM は `javax.crypto.Mac`。SHA-1 / SHA-256 / SHA-512 の 3 つとも OS の実装を使う(経路を 1 本にする)。
+- 公開するのは `Otp.hotp` / `Otp.totp`(RFC 4226 / RFC 6238。時刻は引数)と `OtpAlgorithm` だけ。HMAC そのものは外へ出さない。
+- `shared/platform` の `OsCrypto.hmacSha256(keyAlias, ...)` は使わない。TOTP の秘密は保管庫のアイテムの中にあり、OS の鍵(別名で参照する鍵)ではないため。暗号の呼び出しを `shared/crypto` の外に置かない検査(`checkNoPrimitivesOutsideCrypto`)にも例外を足さずに済む。
+- アルゴリズム名(`algorithm` の値)の解釈は `OtpAlgorithm.fromWire` に閉じ、`shared/crypto` の外では綴らない。
+- 検証: `protocol/vectors/totp.json`(RFC 6238 付録 B の 18 件、RFC 4226 付録 D の 10 件、境界 7 件)。生成は Python の `hmac`、照合は RFC の表の写しと `openssl` の HMAC(別経路)。Kotlin は JVM と iOS シミュレータで全件一致。
 
 ## 検討した代替案
 

@@ -11,6 +11,7 @@
 """
 import base64
 import hashlib
+import hmac
 import json
 import os
 import sys
@@ -1333,6 +1334,77 @@ def gen_restore_acceptance(out):
           "`reason` は拒否・確認待ちの理由。`cut_seq` より大きい seq のローカル確定版を「復元前の版」として退避する。")
 
 
+# ---------------------------------------------------------------- totp
+
+
+RFC6238_SECRETS = {
+    "SHA1": b"12345678901234567890",
+    "SHA256": b"12345678901234567890123456789012",
+    "SHA512": b"1234567890123456789012345678901234567890123456789012345678901234",
+}
+# RFC 6238 付録 B の表(時刻 → SHA1 / SHA256 / SHA512 の 8 桁)。生成した値をこの表と照合する
+RFC6238_TABLE = [
+    (59, "94287082", "46119246", "90693936"),
+    (1111111109, "07081804", "68084774", "25091201"),
+    (1111111111, "14050471", "67062674", "99943326"),
+    (1234567890, "89005924", "91819424", "93441116"),
+    (2000000000, "69279037", "90698825", "38618901"),
+    (20000000000, "65353130", "77737706", "47863826"),
+]
+# RFC 4226 付録 D(カウンター 0〜9 の 6 桁)
+RFC4226_TABLE = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"]
+
+
+def hotp(alg: str, secret: bytes, counter: int, digits: int) -> str:
+    mac = hmac.new(secret, counter.to_bytes(8, "big"), getattr(hashlib, alg.lower())).digest()
+    o = mac[-1] & 0x0F
+    return str((int.from_bytes(mac[o:o + 4], "big") & 0x7FFFFFFF) % (10 ** digits)).zfill(digits)
+
+
+def totp_vector(vid, desc, source, alg, secret: bytes, t, period, digits):
+    counter = t // period
+    return {
+        "id": vid, "description": desc, "source": source,
+        "input": {"algorithm": alg, "secret_hex": secret.hex(),
+                  "secret_base32": base64.b32encode(secret).decode().rstrip("="),
+                  "unix_time": t, "period": period, "digits": digits},
+        "expected": {"counter": counter, "code": hotp(alg, secret, counter, digits)},
+    }
+
+
+def gen_totp(out):
+    vs = []
+    for t, *codes in RFC6238_TABLE:
+        for alg, code in zip(("SHA1", "SHA256", "SHA512"), codes):
+            v = totp_vector(f"rfc6238-{alg.lower()}-{t}", f"RFC 6238 付録 B: {alg}、時刻 {t}、8 桁",
+                            "RFC 6238 Appendix B", alg, RFC6238_SECRETS[alg], t, 30, 8)
+            assert v["expected"]["code"] == code, (alg, t)
+            vs.append(v)
+    for c, code in enumerate(RFC4226_TABLE):
+        v = totp_vector(f"rfc4226-count-{c}", f"RFC 4226 付録 D: カウンター {c}、6 桁(period 1 でカウンター = 時刻)",
+                        "RFC 4226 Appendix D", "SHA1", RFC6238_SECRETS["SHA1"], c, 1, 6)
+        assert v["expected"]["code"] == code, c
+        vs.append(v)
+    # よく使われる形(6 桁・30 秒)と、境界(時刻 0、周期の切り替わり、60 秒周期、7 桁、先頭が 0 になる値)
+    sec = det("totp:secret-20", 20)
+    for vid, desc, alg, t, period, digits in [
+        ("common-6-30", "6 桁・30 秒(既定の形)", "SHA1", 1795000000, 30, 6),
+        ("time-zero", "時刻 0(カウンター 0)", "SHA1", 0, 30, 6),
+        ("period-last-second", "周期の最後の 1 秒(次の 1 秒で変わる)", "SHA1", 1795000019, 30, 6),
+        ("period-next-second", "周期の最初の 1 秒", "SHA1", 1795000020, 30, 6),
+        ("period-60", "60 秒周期", "SHA256", 1795000000, 60, 6),
+        ("digits-7", "7 桁", "SHA512", 1795000000, 30, 7),
+    ]:
+        vs.append(totp_vector(vid, desc, "RFC 6238 §4(T = floor(時刻 / 周期))", alg, sec, t, period, digits))
+    assert vs[-4]["expected"]["code"] != vs[-3]["expected"]["code"]
+    zero = next(t for t in range(1795000000, 1795300000, 30) if hotp("SHA1", sec, t // 30, 6).startswith("0"))
+    vs.append(totp_vector("leading-zero", "先頭が 0 のコード(桁を落とさない)", "RFC 4226 §5.3", "SHA1", sec, zero, 30, 6))
+    write(out, "totp.json", "totp",
+          "TOTP(RFC 6238)と HOTP(RFC 4226)。HMAC は Python 標準の hmac / hashlib で計算し、RFC の表と一致することを生成時に確認する。",
+          ["RFC 6238 Appendix B", "RFC 4226 Appendix D", "docs/adr/ADR_005_os-crypto.md"],
+          vs, ENC_COMMON + " `secret_base32` は RFC 4648 の Base32(パディングなし)。`unix_time` は秒。")
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
@@ -1352,6 +1424,7 @@ def main():
     gen_approve_signature(out)
     gen_restore_declaration(out)
     gen_restore_acceptance(out)
+    gen_totp(out)
 
 
 if __name__ == "__main__":

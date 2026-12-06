@@ -52,6 +52,21 @@ class SwiftBridgeApiTest {
     }
 
     @Test
+    fun loginFormKeepsTotpThroughAnEdit() {
+        // 編集(ItemContent → ItemForm → ItemContent)でワンタイムコードの設定を落とさない
+        val uri = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        val content = LoginItem("n", "u", "p", totp = uri)
+        val form = ItemForm.of(content)
+        assertEquals(uri, form.totp)
+        assertEquals(content, form.toContent())
+        assertEquals(content.copy(password = "new"), ItemForm.login(form.name, form.username, "new", form.url, form.notes, form.totp).toContent())
+        // 設定を持たない口は「無し」
+        assertEquals("", ItemForm.login("n", "u", "p", "", "").totp)
+        assertEquals("", ItemForm(ItemFormKind.LOGIN, "n", "u", "p", "", "", "").totp)
+        assertEquals(listOf("totp が読めない"), ItemForm.login("n", "u", "p", "", "", "x").validate())
+    }
+
+    @Test
     fun secureNoteFormRoundTripsThroughItemContent() {
         val content = SecureNoteItem("Wi-Fi", "ルーターの裏")
         val form = ItemForm.of(content)

@@ -30,7 +30,7 @@ class ItemFormField(val field: String, val text: String, val isSecret: Boolean) 
  * アイテムの平坦な形(Swift 向け)。低層の `ItemContent`(`LoginItem` / `SecureNoteItem`)は XCFramework に出さない(ARCH §3)ので、
  * 画面とのやり取りはこの型で行う。値は保存値そのもの(伏せ字などの表示用の加工は [displayFields] が別の値として作る)。
  *
- * 種類に無い項目は使わない(ログインの [body]、セキュアメモの [username] など)。任意の項目([url] / [notes])の空文字は「無し」と同じで、
+ * 種類に無い項目は使わない(ログインの [body]、セキュアメモの [username] など)。任意の項目([url] / [notes] / [totp])の空文字は「無し」と同じで、
  * `ItemContent` へは null として写す(往復すると `url = ""` と `url = null` の区別は消える)。
  * `toString` は中身を出さない(ログ混入の防止。ARCH §12.2)。
  */
@@ -42,10 +42,16 @@ class ItemForm(
     val url: String,
     val notes: String,
     val body: String,
+    /** ログインのワンタイムコードの設定(`otpauth://totp/...`)。空文字は「無し」。 */
+    val totp: String,
 ) {
+    /** ワンタイムコードの設定を持たない形(Kotlin/Native は既定引数を Swift に出さないので別に置く)。 */
+    constructor(kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String) :
+        this(kind, name, username, password, url, notes, body, "")
+
     /** `ItemContent` へ写す(検証はしない)。 */
     internal fun toContent(): ItemContent = when (kind) {
-        ItemFormKind.LOGIN -> LoginItem(name, username, password, url.ifEmpty { null }, notes.ifEmpty { null })
+        ItemFormKind.LOGIN -> LoginItem(name, username, password, url.ifEmpty { null }, notes.ifEmpty { null }, totp.ifEmpty { null })
         ItemFormKind.SECURE_NOTE -> SecureNoteItem(name, body)
     }
 
@@ -63,9 +69,9 @@ class ItemForm(
 
     override fun equals(other: Any?): Boolean =
         other is ItemForm && kind == other.kind && name == other.name && username == other.username && password == other.password &&
-            url == other.url && notes == other.notes && body == other.body
+            url == other.url && notes == other.notes && body == other.body && totp == other.totp
 
-    override fun hashCode(): Int = listOf(kind, name, username, password, url, notes, body).hashCode()
+    override fun hashCode(): Int = listOf(kind, name, username, password, url, notes, body, totp).hashCode()
 
     override fun toString(): String = "ItemForm($kind, <redacted>)"
 
@@ -79,12 +85,15 @@ class ItemForm(
         const val MASK: String = ItemDisplay.MASK
 
         fun login(name: String, username: String, password: String, url: String, notes: String): ItemForm =
-            ItemForm(ItemFormKind.LOGIN, name, username, password, url, notes, "")
+            login(name, username, password, url, notes, "")
+
+        fun login(name: String, username: String, password: String, url: String, notes: String, totp: String): ItemForm =
+            ItemForm(ItemFormKind.LOGIN, name, username, password, url, notes, "", totp)
 
         fun secureNote(name: String, body: String): ItemForm = ItemForm(ItemFormKind.SECURE_NOTE, name, "", "", "", "", body)
 
         internal fun of(content: ItemContent): ItemForm = when (content) {
-            is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "")
+            is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "", content.totp ?: "")
             is SecureNoteItem -> secureNote(content.name, content.body)
         }
 

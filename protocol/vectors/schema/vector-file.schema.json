@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "format_version": { "const": 1 },
-    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "approve_signature", "restore_declaration", "restore_acceptance"] },
+    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "approve_signature", "restore_declaration", "restore_acceptance", "totp"] },
     "description": { "type": "string", "minLength": 1 },
     "encoding": { "type": "string", "minLength": 1 },
     "source": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -36,7 +36,8 @@
     { "if": { "properties": { "kind": { "const": "proto_negotiation" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/proto_negotiation" } } } } },
     { "if": { "properties": { "kind": { "const": "approve_signature" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/approve_signature" } } } } },
     { "if": { "properties": { "kind": { "const": "restore_declaration" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/restore_declaration" } } } } },
-    { "if": { "properties": { "kind": { "const": "restore_acceptance" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/restore_acceptance" } } } } }
+    { "if": { "properties": { "kind": { "const": "restore_acceptance" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/restore_acceptance" } } } } },
+    { "if": { "properties": { "kind": { "const": "totp" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/totp" } } } } }
   ],
   "$defs": {
     "hex": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
@@ -54,6 +55,30 @@
         "source": { "type": "string", "minLength": 1 },
         "input": { "type": "object" },
         "expected": { "type": "object" }
+      }
+    },
+    "totp": {
+      "allOf": [{ "$ref": "#/$defs/vector_base" }],
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": ["algorithm", "secret_hex", "secret_base32", "unix_time", "period", "digits"],
+          "additionalProperties": false,
+          "properties": {
+            "algorithm": { "enum": ["SHA1", "SHA256", "SHA512"] },
+            "secret_hex": { "$ref": "#/$defs/hex", "minLength": 2 },
+            "secret_base32": { "type": "string", "pattern": "^[A-Z2-7]+$" },
+            "unix_time": { "$ref": "#/$defs/uint" },
+            "period": { "type": "integer", "minimum": 1 },
+            "digits": { "type": "integer", "minimum": 6, "maximum": 8 }
+          }
+        },
+        "expected": {
+          "type": "object",
+          "required": ["counter", "code"],
+          "additionalProperties": false,
+          "properties": { "counter": { "$ref": "#/$defs/uint" }, "code": { "type": "string", "pattern": "^[0-9]{6,8}$" } }
+        }
       }
     },
     "request_signature": {
