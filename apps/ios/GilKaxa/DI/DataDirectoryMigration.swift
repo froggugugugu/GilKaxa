@@ -1,18 +1,5 @@
 import Foundation
 
-/// 本体と自動入力拡張が共有する置き場(ADR-018)。App Group のコンテナに端末の DB と接続情報を置く。
-/// App Group の名前は Keychain のアクセスグループとしても使う(生体の口の共有)。
-enum SharedContainer {
-    static let appGroup = "group.app.gilkaxa"
-    static let directoryName = "GilKaxa"
-
-    /// 共有の置き場のディレクトリ。App Group が使えない(エンタイトルメントが無い署名など)ときは nil。
-    static func directory(fileManager: FileManager = .default) -> URL? {
-        fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
-            .appendingPathComponent(directoryName, isDirectory: true)
-    }
-}
-
 /// データの置き場を、本体のサンドボックス(M1)から共有の置き場へ移す。
 ///
 /// 順序は「複製 → 照合 → 置き換え → 旧い場所の削除」。どこで落ちても、次の起動で続きから終えられる。

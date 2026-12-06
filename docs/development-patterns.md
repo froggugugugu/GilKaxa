@@ -138,6 +138,7 @@
 - 自動入力の照合は `gkx.domain.UrlMatch.matches(保存した URL, 開いているサイト)` だけで決める(Swift で比べない)。ホストの一致か、開いている側が保存した側の下位ドメイン。区切りは `.`、IP とラベル 1 つのホストは完全一致、保存が `https` で開いているのが `http` なら出さない。公開サフィックスの一覧は使わない
 - 自動入力拡張は `gkx.app.wiring.AutoFillReader.open(置き場)` → 生体の口から読んだ個人秘密鍵で `unlock` → `AutoFillSession`(候補の一覧と、選ばれた 1 件の値)だけを使う。DB は `LocalDb.openExisting`(作成・移行・書き込みなし。版が違えば開かない)で開き、同期もしない。使い終わったら `close`(鍵をゼロ化)。QuickType バーの候補は、本体が OS の候補ストアへ預ける(`CredentialIdentitySync`。載せる一覧は `UnlockedVault.autoFillIdentities` = URL のあるログインのサイトとユーザー名。パスワードは預けない)。解錠中に同期の状態が変わるたびにそろえ、ロックでは消さず、未導入・端末鍵なし・端末の無効化で全部消す。拡張へは `recordId`(保管庫 ID/アイテム ID)が戻り、`AutoFillSession.credential(recordId)` で引く
 - パスキー(`PasskeyItem`。ADR-019)の秘密鍵は PKCS#8 の DER で、アイテムの JSON には標準の Base64 で入れる。保存できるのは `Pkcs8P256.looksValid`(形だけの検査。暗号の計算はしない)に通る鍵だけ。画面向けの `ItemForm` は種類 `PASSKEY` で名前・サイト・ユーザー名だけを持ち、秘密鍵を運ばない(Swift に渡さない)。そのため `ItemForm` からは保存できず(`validate` が `kind` の違反を返す)、iOS の詳細画面は編集を出さない。削除のときは「サイトの設定でも削除してください」と案内する
+- 拡張の画面(`apps/ios/AutoFill`)は、呼ばれるたびに生体を求め、生体が通るまで候補も値も出さない。QuickType バーの候補が選ばれたときも「画面が要る」と答えてから生体を通す(`provideCredentialWithoutUserInteraction` では値を返さない)。開けない理由(未導入・本体で未解錠・生体が使えない・生体の登録の変更・DB の版が違う)はまとめて「GilKaxa を開いて解錠してください」に倒す。画面を閉じるときに鍵をゼロ化する
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。

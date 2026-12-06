@@ -34,9 +34,9 @@ hits=$(grep -RniE "${SRC[@]}" \
 report "URL の手入力欄(接続先は招待 QR だけで受け取ること。FR-002):" "$hits"
 
 # 3. 模擬サーバーへの参照(L-4)。awk が失敗したら検査の失敗にする(黙って OK にしない)
-# 本体(GilKaxa)と自動入力拡張(AutoFill)の両方を見る
+# 本体(GilKaxa)・自動入力拡張(AutoFill)・両方に入る共有のソース(Shared)を見る
 APP=()
-for d in "$ROOT/GilKaxa" "$ROOT/AutoFill"; do [ -d "$d" ] && APP+=("$d"); done
+for d in "$ROOT/GilKaxa" "$ROOT/AutoFill" "$ROOT/Shared"; do [ -d "$d" ] && APP+=("$d"); done
 [ "${#APP[@]}" -gt 0 ] || APP=("$ROOT")
 AWK_PROG="$(cd "$(dirname "$0")" && pwd)/debug-only-refs.awk"
 if hits=$(find "${APP[@]}" -name '*.swift' -exec awk -f "$AWK_PROG" {} +); then

@@ -7,7 +7,7 @@ GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成
 - **サーバー** `server/`(Go 1.26、単一バイナリ `gilkaxad`)。SQLite に暗号文だけを保存する同期サーバー。Tailscale 上でだけ待ち受ける
 - **共通部** `shared/`(Kotlin Multiplatform、JVM と iOS)。暗号コア・ドメイン・同期・ローカル DB
 
-- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。自動入力拡張 `apps/ios/AutoFill/`(ターゲット `GilKaxaAutoFill`。本体に同梱。いまは案内だけを出す足場)。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
+- **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。自動入力拡張 `apps/ios/AutoFill/`(ターゲット `GilKaxaAutoFill`。本体に同梱。Face ID の後に候補の一覧と入力を出す。読み取り専用)。本体と拡張の両方に入るソースは `apps/ios/Shared/`。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
 
 契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。
 

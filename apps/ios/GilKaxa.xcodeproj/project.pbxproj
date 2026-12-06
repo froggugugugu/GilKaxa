@@ -77,6 +77,11 @@
 			path = AutoFill;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000036 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -116,6 +121,7 @@
 			children = (
 				A10000000000000000000008 /* GilKaxa */,
 				A1000000000000000000002A /* AutoFill */,
+				A10000000000000000000036 /* Shared */,
 				A10000000000000000000009 /* Tests */,
 				A1000000000000000000000A /* UITests */,
 				A10000000000000000000028 /* Config */,
@@ -162,6 +168,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000008 /* GilKaxa */,
+				A10000000000000000000036 /* Shared */,
 			);
 			name = GilKaxa;
 			packageProductDependencies = (
@@ -220,6 +227,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A1000000000000000000002F /* Build configuration list for PBXNativeTarget "GilKaxaAutoFill" */;
 			buildPhases = (
+				A10000000000000000000037 /* Build GkxApp XCFramework (Gradle) */,
 				A1000000000000000000002B /* Sources */,
 				A1000000000000000000002C /* Frameworks */,
 				A1000000000000000000002D /* Resources */,
@@ -230,6 +238,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				A1000000000000000000002A /* AutoFill */,
+				A10000000000000000000036 /* Shared */,
 			);
 			name = GilKaxaAutoFill;
 			packageProductDependencies = (
@@ -312,6 +321,25 @@
 
 /* Begin PBXShellScriptBuildPhase section */
 		A10000000000000000000011 /* Build GkxApp XCFramework (Gradle) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build GkxApp XCFramework (Gradle)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/scripts/build-gkx-framework.sh\"\n";
+		};
+		A10000000000000000000037 /* Build GkxApp XCFramework (Gradle) */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -613,6 +641,10 @@
 				CODE_SIGN_ENTITLEMENTS = Support/AutoFill.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/AutoFill-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
@@ -621,6 +653,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					GkxApp,
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -635,6 +673,10 @@
 				CODE_SIGN_ENTITLEMENTS = Support/AutoFill.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Support/AutoFill-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
@@ -643,6 +685,12 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					GkxApp,
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
 				PRODUCT_NAME = "$(TARGET_NAME)";

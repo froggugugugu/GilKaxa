@@ -77,7 +77,7 @@ tools/                     # check-layers.sh など
 | `storage`、`sync` | `domain`、`platform` |
 | `app` | `domain`、`storage`、`sync`、`crypto`、`platform` |
 
-- 自動入力拡張(`apps/ios/AutoFill`。ターゲット `GilKaxaAutoFill`)は本体とは別のプロセス。端末の DB を読むだけで書かず、解錠は生体だけ、通信しない(ADR-018)。Info.plist と エンタイトルメントは `apps/ios/Support/`(`AutoFill-Info.plist` / `AutoFill.entitlements`)に置く(フォルダー同期のターゲットに plist を入れると二重に取り込まれるため)。
+- 自動入力拡張(`apps/ios/AutoFill`。ターゲット `GilKaxaAutoFill`)は本体とは別のプロセス。端末の DB を読むだけで書かず、解錠は生体だけ、通信しない(ADR-018)。本体と拡張の両方に入るソース(生体の口の Keychain、共有の置き場、拡張の画面の状態 `AutoFillViewModel`、本番の口 `KotlinAutoFillBackend`)は `apps/ios/Shared/` に置く(単体テストは本体のターゲットから行う)。拡張も `GkxApp` を静的にリンクする(拡張のターゲットにも XCFramework を作る段がある)。Info.plist と エンタイトルメントは `apps/ios/Support/`(`AutoFill-Info.plist` / `AutoFill.entitlements`)に置く(フォルダー同期のターゲットに plist を入れると二重に取り込まれるため)。
 - `shared/app` の `onboarding` / `vault` / `admin` / `importer` は互いに import しない。共有するものは `device` / `common`(ユースケースではない土台)か `shared/domain` に置く。`shared/sync` の `SignedCaller` と JSON は共通部品。
 - 復元の宣言の判定は `shared/domain` の純粋関数 `RestoreAcceptance`、送り直しの計画は `shared/app` の `RestoreResyncPlanner`(同期エンジンが pull 後・push 前に呼ぶ)、管理者の宣言の作成は `RestoreAdmin`。
 - UI(`apps/`)から `sodium` や `shared.crypto` を直接 import しない。`tools/check-layers.sh` が検査する。
