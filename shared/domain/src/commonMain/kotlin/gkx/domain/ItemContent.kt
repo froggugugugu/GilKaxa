@@ -4,6 +4,7 @@ package gkx.domain
 enum class ItemType(val wire: String) {
     LOGIN("login"),
     SECURE_NOTE("secure_note"),
+    CREDIT_CARD("credit_card"),
 }
 
 /**
@@ -36,6 +37,23 @@ data class SecureNoteItem(
     override fun toString(): String = "SecureNoteItem(<redacted>)"
 }
 
+/**
+ * クレジットカード。[number] は数字だけの保存値([CardNumber.normalize])。区切り・伏せ字は表示のたびに作る([CardNumber])。
+ * [expiry] は `YYYY-MM`。
+ */
+data class CreditCardItem(
+    override val name: String,
+    val number: String,
+    val expiry: String? = null,
+    val holder: String? = null,
+    /** セキュリティコード(数字 3〜4 桁)。 */
+    val code: String? = null,
+    val notes: String? = null,
+) : ItemContent {
+    override val type: ItemType get() = ItemType.CREDIT_CARD
+    override fun toString(): String = "CreditCardItem(<redacted>)"
+}
+
 /** 復号結果。失敗は例外にせず理由で返す(入れ替え・改ざんを呼び出し側が警告に使う)。 */
 sealed interface ItemOpenResult {
     data class Opened(val content: ItemContent) : ItemOpenResult
@@ -59,6 +77,7 @@ enum class OpenFailure {
  * ```
  * login:       {"type":"login","name":S,"username":S,"password":S,"url":S?,"notes":S?,"totp":S?}
  * secure_note: {"type":"secure_note","name":S,"body":S}
+ * credit_card: {"type":"credit_card","name":S,"number":S(数字のみ),"expiry":"YYYY-MM"?,"holder":S?,"code":S?,"notes":S?}
  * ```
  * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
  */
@@ -70,6 +89,8 @@ object ItemSchema {
     const val MAX_TEXT = 100_000
 
     private val SUPPORTED = setOf(CURRENT)
+    private val EXPIRY = Regex("""^[0-9]{4}-(0[1-9]|1[0-2])$""")
+    private val CARD_CODE = Regex("""^[0-9]{3,4}$""")
 
     fun isSupported(schemaVer: Int): Boolean = schemaVer in SUPPORTED
 
@@ -93,6 +114,13 @@ object ItemSchema {
                 if (content.totp != null && TotpUri.parse(content.totp) == null) errors += "totp が読めない"
             }
             is SecureNoteItem -> limit("body", content.body, MAX_TEXT)
+            is CreditCardItem -> {
+                if (!CardNumber.isStored(content.number)) errors += "number が数字 ${CardNumber.MIN_DIGITS}〜${CardNumber.MAX_DIGITS} 桁でない"
+                if (content.expiry != null && !EXPIRY.matches(content.expiry)) errors += "expiry が年月(YYYY-MM)でない"
+                limit("holder", content.holder, MAX_FIELD)
+                if (content.code != null && !CARD_CODE.matches(content.code)) errors += "code が数字 3〜4 桁でない"
+                limit("notes", content.notes, MAX_TEXT)
+            }
         }
         return errors
     }
@@ -113,6 +141,13 @@ object ItemSchema {
                 content.totp?.let { fields["totp"] = JsonString(it) }
             }
             is SecureNoteItem -> fields["body"] = JsonString(content.body)
+            is CreditCardItem -> {
+                fields["number"] = JsonString(content.number)
+                content.expiry?.let { fields["expiry"] = JsonString(it) }
+                content.holder?.let { fields["holder"] = JsonString(it) }
+                content.code?.let { fields["code"] = JsonString(it) }
+                content.notes?.let { fields["notes"] = JsonString(it) }
+            }
         }
         return Json.stringify(JsonObject(fields)).encodeToByteArray()
     }
@@ -161,6 +196,14 @@ object ItemSchema {
                 )
             }
             ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad)
+            ItemType.CREDIT_CARD.wire -> {
+                val (expiry, expiryOk) = optStr("expiry")
+                val (holder, holderOk) = optStr("holder")
+                val (code, codeOk) = optStr("code")
+                val (notes, notesOk) = optStr("notes")
+                if (!expiryOk || !holderOk || !codeOk || !notesOk) return bad
+                CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes)
+            }
             else -> return bad
         }
         return if (validate(content).isEmpty()) ItemOpenResult.Opened(content) else bad
@@ -192,6 +235,15 @@ object ItemDisplay {
                 DisplayField("name", content.name, false),
                 secret("body", content.body),
             )
+            is CreditCardItem -> buildList {
+                add(DisplayField("name", content.name, false))
+                // 伏せているあいだも下 4 桁は見せる(どのカードかを見分けるため)。保存値は変えない
+                add(DisplayField("number", if (revealSecrets) CardNumber.grouped(content.number) else CardNumber.masked(content.number), true))
+                content.expiry?.let { add(DisplayField("expiry", it, false)) }
+                content.holder?.let { add(DisplayField("holder", it, false)) }
+                content.code?.let { add(secret("code", it)) }
+                content.notes?.let { add(secret("notes", it)) }
+            }
         }
     }
 }

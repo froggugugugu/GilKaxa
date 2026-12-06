@@ -13,6 +13,7 @@ import gkx.app.vault.SHARED
 import gkx.app.vault.TestDirs
 import gkx.app.vault.UnlockedSession
 import gkx.app.vault.runSync
+import gkx.domain.CreditCardItem
 import gkx.domain.ItemSchema
 import gkx.domain.KeyHierarchy
 import gkx.domain.LoginItem
@@ -64,6 +65,31 @@ class SwiftBridgeApiTest {
         assertEquals("", ItemForm.login("n", "u", "p", "", "").totp)
         assertEquals("", ItemForm(ItemFormKind.LOGIN, "n", "u", "p", "", "", "").totp)
         assertEquals(listOf("totp が読めない"), ItemForm.login("n", "u", "p", "", "", "x").validate())
+    }
+
+    @Test
+    fun creditCardFormNormalizesNumberAndRoundTrips() {
+        val form = ItemForm.creditCard("メイン", "4111 1111-1111 1111", "2031-07", "TARO", "123", "memo")
+        assertEquals(ItemFormKind.CREDIT_CARD, form.kind)
+        assertTrue(form.isValid)
+        assertFalse(form.cardNumberLooksMistyped)
+        val content = form.toContent()
+        assertEquals(CreditCardItem("メイン", "4111111111111111", "2031-07", "TARO", "123", "memo"), content)
+        // 保存値からの往復(番号は数字だけの形で返る)と、伏せ字の表示を経ても保存値が変わらないこと
+        val back = ItemForm.of(content)
+        assertEquals("4111111111111111", back.cardNumber)
+        assertEquals("•••• 1111", back.displayFields(false).single { it.field == "number" }.text)
+        assertEquals(content, back.toContent())
+        assertEquals(CreditCardItem("c", "378282246310005"), ItemForm.creditCard("c", "378282246310005", "", "", "", "").toContent())
+        // 入力の誤りは警告だけ(保存は拒まない)。形が違う番号は検証の違反
+        val typo = ItemForm.creditCard("c", "4111 1111 1111 1112", "", "", "", "")
+        assertTrue(typo.cardNumberLooksMistyped)
+        assertTrue(typo.isValid)
+        val broken = ItemForm.creditCard("c", "4111-xxxx", "2031-13", "", "12", "")
+        assertFalse(broken.cardNumberLooksMistyped)
+        assertEquals(listOf("number", "expiry", "code"), broken.issues().map { it.field })
+        assertFalse(ItemForm.login("n", "u", "p", "", "").cardNumberLooksMistyped)
+        assertEquals("ItemForm(CREDIT_CARD, <redacted>)", form.toString())
     }
 
     @Test

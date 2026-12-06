@@ -1,5 +1,7 @@
 package gkx.app.wiring
 
+import gkx.domain.CardNumber
+import gkx.domain.CreditCardItem
 import gkx.domain.DisplayField
 import gkx.domain.ItemContent
 import gkx.domain.ItemDisplay
@@ -8,7 +10,7 @@ import gkx.domain.LoginItem
 import gkx.domain.SecureNoteItem
 
 /** [ItemForm] の種類(`ItemContent` の [LoginItem] / [SecureNoteItem])。 */
-enum class ItemFormKind { LOGIN, SECURE_NOTE }
+enum class ItemFormKind { LOGIN, SECURE_NOTE, CREDIT_CARD }
 
 /**
  * 検証の違反 1 件。[field] は項目名(`name` / `username` / `password` / `url` / `notes` / `body`)、
@@ -44,16 +46,36 @@ class ItemForm(
     val body: String,
     /** ログインのワンタイムコードの設定(`otpauth://totp/...`)。空文字は「無し」。 */
     val totp: String,
+    /** カード番号。保存値は数字だけ(空白・ハイフン区切りの入力は [toContent] でそろえる)。 */
+    val cardNumber: String,
+    /** カードの有効期限(`YYYY-MM`)。空文字は「無し」。 */
+    val cardExpiry: String,
+    val cardHolder: String,
+    /** カードのセキュリティコード。空文字は「無し」。 */
+    val cardCode: String,
 ) {
     /** ワンタイムコードの設定を持たない形(Kotlin/Native は既定引数を Swift に出さないので別に置く)。 */
     constructor(kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String) :
         this(kind, name, username, password, url, notes, body, "")
 
+    /** カードの項目を持たない形(ログイン・セキュアメモ)。 */
+    constructor(kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String, totp: String) :
+        this(kind, name, username, password, url, notes, body, totp, "", "", "", "")
+
     /** `ItemContent` へ写す(検証はしない)。 */
     internal fun toContent(): ItemContent = when (kind) {
         ItemFormKind.LOGIN -> LoginItem(name, username, password, url.ifEmpty { null }, notes.ifEmpty { null }, totp.ifEmpty { null })
         ItemFormKind.SECURE_NOTE -> SecureNoteItem(name, body)
+        // 区切りを除けない入力(数字以外が混じる・桁数が範囲外)はそのまま渡し、検証で違反にする
+        ItemFormKind.CREDIT_CARD -> CreditCardItem(
+            name, CardNumber.normalize(cardNumber) ?: cardNumber, cardExpiry.ifEmpty { null }, cardHolder.ifEmpty { null },
+            cardCode.ifEmpty { null }, notes.ifEmpty { null },
+        )
     }
+
+    /** カード番号が Luhn の検査に合わない(入力の誤りの疑い)。警告に使い、保存は拒まない。カード以外・番号の形が違うときは false。 */
+    val cardNumberLooksMistyped: Boolean
+        get() = kind == ItemFormKind.CREDIT_CARD && (CardNumber.normalize(cardNumber)?.let { !CardNumber.passesLuhn(it) } ?: false)
 
     /** `ItemSchema.validate` の結果(空なら有効)。 */
     fun validate(): List<String> = ItemSchema.validate(toContent())
@@ -69,9 +91,11 @@ class ItemForm(
 
     override fun equals(other: Any?): Boolean =
         other is ItemForm && kind == other.kind && name == other.name && username == other.username && password == other.password &&
-            url == other.url && notes == other.notes && body == other.body && totp == other.totp
+            url == other.url && notes == other.notes && body == other.body && totp == other.totp &&
+            cardNumber == other.cardNumber && cardExpiry == other.cardExpiry && cardHolder == other.cardHolder && cardCode == other.cardCode
 
-    override fun hashCode(): Int = listOf(kind, name, username, password, url, notes, body, totp).hashCode()
+    override fun hashCode(): Int =
+        listOf(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode).hashCode()
 
     override fun toString(): String = "ItemForm($kind, <redacted>)"
 
@@ -92,9 +116,13 @@ class ItemForm(
 
         fun secureNote(name: String, body: String): ItemForm = ItemForm(ItemFormKind.SECURE_NOTE, name, "", "", "", "", body)
 
+        fun creditCard(name: String, number: String, expiry: String, holder: String, code: String, notes: String): ItemForm =
+            ItemForm(ItemFormKind.CREDIT_CARD, name, "", "", "", notes, "", "", number, expiry, holder, code)
+
         internal fun of(content: ItemContent): ItemForm = when (content) {
             is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "", content.totp ?: "")
             is SecureNoteItem -> secureNote(content.name, content.body)
+            is CreditCardItem -> creditCard(content.name, content.number, content.expiry ?: "", content.holder ?: "", content.code ?: "", content.notes ?: "")
         }
 
         /** `ItemSchema.validate` の文字列は「項目名 + 半角空白 + 説明」の形(`gkx.domain.ItemSchema`)。 */

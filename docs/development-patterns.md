@@ -127,6 +127,7 @@
 - 自動同期は `gkx.app.wiring.AutoSync` が担う(Swift で再実装しない)。きっかけは 解錠の直後・書き込みの成功後(1.5 秒のデバウンス)・前面への復帰(`AppRuntime.onForeground()`)・接続の復帰(`onNetworkAvailable()`。iOS は `NetworkMonitor`)と、オフライン・失敗のあいだの再試行(30 秒〜5 分の指数バックオフ)。ロック中、端末の無効化(`DEVICE_REVOKED`)・指紋の不一致・規約バージョンの範囲外・巻き戻しの疑いでは自動で走らせない。承認待ち・復元の確認待ちは時間では再試行しない。JVM では既定で無効(`autoSyncDispatcher` が null)
 - 自動ロックの期限を延ばすのは利用者の操作の入口(`UnlockedSession.touch()`)だけ。鍵を開く処理、同期のたびの一覧の読み直し(`ItemRepository.list` / `restoreMarkedItems`)、409 の作り直しは `ensureUnlocked()` で確かめるだけにする(自動同期で解錠が続かない)
 - SK は端末に置く(`Wiring.secretKeys`。iOS は `KeychainSecretKeyStore`、JVM・Loopback はメモリ)。`UnlockGate.unlockWithPassword` は SK が空なら端末の SK を使い、入力された SK で解錠できたらそれを置く。導入・キットでの登録・復旧の完了(`finishOnboarding(enableBiometrics)` など)は SK を置き、指定があれば生体の口にも鍵を預ける。iOS は生体が使えれば `true` を渡す。XCUITest は導入で Face ID が入らないよう、各テストの最初にシミュレータの生体を未登録にする
+- クレジットカード(`CreditCardItem`)の番号の保存値は半角数字だけ(8〜19 桁)。区切りと伏せ字(`•••• 1111`。下 4 桁だけ)は `CardNumber` が表示のたびに作り、保存値に戻さない。Luhn に合わない番号は警告だけで保存は拒まない(`ItemForm.cardNumberLooksMistyped`)。有効期限は `YYYY-MM`
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
