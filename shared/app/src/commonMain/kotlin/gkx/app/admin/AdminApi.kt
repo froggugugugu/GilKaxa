@@ -1,0 +1,132 @@
+package gkx.app.admin
+
+import gkx.sync.long
+import gkx.sync.strOrNull
+import gkx.sync.str
+import gkx.sync.obj
+import gkx.sync.JsonException
+import gkx.sync.Json
+import gkx.app.common.unb64
+import gkx.app.common.b64
+import gkx.platform.Clock
+import gkx.sync.ApiResult
+import gkx.sync.CLIENT_PROTO
+import gkx.sync.NonceSource
+import gkx.sync.RequestSigner
+import gkx.sync.SignedCaller
+import gkx.sync.enumStr
+import gkx.sync.list
+import gkx.sync.uuid
+import gkx.sync.uuidOrNull
+import gkx.sync.Transport
+import gkx.sync.RestoreDeclaration
+import gkx.sync.bool
+import gkx.sync.bytes
+import gkx.sync.nonNegative
+import gkx.sync.restoreHex
+
+/**
+ * 管理 API(`/v1/admin` 配下。契約は `protocol/openapi.yaml`)の署名付きクライアント。サーバーが管理者でなければ 403 を返す。
+ * クライアント側の管理者判定は [MemberAdmin] / [DeviceAdmin] が先に行う(両方で守る)。
+ * 送受信・JSON は `shared/sync` の [SignedCaller] / [Json](同期・導入のクライアントと共通)。受け取る ID は正規形の UUID であること。
+ */
+class AdminApi(
+    transport: Transport,
+    private val signer: RequestSigner,
+    nonces: NonceSource,
+    clock: Clock,
+    proto: Int = CLIENT_PROTO,
+    isPinFailure: (Throwable) -> Boolean = { false },
+) {
+    private val caller = SignedCaller(transport, nonces, clock, proto, isPinFailure)
+
+    suspend fun createInvite(expiresInSeconds: Long? = null): ApiResult<CreatedInvite> {
+        val body = if (expiresInSeconds == null) ByteArray(0) else "{\"expires_in\":$expiresInSeconds}".encodeToByteArray()
+        return call("POST", "/v1/admin/invites", body) { o -> CreatedInvite(o.str("token"), o.long("expires_at")) }
+    }
+
+    suspend fun approve(memberId: String, approvalSig: ByteArray): ApiResult<AdminMember> {
+        val body = "{\"approval_sig\":${Json.quote(b64(approvalSig))}}".encodeToByteArray()
+        return call("POST", "/v1/admin/members/$memberId/approve", body, ::member)
+    }
+
+    suspend fun revokeDevice(deviceId: String): ApiResult<AdminDevice> =
+        call("POST", "/v1/admin/devices/$deviceId/revoke", ByteArray(0), ::device)
+
+    suspend fun status(): ApiResult<AdminStatusInfo> = call("GET", "/v1/admin/status", ByteArray(0)) { o ->
+        AdminStatusInfo(
+            serverId = o.str("server_id"),
+            serverVersion = o.str("server_version"),
+            members = list(o, "members").map { member(it.obj("member")) },
+            devices = list(o, "devices").map { device(it.obj("device")) },
+            lastBackup = (o["last_backup"] as? Map<*, *>)?.let { b ->
+                BackupSummary(b["ts"] as? Long, b["ok"] as? Boolean)
+            },
+            lastRecovery = (o["last_recovery"] as? Map<*, *>)?.let { r ->
+                RecoverySummary(r["ts"] as? Long, r.obj("last_recovery").uuidOrNull("member_id"), r.obj("last_recovery").uuidOrNull("device_id"))
+            },
+            restore = o["restore"]?.let { restoreStatus(it.obj("restore")) },
+        )
+    }
+
+    /**
+     * `POST /v1/admin/restore-declaration`(付録 B.3a)。[sig] は管理者署名鍵による 64 バイトの署名。
+     * サーバーは `meta` との一致だけを確かめ(不一致は 409 `restore_mismatch` / 未復元は 409 `not_restored`)、署名は検証しない。
+     */
+    suspend fun postRestoreDeclaration(
+        serverId: String,
+        restoreId: String,
+        baseRestoreId: String,
+        headSeq: Long,
+        declaredAt: Long,
+        sig: ByteArray,
+    ): ApiResult<RestoreDeclaration> {
+        val body = ("{\"server_id\":${Json.quote(serverId)},\"restore_id\":${Json.quote(restoreId)}," +
+            "\"base_restore_id\":${Json.quote(baseRestoreId)},\"head_seq\":$headSeq,\"declared_at\":$declaredAt," +
+            "\"sig\":${Json.quote(b64(sig))}}").encodeToByteArray()
+        return call("POST", "/v1/admin/restore-declaration", body) { o ->
+            val s = o.bytes("sig")
+            if (s.size != 64) throw JsonException("sig は 64 バイトの Base64")
+            RestoreDeclaration(
+                o.restoreHex("server_id"), o.restoreHex("restore_id"), o.restoreHex("base_restore_id"),
+                o.nonNegative("head_seq"), o.nonNegative("declared_at"), s,
+            )
+        }
+    }
+
+    // ---- 内部 ----
+
+    private fun list(o: Map<String, Any?>, k: String): List<Any?> = o[k].list(k)
+
+    /** `RestoreStatus`。一度も復元していなければ `restore_epoch` = 0 で、`base_restore_id` / `head_seq` / `restored_at` は null。 */
+    private fun restoreStatus(r: Map<String, Any?>): RestoreStatusInfo {
+        val base = if (r["base_restore_id"] == null) null else r.restoreHex("base_restore_id")
+        val head = if (r["head_seq"] == null) null else r.nonNegative("head_seq")
+        val at = if (r["restored_at"] == null) null else r.long("restored_at")
+        return RestoreStatusInfo(r.nonNegative("restore_epoch"), r.restoreHex("restore_id"), base, head, at, r.bool("declared"))
+    }
+
+    private fun member(m: Map<String, Any?>): AdminMember {
+        val pk = unb64(m.str("personal_pk"))?.takeIf { it.size == 32 } ?: throw JsonException("personal_pk は 32 バイトの Base64")
+        val sig = m.strOrNull("approval_sig")?.let { unb64(it)?.takeIf { s -> s.size == 64 } ?: throw JsonException("approval_sig は 64 バイトの Base64") }
+        val state = when (m.str("status")) {
+            "pending" -> MemberState.PENDING
+            "active" -> MemberState.ACTIVE
+            "disabled" -> MemberState.DISABLED
+            else -> throw JsonException("status が未知")
+        }
+        return AdminMember(m.uuid("id"), m.str("display_name"), m.enumStr("role", setOf("admin", "member")), pk, sig, state, m.long("created_at"))
+    }
+
+    private fun device(d: Map<String, Any?>): AdminDevice {
+        val active = when (d.str("status")) {
+            "active" -> true
+            "revoked" -> false
+            else -> throw JsonException("端末の status が未知")
+        }
+        return AdminDevice(d.uuid("id"), d.uuid("member_id"), d.str("name"), active, d["last_seen"] as? Long)
+    }
+
+    private suspend fun <T> call(method: String, path: String, body: ByteArray, parse: (Map<String, Any?>) -> T): ApiResult<T> =
+        caller.call(method, path, body, signer, parse = parse)
+}

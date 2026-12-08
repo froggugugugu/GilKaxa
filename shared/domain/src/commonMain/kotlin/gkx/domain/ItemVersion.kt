@@ -1,0 +1,39 @@
+package gkx.domain
+
+/** サーバーが返す 1 つの版(暗号文のまま)。tombstone は [deleted] = true・空の [blob]。 */
+class ItemVersion(
+    val version: Long,
+    val seq: Long,
+    val blob: ByteArray,
+    val deleted: Boolean = false,
+    val authorMember: String? = null,
+    val createdAt: Long? = null,
+) {
+    init {
+        require(version >= 1) { "version は 1 以上" }
+        require(seq >= 1) { "seq は 1 以上" }
+    }
+
+    /** 順序比較用の印。時刻が不明なら 0(seq だけで決まる)。 */
+    val stamp: VersionStamp get() = VersionStamp(createdAt ?: 0L, seq)
+
+    /**
+     * 同一性は version / seq / deleted / blob だけで決める。[authorMember] と [createdAt] は経路によって欠ける
+     * (409 の latest やローカル保存からの復元)ので、含めると同じ版の再配信を「内容違い」と誤判定する。
+     */
+    override fun equals(other: Any?): Boolean =
+        other is ItemVersion && version == other.version && seq == other.seq && deleted == other.deleted &&
+            blob.contentEquals(other.blob)
+
+    override fun hashCode(): Int = (version.hashCode() * 31 + seq.hashCode()) * 31 + blob.contentHashCode()
+
+    override fun toString(): String = "ItemVersion(v=$version, seq=$seq, deleted=$deleted, blob=${blob.size}B)"
+}
+
+/** 順序比較用の印。時刻が同じなら seq(サーバー採番)が決める(FR-008)。 */
+data class VersionStamp(val time: Long, val seq: Long) : Comparable<VersionStamp> {
+    override fun compareTo(other: VersionStamp): Int {
+        val t = time.compareTo(other.time)
+        return if (t != 0) t else seq.compareTo(other.seq)
+    }
+}

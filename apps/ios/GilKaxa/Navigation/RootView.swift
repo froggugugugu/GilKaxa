@@ -1,0 +1,81 @@
+import AuthenticationServices
+import SwiftUI
+
+/// 状態に応じて画面を切り替える。各画面の中身は画面ごとのフォルダ(Onboarding / Unlock / Items / Sync / Admin)にあり、
+/// ここは入口の View を並べるだけ。画面の担当者はこのファイルを編集しない。
+struct RootView: View {
+    @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var container: AppContainer
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        screen
+            // 非アクティブになった時点(App Switcher のスナップショットより前)で中身を覆う
+            .privacyCover(isCovered: scenePhase != .active)
+            .onChange(of: scenePhase) { _, new in container.sceneDidChange(new) }
+            .modifier(CredentialExchangeReceiver())
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch router.phase {
+        case .onboarding: OnboardingView()
+        case .locked: UnlockView()
+        case .unlocked: MainView()
+        case .deviceKeyMissing: DeviceKeyMissingView()
+        }
+    }
+}
+
+/// 本体。一覧を根にした NavigationStack と、下部に常時表示の同期状態バー(FR-007)。
+struct MainView: View {
+    @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var imports: ImportCoordinator
+
+    var body: some View {
+        NavigationStack(path: $router.path) {
+            ItemListView()
+                .navigationDestination(for: MainRoute.self) { route in
+                    switch route {
+                    case .itemDetail(let id): ItemDetailView(itemId: id)
+                    case .itemEdit(let id): ItemEditView(itemId: id)
+                    case .admin: AdminView()
+                    case .syncStatus: SyncStatusDetailView()
+                    case .passwordReview: PasswordReviewView()
+                    }
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { SyncStatusBar() }
+        // 他のアプリからの取り込み(FR-027)。依頼は解錠中のこの画面が開くまで預かってある
+        .sheet(item: $imports.pending) { request in
+            ImportView(model: ImportViewModel(source: request.source, gateway: ImportBackend.gateway(for: container)))
+        }
+    }
+}
+
+/// 取り込みの口の選び方(解錠中は Kotlin の実体)。
+@MainActor
+enum ImportBackend {
+    static func gateway(for container: AppContainer) -> ImportGateway {
+        if let vault = container.unlockedVault { return KotlinImportGateway(vault: vault) }
+        return UnavailableImportGateway()
+    }
+}
+
+/// iOS の資格情報の受け渡し(iOS 26 以降)で、ほかのアプリが GilKaxa を書き出し先に選んだときの入口。
+/// OS が本体を起動して活動を渡すので、引き換えの番号を預かる(データを取り出すのは確認画面を開いてから)。
+private struct CredentialExchangeReceiver: ViewModifier {
+    @EnvironmentObject private var imports: ImportCoordinator
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.onContinueUserActivity(ASCredentialExchangeActivity) { activity in
+                if let token = CredentialExchangeSource.token(from: activity) {
+                    imports.receive(CredentialExchangeSource(token: token))
+                }
+            }
+        } else {
+            content
+        }
+    }
+}

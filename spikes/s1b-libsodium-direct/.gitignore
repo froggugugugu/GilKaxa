@@ -1,0 +1,7 @@
+.gradle/
+build/
+.kotlin/
+local.properties
+native/downloads/
+native/work/
+native/out/

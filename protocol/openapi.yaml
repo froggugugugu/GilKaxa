@@ -1,0 +1,1217 @@
+openapi: 3.1.0
+info:
+  title: GilKaxa Server API (M1)
+  version: "1"
+  summary: 家族向けセルフホスト型パスワードマネージャー gilkaxad の HTTP 契約(M1)
+  description: |
+    出典: docs/design/ARCH_GilKaxa.md §8.1(エンドポイント)、§12.4(認証・認可)、付録 B(同期プロトコル)、付録 C(スキーマ)。
+
+    ## 共通規約
+    - すべてのパスは `/v1` 配下。サーバーは暗号化されたバイト列(blob)しか扱わない。本文の中身は検証しない。
+    - バイナリ値(公開鍵・暗号文・署名・ソルトなど)はすべて **標準 Base64(RFC 4648 §4、パディングあり)** の文字列。
+      ID(`member_id` / `device_id` / `vault_id` / `item_id`)は小文字ハイフン区切りの UUID 文字列。時刻は Unix 秒の整数。
+    - **エラー応答は常に JSON**(`application/json`、形式は `Error`)。HTML や空本文は返さない。
+      ルーティング前に起きるエラー(未定義パス 404、メソッド違い 405、本文が大きすぎる 413)も同じ形式で返す。
+    - **`X-GK-Proto`**(付録 B.2): `GET /v1/hello` を除く全リクエストに必須(整数)。サーバーは現行版(`proto`)と
+      その一つ前(`min_proto`)を受理し、それ以外と、欠落・非整数は `426` + `ProtoError`(本文に `proto` / `min_proto`)で拒否する。
+      M1 の現行版は 1。
+    - **端末署名認証**(付録 B.1): 認証が「端末署名」のエンドポイントは `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig` を必須とする。
+      canonical は `method ‖ "\n" ‖ path+query ‖ "\n" ‖ sha256(body) の小文字 hex ‖ "\n" ‖ ts ‖ "\n" ‖ nonce ‖ "\n" ‖ proto`
+      (`ts` / `proto` は 10 進整数の文字列、`nonce` はヘッダの Base64 文字列そのまま、末尾に改行なし、本文なしは空列の sha256)。
+      検証順: 端末が有効 → ±300 秒の時刻窓 → 署名検証 → ノンスの再利用拒否(2026-11-28 改訂。署名が通った要求だけがノンスの表に載るため、未認証の要求にノンスの表を埋めさせない)。ベクタは `protocol/vectors/`。
+    - **サーバーの復元**(付録 B.3a、2026-11-28 改訂): hello と sync の応答は `restore_epoch` / `restore_id` / `restore_declared` を返す。
+      端末は `restore_id` が変わったら同期を止め、管理者署名付きの宣言(`GET /v1/restore-declaration`)を検証できたときだけ巻き戻す。
+      実装はサーバーの `internal/service` と共通部の `shared/sync`(`RestoreAcceptance`)。
+    - サイズ上限: リクエスト本文は 1 MiB(`blob` は Base64 前で 512 KiB)。超過は `413`。【仮定】
+    - レート制限: `429` + `Retry-After`(秒)。M1 では `/v1/auth/*` と `/v1/invites/*/redeem` に適用。【仮定】
+      `/v1/auth/recovery-challenge` と `/v1/auth/recover` は IP 単位とメンバー単位の両方で、他より厳しく制限する(各操作の説明参照)。
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: https://{host}
+    description: tailnet 内の gilkaxad(自己署名 TLS。端末は QR で受け取った SPKI 指紋に固定する)
+    variables:
+      host:
+        default: gilkaxa.example.ts.net
+tags:
+  - name: public
+    description: 認証なし
+  - name: onboarding
+    description: 招待・新端末登録
+  - name: sync
+    description: 同期とアイテム版
+  - name: admin
+    description: 管理者のみ
+security:
+  - DeviceSignature: []
+paths:
+  /v1/hello:
+    get:
+      tags: [public]
+      operationId: hello
+      summary: 規約バージョン・サーバー情報(FR-013)
+      description: 認証なし。`X-GK-Proto` は不要(クライアントが版の互換を判断するための入口)。
+      security: []
+      responses:
+        "200":
+          description: サーバー情報
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Hello" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/invites/{token}/redeem:
+    post:
+      tags: [onboarding]
+      operationId: redeemInvite
+      summary: 招待トークンで新メンバーを登録する(FR-010)
+      description: |
+        認証は招待トークン(パス)。リクエストは **これから登録する端末の署名鍵**(本文の `device.sign_pk`)で付録 B.1 と同じ形式で署名する
+        (`X-GK-Device` = 本文の `device.id`)。サーバーは本文の `sign_pk` で署名を検証する(端末はまだ未登録のため)。
+        登録されるメンバーの役割は **招待の `role`**(`invite.role`。2026-11-28 確定)。`member` は状態が承認待ち(`approval_sig` なし)、
+        `admin` は管理者の初回招待(サーバーが管理者不在のときに限り初回起動で 1 件だけ発行)で、状態は `active`(自己承認は不要。信頼の起点は
+        招待 QR で固定される署名公開鍵)。【仮定】管理者は 1 家庭 1 人(A-01)なので、すでに管理者が居る家庭への admin 招待の redeem は `409` `admin_exists`。
+        `admin_sign_wrap`(管理者署名鍵の AK 包み)は **role=admin の招待では必須、member では禁止**(違反は `400`)。個人保管庫と、その鍵 VK を本人の `personal_pk` で
+        `crypto_box_seal` した包み(`key_generation` = 1)も同時に作る(M1 は保管庫作成 API を持たないため)。【仮定】
+        `recovery_wrap` / `recovery_auth_pk`(FR-009 の復旧コード RC 由来。ARCH 付録 A.2a)は **必須**(導入時に必ず作る)。サーバーは長さだけを検査して保存する(member は 72 バイト、admin は 104 バイト)。
+        トークンは使い切り・期限付き。
+      security: [InviteToken: []]
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+        - name: token
+          in: path
+          required: true
+          description: 招待トークン(Base64URL、パディングなし。サーバーは SHA-256 を `invite.token_hash` と照合する)
+          schema: { type: string, minLength: 16, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RedeemRequest" }
+      responses:
+        "201":
+          description: 登録完了(承認待ち)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RedeemResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: 招待トークンが無効(未知・使用済み・期限切れ)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
+        "409":
+          description: メンバー ID または端末 ID がすでに存在する、または管理者がすでに居る(`error.code` = `admin_exists`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/challenge:
+    post:
+      tags: [onboarding]
+      operationId: authChallenge
+      summary: 新端末登録のチャレンジを取得する(FR-014)
+      description: |
+        **署名なし**(まだ AK を導出できないため署名できない。2026-11-28 確定)。順序は「このエンドポイントが challenge・`kdf_salt`・`kdf_params` を返す
+        → 端末が AK を導出 → `authSeed` から作る鍵で署名して `enroll-device`」(付録 A.4)。
+        メンバーの存在を知らせないため、未知の `member_id` にも同形式の応答を返す。ソルトは
+        `BLAKE2b-128(key = サーバーの秘密, msg = "GKX-FAKESALT-v1" ‖ member_id の ASCII)`(ベクタ `auth_challenge`)、`kdf_params` はサーバーの既定値。
+        失敗は `enroll-device` の段階で `401` にする。
+        チャレンジは 32 バイト乱数、有効期限 120 秒、一度だけ使える(用途別に保存し、`recovery-challenge` のチャレンジは `enroll-device` では使えない)。未知のメンバーのチャレンジは保存しない。
+        レート制限(【仮定】): IP 単位で 10 分あたり 30 回、メンバー単位で 10 分あたり 10 回(未知のメンバーも同じ表で数える。超過は `429`)。`enroll-device` の失敗はメンバー単位で 10 分あたり 10 回まで(付録 A.4-5)。
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChallengeRequest" }
+      responses:
+        "200":
+          description: チャレンジ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChallengeResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/enroll-device:
+    post:
+      tags: [onboarding]
+      operationId: enrollDevice
+      summary: 新端末を登録する(アカウント認証署名)(FR-014)
+      description: |
+        `signature` は `authSeed` から作る Ed25519 鍵(`account_auth`)による署名。署名対象は
+        `"GKX-ENROLL-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ challenge ‖ "\n" ‖ device.id ‖ "\n" ‖ device.sign_pk`
+        (`challenge` / `sign_pk` は本文の Base64 文字列そのまま。ベクタ `enroll_signature`)。
+        成功すると端末を登録し、`E_wrap(personal_sk)` を返す。管理者(`role=admin`)には `admin_sign_wrap`(管理者署名鍵の AK 包み)も返す(それ以外は null)。
+        失敗(未知のメンバー・署名不正・チャレンジの期限切れ / 使用済み / 用途違い)は **すべて `401` `bad_signature`**(存在と理由を区別させない)。`403` `member_disabled` は署名が正しいときだけ返る。
+      security: [AccountAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnrollRequest" }
+      responses:
+        "200":
+          description: 登録完了
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnrollResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: メンバーが無効(`status` が active 以外)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
+        "409":
+          description: 端末 ID がすでに存在する
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/recovery-challenge:
+    post:
+      tags: [onboarding]
+      operationId: recoveryChallenge
+      summary: 復旧(リカバリーキット)のチャレンジを取得する(FR-009 / FR-014)
+      description: |
+        **署名なし**。復旧コード RC で署名するためのチャレンジ(32 バイト乱数、有効期限 120 秒、一度だけ使える)と、`recovery_wrap` を返す。
+        クライアントは `recovery_wrap` を RC と SK から導いた `K_rcsk_wrap` で開いて個人秘密鍵を取り出し、新しい `E_wrap` を作ってから `recover` を呼ぶ
+        (新しい `E_wrap` に個人秘密鍵が要るため、`recover` の応答では遅い。ARCH 付録 A.4)。RC なしでは `recovery_wrap` は開けない。
+        RC からの鍵導出は `member_id` だけで足りるため、ソルトや `kdf_params` は返さない。
+        **メンバーの存在を隠す**: 未知の `member_id` にも同じ形・同じ状態コード(200)の応答を返す。チャレンジは保存せず、
+        `recovery_wrap` は決定論的な偽の乱数にする: 長さは `SHA-256(member_id の ASCII)` の最終バイトの最下位ビットが 1 なら 104、0 なら 72、本体は
+        `BLAKE2b-512(key = サーバーの秘密, "GKX-FAKERECOVERY-v1" ‖ member_id ‖ 0x00) ‖ BLAKE2b-512(同 ‖ 0x01)` の先頭(長さ)バイト(ベクタ `auth_challenge`)。
+        失敗は `recover` の段階で、存在する場合の署名失敗と区別できない `401` になる。
+        レート制限(【仮定】): IP 単位で 10 分あたり 10 回、メンバー単位で 1 時間あたり 10 回(未知のメンバーも同じ表で数える)。超過は `429`。
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecoveryChallengeRequest" }
+      responses:
+        "200":
+          description: チャレンジ
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecoveryChallengeResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/auth/recover:
+    post:
+      tags: [onboarding]
+      operationId: recover
+      summary: リカバリーキットだけで復旧し、新しい端末と新しいパスワードの資格情報を登録する(FR-009)
+      description: |
+        `signature` は復旧コード RC から導く `K_rc_auth`(Ed25519)による署名。署名対象は
+        `"GKX-RECOVER-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ challenge ‖ "\n" ‖ device.id ‖ "\n" ‖ device.sign_pk ‖ "\n" ‖ sha256hex(credentials の canonical)`
+        (`credentials` の canonical は `kdf_salt`・`alg:opslimit:memlimit`・`account_auth_pk`・`e_wrap_personal_sk`・`admin_sign_wrap`(無ければ空)を、本文の Base64 文字列のまま LF で連結したもの。
+        新しい資格情報を署名に束縛するため、途中で差し替えられない。ベクタ `recover_signature`)。
+        サーバーは `member.recovery_auth_pk` で署名を検証し、成功したら **同じトランザクションで**(1)端末の登録、(2)`credentials` による
+        `kdf_salt` / `kdf_params` / `account_auth_pk` / `e_wrap_personal_sk`(管理者は `admin_sign_wrap` も)の置き換え、(3)チャレンジの消費を行う。
+        `recovery_wrap` / `recovery_auth_pk` は変えない(同じキットは復旧後も有効。作り直しは `PUT /v1/me/credentials`)。応答は端末の登録結果(`recovery_wrap` は `recovery-challenge` の応答で渡し済み)。
+        【仮定】他の端末は自動では無効化しない(紛失端末は管理者が無効化する。新端末は「家族と端末」に出る)。
+        失敗(未知のメンバー・署名不正・チャレンジの期限切れ / 使用済み)は **すべて `401` `bad_signature`**(存在と理由を区別させない)。
+        `credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止(`400`)。
+        レート制限(【仮定】): IP 単位で 10 分あたり 10 回、メンバー単位で失敗 5 回 / 1 時間(超過後は正しい署名でも `429` + `Retry-After`)。
+      security: [RecoveryAuth: []]
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecoverRequest" }
+      responses:
+        "200":
+          description: 復旧完了(端末を登録し、資格情報を置き換えた)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecoverResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: メンバーが無効(`member_disabled`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
+        "409":
+          description: 端末 ID がすでに存在する
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/me:
+    get:
+      tags: [sync]
+      operationId: getMe
+      summary: 自分のメンバー情報・暗号化された個人秘密鍵・役割
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 自分の情報
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/me/credentials:
+    put:
+      tags: [sync]
+      operationId: updateCredentials
+      summary: 資格情報の置き換え(通常のパスワード変更)/ 復旧コードの作り直し
+      description: |
+        旧パスワードを知っている通常のパスワード変更。端末署名で認証する。`credentials` があれば `kdf_salt` / `kdf_params` / `account_auth_pk` /
+        `e_wrap_personal_sk`(管理者は `admin_sign_wrap` も)を 1 トランザクションで置き換える(個人秘密鍵・保管庫の鍵は変わらない)。
+        `recovery` があれば `recovery_wrap` / `recovery_auth_pk` を置き換える(復旧コード RC の作り直し。古いキットは使えなくなる)。
+        どちらか一方でも両方でもよく、どちらも無ければ `400`。`credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止。
+        **現在のパスワードを知っている証明を必須とする**(解錠したまま盗まれた端末からパスワードや復旧コードを書き換えられ、持ち主が締め出されるのを防ぐ。PJM 判断 2026-11-28)。
+        `current_auth_sig` は **現在の** `account_auth_pk` に対応する鍵(旧 AK の authSeed から作る Ed25519)による署名で、署名対象は
+        `"GKX-CREDCHANGE-v1\n" ‖ member_id ‖ "\n" ‖ device_id ‖ "\n" ‖ sha256hex(credentials の canonical) ‖ "\n" ‖ sha256hex(recovery の canonical)`。
+        `credentials` の canonical は `recover` と同じ。`recovery` の canonical は `recovery_wrap` と `recovery_auth_pk` の Base64 を LF で連結したもの。
+        どちらかが無いときは、その canonical を空文字列として SHA-256 を取る(`sha256hex("")`。ベクタ `credentials_change`)。従来どおり端末の要求署名も要る。
+        `current_auth_sig` が無い・形式が不正なら `400`、検証に失敗したら `403` `current_auth_invalid`(メンバー単位で失敗 5 回 / 1 時間までの制限があり、超過は `429`)。
+        `recovery.recovery_wrap` の長さは member が 72 バイト、admin が 104 バイト。
+        【仮定】署名した端末以外の端末は無効化しない(他の端末は E_wrap を使わず端末秘密で解錠するため影響しない)。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateCredentialsRequest" }
+      responses:
+        "200":
+          description: 置き換えた
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberPublic" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/sync:
+    get:
+      tags: [sync]
+      operationId: sync
+      summary: 変更の取得(保管庫・メンバーシップ・鍵の包み・アイテム版・tombstone)
+      description: |
+        呼び出し元がメンバーである保管庫の変更を `seq` 昇順で返す(付録 B.3)。`since` より大きい `seq` のみ。
+        `has_more` が true の間、`cursor` を次の `since` にして繰り返す。メンバーディレクトリ(`members`)は毎回全員分を返す
+        (家族規模のため。管理者署名の検証に使う)。【仮定】
+        `restore_id` が端末の保存値と違うとき、端末はこの応答の変更を適用せず、`GET /v1/restore-declaration` の宣言を検証する(付録 B.3a)。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+        - name: since
+          in: query
+          description: 最後に受け取った `seq`(初回は 0)
+          schema: { type: integer, format: int64, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          description: 1 回の最大件数
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+      responses:
+        "200":
+          description: 変更一覧
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SyncResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/restore-declaration:
+    get:
+      tags: [sync]
+      operationId: getRestoreDeclaration
+      summary: 現在の復元(`restore_id`)に対する管理者の宣言を取得する(付録 B.3a)
+      description: |
+        サーバーを `gilkaxad restore` で復元すると `restore_id` が変わる。端末は hello / sync の `restore_id` が保存値と違うとき、
+        同期(pull / push)をせずにこれを取得し、管理者署名(端末が固定している管理者署名公開鍵)を検証してから巻き戻す。
+        宣言がまだ無ければ `404`(`not_found`。端末は「管理者の確認待ち」を表示して同期しない)。
+        サーバーは署名を検証せずに保存した値をそのまま返す(検証は端末。サーバーは信頼しない)。
+        署名対象と端末の受け入れ条件のベクタは `protocol/vectors/restore_declaration.json` / `restore_acceptance.json`。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 現在の `restore_id` に対する宣言
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/vaults/{vault_id}/items/{item_id}:
+    parameters:
+      - $ref: "#/components/parameters/VaultId"
+      - $ref: "#/components/parameters/ItemId"
+    put:
+      tags: [sync]
+      operationId: putItem
+      summary: アイテムの新しい版を追加する
+      description: |
+        `base_version` はクライアントが最後に見た版(新規アイテムは 0)。最新版と一致すれば `version = head + 1` を追加し 200。
+        不一致なら 409 + 最新版(`ConflictError`)。`role=viewer` は 403。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PutItemRequest" }
+      responses:
+        "200":
+          description: 版を追加した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PutItemResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    delete:
+      tags: [sync]
+      operationId: deleteItem
+      summary: tombstone 版を追加する(ゴミ箱)
+      description: |
+        `deleted=true`・空の `blob` の版を追加する。`base_version` は **クエリ**で渡す(DELETE に本文を持たせないため。
+        クエリは署名の canonical に含まれる)。【仮定】 競合時は PUT と同じ 409。復元は `deleted=false` の新しい版を PUT する。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+        - name: base_version
+          in: query
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: tombstone 版を追加した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PutItemResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/vaults/{vault_id}/items/{item_id}/versions:
+    get:
+      tags: [sync]
+      operationId: listItemVersions
+      summary: アイテムの履歴(全版)
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/ItemId"
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 版の一覧(`version` 降順)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VersionList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/invites:
+    post:
+      tags: [admin]
+      operationId: createInvite
+      summary: 招待トークンを発行する(管理者)
+      description: トークンの平文はこの応答でしか返さない(サーバーは SHA-256 のみ保存)。使い切り。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateInviteRequest" }
+      responses:
+        "201":
+          description: 発行した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateInviteResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/members/{member_id}/approve:
+    post:
+      tags: [admin]
+      operationId: approveMember
+      summary: メンバーの公開鍵への管理者署名を登録する(承認)
+      description: |
+        `approval_sig` は管理者の署名鍵(招待 QR で配る署名公開鍵に対応)による Ed25519 署名。署名対象は
+        `"GKX-APPROVE-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ personal_pk(32 バイトの生値)`。【仮定】
+        サーバーは署名を検証せず保存する(検証は端末。信頼の起点は管理者の署名公開鍵、付録 A.5)。
+      parameters:
+        - name: member_id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Uuid" }
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApproveRequest" }
+      responses:
+        "200":
+          description: 承認を登録した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MemberPublic" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/devices/{device_id}/revoke:
+    post:
+      tags: [admin]
+      operationId: revokeDevice
+      summary: 端末を無効化する(FR-011)
+      description: 以後、その端末の全リクエストは 401(署名が正しければ `device_revoked`、不正なら `bad_signature`)。すでに無効なら冪等に 200。
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Uuid" }
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 無効化した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DevicePublic" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: |
+            権限なし(`not_admin` など)。管理者が自分に残った最後の有効な端末を無効化しようとした場合は `last_active_device`(管理者が締め出されるのを防ぐ)。
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ForbiddenError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/restore-declaration:
+    post:
+      tags: [admin]
+      operationId: postRestoreDeclaration
+      summary: サーバーを復元したことを管理者が宣言する(付録 B.3a)
+      description: |
+        管理者の端末が、`GET /v1/admin/status` の `restore`(`restore_id` / `base_restore_id` / `head_seq`)から確認コードを計算して
+        `gilkaxad restore` の出力と人間が見比べたあと、管理者署名鍵(Ed25519)で署名して登録する。署名対象は
+        `"GKX-RESTORE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq ‖ "\n" ‖ declared_at`
+        (UTF-8、`head_seq` / `declared_at` は 10 進整数の文字列、末尾改行なし)。
+        サーバーは `server_id` / `restore_id` / `base_restore_id` / `head_seq` が自分の `meta` と一致することだけを確かめて保存する
+        (不一致は `409` `restore_mismatch`、一度も復元していないサーバーは `409` `not_restored`)。署名は検証しない(検証は端末)。
+        同じ `restore_id` への再登録は置き換える(誤った値を登録した場合のやり直し)。成功を `ops_event`(`restore_declared`)に記録する。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+      responses:
+        "200":
+          description: 宣言を保存した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RestoreDeclaration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: 宣言の内容がサーバーの現在の復元と一致しない(`restore_mismatch`)、または一度も復元していない(`not_restored`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/admin/status:
+    get:
+      tags: [admin]
+      operationId: adminStatus
+      summary: セルフチェック結果・バックアップ状況(M2 で拡張)
+      description: 内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。直近の復旧(`last_recovery`)も返す。【仮定】
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      responses:
+        "200":
+          description: 状態
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+components:
+  securitySchemes:
+    DeviceSignature:
+      type: apiKey
+      in: header
+      name: X-GK-Sig
+      description: |
+        端末の Ed25519 署名(`X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` と併用)。canonical は info.description 参照。
+        OpenAPI は複数ヘッダの組を 1 つのスキームで表せないため、`X-GK-Sig` を代表にし、他は各操作のパラメータで宣言する。
+    InviteToken:
+      type: apiKey
+      in: header
+      name: X-GK-Sig
+      description: 招待トークン(パスの `token`)+ 登録する端末の署名(`X-GK-Sig`)。
+    AccountAuth:
+      type: apiKey
+      in: header
+      name: X-GK-Proto
+      description: アカウント認証署名は本文の `signature` で運ぶ(ヘッダ認証ではない)。OpenAPI 上の便宜的な宣言。
+    RecoveryAuth:
+      type: apiKey
+      in: header
+      name: X-GK-Proto
+      description: 復旧署名は本文の `signature`(復旧コード RC 由来の鍵)で運ぶ(ヘッダ認証ではない)。OpenAPI 上の便宜的な宣言。
+  parameters:
+    Proto:
+      name: X-GK-Proto
+      in: header
+      required: true
+      description: 規約バージョン(整数)。現行と一つ前を受理し、それ以外は 426(付録 B.2)
+      schema: { type: integer, minimum: 0, examples: [1] }
+    Device:
+      name: X-GK-Device
+      in: header
+      required: true
+      description: 署名した端末の ID(UUID)
+      schema: { $ref: "#/components/schemas/Uuid" }
+    Ts:
+      name: X-GK-Ts
+      in: header
+      required: true
+      description: Unix 秒。サーバー時刻との差が ±300 秒を超えると 401(`ts_out_of_window`)
+      schema: { type: integer, format: int64 }
+    Nonce:
+      name: X-GK-Nonce
+      in: header
+      required: true
+      description: 16 バイト乱数の Base64(24 文字)。窓の間の再利用は 401(`nonce_reused`)
+      schema: { type: string, minLength: 24, maxLength: 24, pattern: "^[A-Za-z0-9+/]{22}==$" }
+    Sig:
+      name: X-GK-Sig
+      in: header
+      required: true
+      description: Ed25519 署名(64 バイト)の Base64(88 文字)
+      schema: { type: string, minLength: 88, maxLength: 88, pattern: "^[A-Za-z0-9+/]{86}==$" }
+    VaultId:
+      name: vault_id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Uuid" }
+    ItemId:
+      name: item_id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Uuid" }
+  responses:
+    BadRequest:
+      description: 形式不正(JSON 不正、必須項目の欠落、長さ違反など)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: |
+        認証失敗。`error.code` は `unknown_device` / `device_revoked` / `ts_out_of_window` / `nonce_reused` / `bad_signature` /
+        `missing_auth_headers`。`/v1/auth/enroll-device` と `/v1/auth/recover` の失敗は理由によらず `bad_signature` の 1 種類。それ以外は理由を区別して返す(攻撃者に新しい情報を与えない範囲。`device_revoked` は署名が正しい要求にだけ返す)。
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `current_auth_invalid`(`PUT /v1/me/credentials` の `current_auth_sig` が不正)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)。
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ForbiddenError" }
+    NotFound:
+      description: 対象なし(`error.code` は `not_found`)。保管庫のメンバーでない場合は 404 ではなく 403 `not_member`
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: |
+        `base_version` が最新版と一致しない。本文に最新版(暗号文を含む)を返す。クライアントは最新版を履歴として取り込み、
+        `base_version = 最新` で再投稿する(M1 は LWW)。
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ConflictError" }
+    TooLarge:
+      description: 本文または `blob` がサイズ上限を超えた
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ProtoUnsupported:
+      description: |
+        `X-GK-Proto` が受理範囲外(`unsupported_proto`)、または欠落・非整数(`invalid_proto`)。
+        クライアントは `proto`(サーバー現行)と `min_proto` を見て「アプリの更新が必要」(自分 < min_proto)/
+        「サーバーの更新が必要」(自分 > proto)を表示する。
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ProtoError" }
+    RateLimited:
+      description: 試行回数の超過
+      headers:
+        Retry-After:
+          description: 再試行までの秒数
+          schema: { type: integer, minimum: 0 }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+      pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    B64:
+      type: string
+      description: 標準 Base64(パディングあり)
+      pattern: "^[A-Za-z0-9+/]*={0,2}$"
+    B64Key32:
+      type: string
+      description: 32 バイトの鍵・署名公開鍵の Base64(44 文字)
+      minLength: 44
+      maxLength: 44
+      pattern: "^[A-Za-z0-9+/]{43}=$"
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 機械可読のコード(小文字スネークケース)
+          examples: [bad_signature]
+        message:
+          type: string
+          description: 人間向けの短い説明(英語。アイテム名・ユーザー名・URL などの内容を含めない。FR-029)
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: "#/components/schemas/ErrorBody" }
+    ForbiddenError:
+      description: 403 の本文
+      type: object
+      required: [error]
+      properties:
+        error:
+          allOf:
+            - $ref: "#/components/schemas/ErrorBody"
+            - type: object
+              properties:
+                code:
+                  enum: [viewer_cannot_write, not_member, not_admin, member_not_approved, invite_invalid, member_disabled, current_auth_invalid, last_active_device]
+        required_role:
+          type: string
+          enum: [admin, editor]
+          description: 必要だった役割(分かる場合)
+    ConflictError:
+      description: 409 の本文。`latest` は現在の最新版
+      type: object
+      required: [error, latest]
+      properties:
+        error:
+          allOf:
+            - $ref: "#/components/schemas/ErrorBody"
+            - type: object
+              properties:
+                code: { const: version_conflict }
+        latest: { $ref: "#/components/schemas/ItemVersion" }
+    ProtoError:
+      description: 426 の本文
+      type: object
+      required: [error, proto, min_proto]
+      properties:
+        error:
+          allOf:
+            - $ref: "#/components/schemas/ErrorBody"
+            - type: object
+              properties:
+                code: { enum: [unsupported_proto, invalid_proto] }
+        proto: { type: integer, description: サーバーの現行版 }
+        min_proto: { type: integer, description: サーバーが受理する最小の版 }
+    Hello:
+      type: object
+      required: [proto, min_proto, server_id, server_version, restore_epoch, restore_id, restore_declared]
+      properties:
+        proto: { type: integer, examples: [1] }
+        min_proto: { type: integer, description: 現行の一つ前(M1 は現行と同じ 1 になりうる), examples: [1] }
+        server_id: { type: string, description: サーバー識別子(`meta.server_id`) }
+        server_version: { type: string, examples: ["0.1.0"] }
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        restore_declared: { $ref: "#/components/schemas/RestoreDeclared" }
+    RestoreEpoch:
+      type: integer
+      minimum: 0
+      description: |
+        この DB が `gilkaxad restore` で復元された回数(復元していなければ 0。バックアップの中の値 + 1)。表示とログのための値で、
+        同じバックアップを 2 回復元すると同じ値になるため、端末の判定には使わない(判定は `restore_id`)。付録 B.3a
+    RestoreId:
+      type: string
+      pattern: "^[0-9a-f]{32}$"
+      description: |
+        サーバーの系統の識別子(16 バイト乱数の小文字 16 進。`meta.restore_id`)。DB の初期化時と `gilkaxad restore` のたびに新しく作る。
+        端末は保存値と違う値を見たら同期を止め、管理者の宣言(`GET /v1/restore-declaration`)を検証する。付録 B.3a
+    RestoreDeclared:
+      type: boolean
+      description: 現在の `restore_id` に対する管理者の宣言が登録済みか(`restore_epoch` が 0 なら常に false)
+    RestoreDeclaration:
+      description: |
+        サーバー復元の宣言(管理者署名)。端末は `sig` を固定済みの管理者署名公開鍵で検証し、`server_id` が固定値と一致、
+        `restore_id` が hello / sync の値と一致、`declared_at` が受け入れ済みの宣言より新しい、サーバーの `head_seq` が宣言の
+        `head_seq` 以上、のすべてを満たすときだけ巻き戻す(付録 B.3a。順序は `protocol/vectors/restore_acceptance.json`)
+      type: object
+      required: [server_id, restore_id, base_restore_id, head_seq, declared_at, sig]
+      properties:
+        server_id: { type: string, pattern: "^[0-9a-f]{32}$", description: "`meta.server_id`" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        base_restore_id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+          description: 復元に使ったバックアップが取られた時点の `restore_id`(そのバックアップの系統)。端末は自分の `restore_id` と一致するときだけ `head_seq` まで巻き戻し、違えば 0 から取り直す
+        head_seq: { type: integer, format: int64, minimum: 0, description: 復元直後のサーバーの最大 seq(バックアップに含まれていた最後の変更) }
+        declared_at: { type: integer, format: int64, minimum: 0, description: 宣言時刻(管理者の端末の時計、Unix 秒)。端末は受け入れ済みの宣言より大きい値だけを受け入れる(再利用の防止) }
+        sig: { type: string, description: 管理者署名鍵による Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+    RestoreStatus:
+      description: 直近の復元の状態(管理者の端末が確認コードを計算し、宣言に署名するための値)。一度も復元していなければ `restore_epoch` は 0 で、`base_restore_id` / `head_seq` / `restored_at` は null
+      type: object
+      required: [restore_epoch, restore_id, base_restore_id, head_seq, restored_at, declared]
+      properties:
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        base_restore_id: { type: [string, "null"], pattern: "^[0-9a-f]{32}$" }
+        head_seq: { type: [integer, "null"], format: int64, minimum: 0, description: 復元直後の最大 seq(`meta.restore_head_seq`) }
+        restored_at: { type: [integer, "null"], format: int64, description: "`gilkaxad restore` を実行した時刻(サーバーの時計)" }
+        declared: { $ref: "#/components/schemas/RestoreDeclared" }
+    Role:
+      type: string
+      enum: [admin, member]
+    MemberStatus:
+      type: string
+      enum: [pending, active, disabled]
+      description: pending = 登録済み・承認待ち(`approval_sig` なし)。管理者(role=admin)は redeem 時点で active。【仮定】
+    DeviceInfo:
+      type: object
+      required: [id, sign_pk, name]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        sign_pk: { $ref: "#/components/schemas/B64Key32" }
+        name: { type: string, minLength: 1, maxLength: 100 }
+    RedeemRequest:
+      type: object
+      required: [member_id, display_name, personal_pk, account_auth_pk, kdf_salt, kdf_params, e_wrap_personal_sk, recovery_wrap, recovery_auth_pk, device, personal_vault]
+      description: 招待の role が admin のときは `admin_sign_wrap` が必須、member のときは禁止。
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        display_name: { type: string, minLength: 1, maxLength: 100 }
+        personal_pk: { $ref: "#/components/schemas/B64Key32" }
+        account_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+        kdf_salt: { type: string, description: Argon2id ソルト 16 バイトの Base64, minLength: 24, maxLength: 24 }
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+        e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap: { $ref: "#/components/schemas/AdminSignWrap" }
+        recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+        recovery_auth_pk: { $ref: "#/components/schemas/B64Key32", description: 復旧用 Ed25519 公開鍵(K_rc_auth の種から) }
+        device: { $ref: "#/components/schemas/DeviceInfo" }
+        personal_vault:
+          type: object
+          required: [id, meta_blob, wrapped_vk]
+          properties:
+            id: { $ref: "#/components/schemas/Uuid" }
+            meta_blob: { $ref: "#/components/schemas/B64" }
+            wrapped_vk: { $ref: "#/components/schemas/B64", description: "crypto_box_seal(VK, personal_pk)(80 バイト)" }
+    AdminSignWrap:
+      description: |
+        管理者署名鍵(Ed25519 の種 32 バイト)を wrapKey で包んだもの。`nonce(24) ‖ XChaCha20-Poly1305(ad = "GKX-ADMINSIGN-v1" ‖ accountId の ASCII)`
+        の 72 バイトの Base64(E_wrap と同じ封筒で AD だけが違う。ベクタ `admin_sign_wrap`)。管理者だけが持つ。
+      allOf:
+        - $ref: "#/components/schemas/B64"
+    KdfParams:
+      type: object
+      required: [alg, opslimit, memlimit]
+      properties:
+        alg: { const: argon2id13 }
+        opslimit: { type: integer, minimum: 1, examples: [3] }
+        memlimit: { type: integer, minimum: 8192, description: バイト, examples: [268435456] }
+    RecoveryWrap:
+      description: |
+        個人秘密鍵(X25519、32 バイト。管理者は続けて管理者署名鍵の Ed25519 種 32 バイト)を `K_rcsk_wrap`(RC と SK から。ARCH 付録 A.2a、ADR-016)で包んだもの。
+        `nonce(24) ‖ XChaCha20-Poly1305(ad = "GKX-RECOVERY-v1" ‖ accountId の ASCII)` の Base64(member 72 バイト / admin 104 バイト)。
+        E_wrap・admin_sign_wrap とは AD が違う。ベクタ `recovery_wrap`。
+      allOf:
+        - $ref: "#/components/schemas/B64"
+    NewCredentials:
+      description: パスワード変更・復旧で置き換える資格情報(新しいパスワードと既存の SK から導く AK で作る)
+      type: object
+      required: [kdf_salt, kdf_params, account_auth_pk, e_wrap_personal_sk]
+      properties:
+        kdf_salt: { type: string, description: 新しい Argon2id ソルト 16 バイトの Base64, minLength: 24, maxLength: 24 }
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+        account_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+        e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap: { $ref: "#/components/schemas/AdminSignWrap" }
+    RecoveryChallengeRequest:
+      type: object
+      required: [member_id]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+    RecoveryChallengeResponse:
+      type: object
+      required: [challenge, expires_at, recovery_wrap]
+      properties:
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        expires_at: { type: integer, format: int64 }
+        recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+    RecoverRequest:
+      type: object
+      required: [member_id, challenge, signature, device, credentials]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        signature: { type: string, description: K_rc_auth の Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+        device: { $ref: "#/components/schemas/DeviceInfo" }
+        credentials: { $ref: "#/components/schemas/NewCredentials" }
+    RecoverResponse:
+      type: object
+      required: [device_id, member]
+      properties:
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        member: { $ref: "#/components/schemas/MemberPublic" }
+    UpdateCredentialsRequest:
+      type: object
+      required: [current_auth_sig]
+      properties:
+        current_auth_sig:
+          type: string
+          description: 現在の account_auth(旧 AK の authSeed の Ed25519)による署名 64 バイトの Base64。署名対象は updateCredentials の説明を参照
+          minLength: 88
+          maxLength: 88
+        credentials: { $ref: "#/components/schemas/NewCredentials" }
+        recovery:
+          description: 復旧コードの作り直し
+          type: object
+          required: [recovery_wrap, recovery_auth_pk]
+          properties:
+            recovery_wrap: { $ref: "#/components/schemas/RecoveryWrap" }
+            recovery_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+      anyOf:
+        - required: [credentials]
+        - required: [recovery]
+    RedeemResponse:
+      type: object
+      required: [member_id, device_id, personal_vault_id, role, status]
+      properties:
+        role: { $ref: "#/components/schemas/Role" }
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        personal_vault_id: { $ref: "#/components/schemas/Uuid" }
+        status: { $ref: "#/components/schemas/MemberStatus" }
+    ChallengeRequest:
+      type: object
+      required: [member_id]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+    ChallengeResponse:
+      type: object
+      required: [challenge, expires_at, kdf_salt, kdf_params]
+      properties:
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        expires_at: { type: integer, format: int64 }
+        kdf_salt: { type: string, minLength: 24, maxLength: 24 }
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+    EnrollRequest:
+      type: object
+      required: [member_id, challenge, signature, device]
+      properties:
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        challenge: { $ref: "#/components/schemas/B64Key32" }
+        signature: { type: string, description: account_auth の Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+        device: { $ref: "#/components/schemas/DeviceInfo" }
+    EnrollResponse:
+      type: object
+      required: [device_id, e_wrap_personal_sk, admin_sign_wrap, member]
+      properties:
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap:
+          description: 管理者だけ値あり、それ以外は null
+          oneOf:
+            - $ref: "#/components/schemas/AdminSignWrap"
+            - { type: "null" }
+        member: { $ref: "#/components/schemas/MemberPublic" }
+    MemberPublic:
+      description: メンバーディレクトリの 1 件(秘密になりうる `e_wrap_*` を含まない)
+      type: object
+      required: [id, display_name, role, personal_pk, account_auth_pk, approval_sig, status, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        personal_pk: { $ref: "#/components/schemas/B64Key32" }
+        account_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+        approval_sig:
+          description: 管理者署名。未承認は null
+          type: [string, "null"]
+        status: { $ref: "#/components/schemas/MemberStatus" }
+        created_at: { type: integer, format: int64 }
+    DevicePublic:
+      type: object
+      required: [id, member_id, name, status, last_seen]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+        status: { type: string, enum: [active, revoked] }
+        last_seen: { type: [integer, "null"], format: int64 }
+    Me:
+      type: object
+      required: [member, device, e_wrap_personal_sk, admin_sign_wrap, kdf_salt, kdf_params]
+      properties:
+        member: { $ref: "#/components/schemas/MemberPublic" }
+        device: { $ref: "#/components/schemas/DevicePublic" }
+        e_wrap_personal_sk: { $ref: "#/components/schemas/B64" }
+        admin_sign_wrap:
+          description: 管理者だけ値あり、それ以外は null
+          oneOf:
+            - $ref: "#/components/schemas/AdminSignWrap"
+            - { type: "null" }
+        kdf_salt: { type: string }
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+    VaultKind:
+      type: string
+      enum: [personal, shared]
+    VaultRole:
+      type: string
+      enum: [editor, viewer]
+    Vault:
+      type: object
+      required: [id, kind, meta_blob, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        kind: { $ref: "#/components/schemas/VaultKind" }
+        meta_blob: { $ref: "#/components/schemas/B64", description: 保管庫の鍵で暗号化(Q-13) }
+        created_at: { type: integer, format: int64 }
+    Membership:
+      type: object
+      required: [vault_id, member_id, role, key_generation]
+      properties:
+        vault_id: { $ref: "#/components/schemas/Uuid" }
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        role: { $ref: "#/components/schemas/VaultRole" }
+        key_generation: { type: integer, minimum: 1 }
+    VaultKeyWrap:
+      type: object
+      required: [vault_id, member_id, key_generation, wrapped_vk]
+      properties:
+        vault_id: { $ref: "#/components/schemas/Uuid" }
+        member_id: { $ref: "#/components/schemas/Uuid" }
+        key_generation: { type: integer, minimum: 1 }
+        wrapped_vk: { $ref: "#/components/schemas/B64" }
+    ItemVersion:
+      type: object
+      required: [vault_id, item_id, version, seq, blob, deleted, author_member, created_at]
+      properties:
+        vault_id: { $ref: "#/components/schemas/Uuid" }
+        item_id: { $ref: "#/components/schemas/Uuid" }
+        version: { type: integer, format: int64, minimum: 1 }
+        seq: { type: integer, format: int64, minimum: 1 }
+        blob:
+          $ref: "#/components/schemas/B64"
+          description: nonce(24) ‖ ciphertext ‖ tag(16) の Base64。tombstone は空文字列
+        deleted: { type: boolean }
+        author_member: { $ref: "#/components/schemas/Uuid" }
+        created_at: { type: integer, format: int64 }
+    Change:
+      description: 同期の 1 変更。`kind` に対応する 1 つのフィールドだけが入る
+      type: object
+      required: [seq, kind, vault_id]
+      properties:
+        seq: { type: integer, format: int64, minimum: 1 }
+        kind: { type: string, enum: [vault, membership, key_wrap, item] }
+        vault_id: { $ref: "#/components/schemas/Uuid" }
+        vault: { $ref: "#/components/schemas/Vault" }
+        membership: { $ref: "#/components/schemas/Membership" }
+        key_wrap: { $ref: "#/components/schemas/VaultKeyWrap" }
+        item: { $ref: "#/components/schemas/ItemVersion" }
+    SyncResponse:
+      type: object
+      required: [changes, cursor, has_more, head_seq, members, restore_epoch, restore_id, restore_declared]
+      properties:
+        changes:
+          type: array
+          items: { $ref: "#/components/schemas/Change" }
+        cursor: { type: integer, format: int64, description: 次回の `since`。変更がなければ要求の `since` と同じ }
+        has_more: { type: boolean }
+        head_seq: { type: integer, format: int64, description: サーバーの現在の最大 seq(逆行検出用) }
+        members:
+          type: array
+          items: { $ref: "#/components/schemas/MemberPublic" }
+        restore_epoch: { $ref: "#/components/schemas/RestoreEpoch" }
+        restore_id: { $ref: "#/components/schemas/RestoreId" }
+        restore_declared: { $ref: "#/components/schemas/RestoreDeclared" }
+    PutItemRequest:
+      type: object
+      required: [base_version, blob]
+      properties:
+        base_version: { type: integer, format: int64, minimum: 0, description: 最後に見た版。新規は 0 }
+        blob: { $ref: "#/components/schemas/B64", description: アイテム AEAD の暗号文(nonce ‖ ct ‖ tag)。空は不可 }
+    PutItemResponse:
+      type: object
+      required: [version, seq, created_at]
+      properties:
+        version: { type: integer, format: int64, minimum: 1 }
+        seq: { type: integer, format: int64, minimum: 1 }
+        created_at: { type: integer, format: int64 }
+    VersionList:
+      type: object
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          items: { $ref: "#/components/schemas/ItemVersion" }
+    CreateInviteRequest:
+      type: object
+      properties:
+        expires_in: { type: integer, minimum: 60, maximum: 604800, default: 86400, description: 有効秒数。【仮定】既定 24 時間 }
+    CreateInviteResponse:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token: { type: string, description: 招待トークン(Base64URL、パディングなし、32 バイト乱数)。再取得不可 }
+        expires_at: { type: integer, format: int64 }
+    ApproveRequest:
+      type: object
+      required: [approval_sig]
+      properties:
+        approval_sig: { type: string, description: Ed25519 署名 64 バイトの Base64, minLength: 88, maxLength: 88 }
+    AdminStatus:
+      type: object
+      required: [server_id, server_version, schema_version, proto, checks, last_recovery, restore, members, devices]
+      properties:
+        server_id: { type: string }
+        server_version: { type: string }
+        schema_version: { type: integer }
+        proto: { type: integer }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [ts, kind, ok]
+            properties:
+              ts: { type: integer, format: int64 }
+              kind: { type: string, examples: [self_check, backup] }
+              ok: { type: boolean }
+              detail: { type: string, description: 内容を含まない結果の要約 }
+        last_backup:
+          type: [object, "null"]
+          properties:
+            ts: { type: integer, format: int64 }
+            ok: { type: boolean }
+        last_recovery:
+          description: 直近の復旧(`POST /v1/auth/recover` の成功)。復旧に管理者の承認は要らないため、管理者はここで知る(プッシュ通知なし)。無ければ null。管理者自身の復旧も出る
+          type: [object, "null"]
+          required: [member_id, device_id, ts]
+          properties:
+            member_id: { $ref: "#/components/schemas/Uuid" }
+            device_id: { $ref: "#/components/schemas/Uuid" }
+            ts: { type: integer, format: int64 }
+        restore: { $ref: "#/components/schemas/RestoreStatus" }
+        members:
+          type: array
+          items: { $ref: "#/components/schemas/MemberPublic" }
+        devices:
+          type: array
+          items: { $ref: "#/components/schemas/DevicePublic" }

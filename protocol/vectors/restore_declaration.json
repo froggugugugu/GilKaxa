@@ -1,0 +1,302 @@
+{
+  "format_version": 1,
+  "kind": "restore_declaration",
+  "description": "サーバー復元の宣言(管理者署名)の署名対象と確認コード。署名が server_id・restore_id・base_restore_id・head_seq・declared_at を束縛する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `server_id` / `restore_id` / `base_restore_id` は 16 バイト乱数の小文字 16 進 32 文字(文字列のまま署名対象に入れる)。`head_seq` / `declared_at`(Unix 秒)は 10 進整数の文字列にする。署名対象は 6 要素を LF で連結(末尾改行なし)。`confirm_code` は SHA-256(\"GKX-RESTORE-CODE-v1\\n\" ‖ server_id ‖ \"\\n\" ‖ restore_id ‖ \"\\n\" ‖ base_restore_id ‖ \"\\n\" ‖ head_seq)の先頭 10 バイトを Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切ったもの(declared_at は含めない)。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 B.3a",
+    "protocol/openapi.yaml postRestoreDeclaration / getRestoreDeclaration"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "restore-first",
+      "description": "初回の復元(初期の系統 → 1 回目の復元)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ANDB-B1MD-50M1-4AYP",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "restore-second",
+      "description": "2 回目の復元(1 回目の復元の系統で取ったバックアップから)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+        "base_restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "head_seq": 4321,
+        "declared_at": 1795086400,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd02603ed9d6af6e75fe32e0db5185cd3\nd98eb576359ef23b8c956ecc2dec0822\n4321\n1795086400",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64303236303365643964366166366537356665333265306462353138356364330a64393865623537363335396566323362386339353665636332646563303832320a343332310a31373935303836343030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "CPJ9-T9YH-D2XB-ABVQ",
+        "signature_hex": "0eb7c95e917edba9d3eaf9f78d593a69c44b4c669610a6dda930e187f01c04ea32281491febf537d87140e8b09c22e82a36498ef3119ffdfb78c80101b8d7e05",
+        "signature_b64": "DrfJXpF+26nT6vn3jVk6acRLTGaWEKbdqTDhh/AcBOoyKBSR/r9TfYcUDosJwi6Co2SY7zEZ/9+3jIAQG41+BQ==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "restore-same-backup-again",
+      "description": "同じバックアップをもう一度復元した(base と head_seq は初回と同じ、restore_id だけが違う)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795090000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd02603ed9d6af6e75fe32e0db5185cd3\n02a042af0c45928a2d88232371451b7d\n100\n1795090000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64303236303365643964366166366537356665333265306462353138356364330a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303930303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ZT8P-KH8N-9Z0C-JAGZ",
+        "signature_hex": "419f9db5498c4e63292a6a5e4ded1f89908383c532c16291f85090c4c1798d4f8fef41b36496095429fdc6d3e5cb4ff9767ce4e6d2656f7e437c61f5d04b980c",
+        "signature_b64": "QZ+dtUmMTmMpKmpeTe0fiZCDg8UywWKR+FCQxMF5jU+P70GzZJYJVCn9xtPly0/5dnzk5tJlb35DfGH10EuYDA==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "restore-empty-backup",
+      "description": "変更が 1 件もないバックアップ(head_seq = 0)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 0,
+        "declared_at": 1795000001,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n0\n1795000001",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a300a31373935303030303031",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "G9PA-1PDG-4JZD-58YT",
+        "signature_hex": "1ef64718781a28895b5ce2dadf68d6d0ec8e7a485d7cae8842521a35b04840e78dfb87e2de10bc0b044171c557afa812d55593a15837ca199a78b1c7b1b1ea0a",
+        "signature_b64": "HvZHGHgaKIlbXOLa32jW0OyOekhdfK6IQlIaNbBIQOeN+4fi3hC8CwRBccVXr6gS1VWToVg3yhmaeLHHsbHqCg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "restore-large-seq",
+      "description": "大きい head_seq(2^53 - 1。10 進の文字列にする)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+        "base_restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "head_seq": 9007199254740991,
+        "declared_at": 1795100000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd02603ed9d6af6e75fe32e0db5185cd3\nd98eb576359ef23b8c956ecc2dec0822\n9007199254740991\n1795100000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64303236303365643964366166366537356665333265306462353138356364330a64393865623537363335396566323362386339353665636332646563303832320a393030373139393235343734303939310a31373935313030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "1YT2-CR8P-05NE-TCTE",
+        "signature_hex": "ccda1f3bc64e3691301b94a8572fe877402fb8e3f4ea76d14ea0db5595f0f7425f666b1aab5c86add52fffb2eb8c4976229cc6a9450ace0ad618d78583fa210b",
+        "signature_b64": "zNofO8ZONpEwG5SoVy/od0AvuOP06nbRTqDbVZXw90JfZmsaq1yGrdUv/7LrjEl2IpzGqUUKzgrWGNeFg/ohCw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-restore-other-server",
+      "description": "別のサーバー(server_id)に差し替えた。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f1ddb90a1cce44917d558e2634f55e5f",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf1ddb90a1cce44917d558e2634f55e5f\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66316464623930613163636534343931376435353865323633346635356535660a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "SBYN-3STE-W9EF-RM00",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-other-restore-id",
+      "description": "別の復元(restore_id)に差し替えた(過去の宣言を別の巻き戻しに使い回す)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd02603ed9d6af6e75fe32e0db5185cd3\n02a042af0c45928a2d88232371451b7d\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64303236303365643964366166366537356665333265306462353138356364330a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ZT8P-KH8N-9Z0C-JAGZ",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-other-base",
+      "description": "base_restore_id を差し替えた(端末に誤った切り戻し点を選ばせる)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "d02603ed9d6af6e75fe32e0db5185cd3",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\nd02603ed9d6af6e75fe32e0db5185cd3\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a64303236303365643964366166366537356665333265306462353138356364330a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "PAQ6-QM98-XKET-B4X9",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-head-seq-lowered",
+      "description": "head_seq を小さくした(宣言より古い状態を通す)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 99,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n99\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a39390a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "4XJT-HJJ9-YXV3-AMPE",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-head-seq-raised",
+      "description": "head_seq を大きくした。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 101,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n101\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130310a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "K3TT-41FK-SYRZ-NV5A",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-declared-at-raised",
+      "description": "declared_at を新しくした(古い宣言を新しく見せる再利用)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795999999,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n100\n1795999999",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935393939393939",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ANDB-B1MD-50M1-4AYP",
+        "signature_hex": "1a181bd660dd00e86c18570c4a5f5bf8d20b543fda29c46faa23e8f543ab953a3d3cb017a70510839b7fafb65b7c8686daa4a8fba65714f83c4bd1ad3c56420d",
+        "signature_b64": "Ghgb1mDdAOhsGFcMSl9b+NILVD/aKcRvqiPo9UOrlTo9PLAXpwUQg5t/r7ZbfIaG2qSo+6ZXFPg8S9GtPFZCDQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-wrong-key",
+      "description": "管理者署名鍵ではない鍵で署名した(偽の宣言)。端末が固定している管理者署名公開鍵では検証に失敗する",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ANDB-B1MD-50M1-4AYP",
+        "signature_hex": "bcbe39f29aa5ad1d3160d99df50bb401f28c3650226ec27b3864dc52617c58963ec5209b8b2827cd07176d63251a24f06c9dda36024e5d5352ff4fa498ff1c02",
+        "signature_b64": "vL458pqlrR0xYNmd9Qu0AfKMNlAibsJ7OGTcUmF8WJY+xSCbiygnzQcXbWMlGiTwbJ3aNgJOXVNS/0+kmP8cAg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-restore-signed-as-approve",
+      "description": "管理者鍵で、接頭辞だけが違う署名対象(GKX-APPROVE-v1)に署名した値は宣言としては検証に失敗する(署名の用途分離)",
+      "source": "ARCH 付録 B.3a(復元の宣言)/ protocol/openapi.yaml postRestoreDeclaration。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "f64490f05c6453fac7cc2d8e76b77683",
+        "restore_id": "d98eb576359ef23b8c956ecc2dec0822",
+        "base_restore_id": "02a042af0c45928a2d88232371451b7d",
+        "head_seq": 100,
+        "declared_at": 1795000000,
+        "admin_sign_seed_hex": "ca172b9a2ea389f57a1b374e151c818ad0a7924854b47f2061532f0b6e3220e3"
+      },
+      "expected": {
+        "message_utf8": "GKX-RESTORE-v1\nf64490f05c6453fac7cc2d8e76b77683\nd98eb576359ef23b8c956ecc2dec0822\n02a042af0c45928a2d88232371451b7d\n100\n1795000000",
+        "message_hex": "474b582d524553544f52452d76310a66363434393066303563363435336661633763633264386537366237373638330a64393865623537363335396566323362386339353665636332646563303832320a30326130343261663063343539323861326438383233323337313435316237640a3130300a31373935303030303030",
+        "admin_sign_pk_hex": "ac30a348174b323820282eb6a023b5720e074a46b46197c68ecf41e5d841ff4a",
+        "confirm_code": "ANDB-B1MD-50M1-4AYP",
+        "signature_hex": "99e1dab5af1e6d3dde5050b988cc5b471c492cd24c028fe92813b295c5b74c95bd4daa6432605b75f96db77a82ebc8b1dee8ae8deb557e2ac7b636c88988900d",
+        "signature_b64": "meHata8ebT3eUFC5iMxbRxxJLNJMAo/pKBOylcW3TJW9TapkMmBbdfltt3qC68ix3uiujetVfirHtjbIiYiQDQ==",
+        "signature_verifies": false
+      }
+    }
+  ]
+}
