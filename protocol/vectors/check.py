@@ -355,6 +355,143 @@ for v in docs["totp"]["vectors"]:
 if seen_rfc != 28:
     fail(f"totp: RFC のベクタが {seen_rfc} 件(28 件のはず)")
 
+# passkey: 生成器(スクリプト内の P-256)とは別経路 = openssl で鍵を読み、公開鍵を導き、署名を検証する。
+# authenticatorData と CBOR は、組み立てではなく読み解く側から確かめる
+import tempfile  # noqa: E402
+
+SPKI_P256 = H("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+tmpdir = tempfile.mkdtemp()
+
+
+def tmpfile(name, data):
+    path = os.path.join(tmpdir, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def openssl_pub_x963(pkcs8):
+    """PKCS#8 を openssl に読ませて公開鍵を導く(04 || X || Y)。読めなければ None。"""
+    r = subprocess.run(["openssl", "pkey", "-inform", "DER", "-in", tmpfile("k.der", pkcs8), "-pubout", "-outform", "DER"], capture_output=True)
+    if r.returncode != 0 or not r.stdout.startswith(SPKI_P256):
+        return None
+    return r.stdout[len(SPKI_P256):]
+
+
+def openssl_verify(pub, msg, sig):
+    r = subprocess.run(["openssl", "dgst", "-sha256", "-verify", tmpfile("p.der", SPKI_P256 + pub), "-keyform", "DER",
+                        "-signature", tmpfile("s.bin", sig)], input=msg, capture_output=True)
+    return r.returncode == 0
+
+
+def cbor_read(buf, pos):
+    """必要な型だけの CBOR の読み取り(符号なし・負の整数、バイト列、文字列、マップ)。最短の符号化でなければ例外。"""
+    major, info = buf[pos] >> 5, buf[pos] & 0x1F
+    pos += 1
+    if info < 24:
+        n = info
+    elif info == 24:
+        n = buf[pos]
+        pos += 1
+        assert n >= 24
+    elif info == 25:
+        n = int.from_bytes(buf[pos:pos + 2], "big")
+        pos += 2
+        assert n >= 256
+    else:
+        raise ValueError("長さの形")
+    if major == 0:
+        return n, pos
+    if major == 1:
+        return -1 - n, pos
+    if major == 2:
+        assert pos + n <= len(buf)
+        return bytes(buf[pos:pos + n]), pos + n
+    if major == 3:
+        assert pos + n <= len(buf)
+        return buf[pos:pos + n].decode("ascii"), pos + n
+    if major == 5:
+        items = []
+        for _ in range(n):
+            k, pos = cbor_read(buf, pos)
+            val, pos = cbor_read(buf, pos)
+            items.append((k, val))
+        return items, pos
+    raise ValueError("型")
+
+
+def pkcs8_strict_shape(der):
+    """全体がちょうど 1 つの SEQUENCE で、版が 0。"""
+    if len(der) < 5 or der[0] != 0x30:
+        return False
+    if der[1] < 0x80:
+        n, h = der[1], 2
+    elif der[1] == 0x81:
+        n, h = der[2], 3
+    else:
+        return False
+    return h + n == len(der) and der[h:h + 3] == b"\x02\x01\x00"
+
+
+passkey_modes = {}
+for v in docs["passkey"]["vectors"]:
+    i, e, mode = v["input"], v["expected"], v["mode"]
+    passkey_modes[mode] = passkey_modes.get(mode, 0) + 1
+    try:
+        if mode in ("registration", "assertion"):
+            pkcs8 = base64.b64decode(i["private_key_pkcs8_b64"])
+            pub = openssl_pub_x963(pkcs8)
+            if pub is None or not pkcs8_strict_shape(pkcs8) or pub.hex() != e["public_key_x963_hex"]:
+                fail(f"{v['id']}: openssl で導いた公開鍵と不一致")
+                continue
+            auth = H(e["auth_data_hex"])
+            want_flags = 0x5D if mode == "registration" else 0x1D
+            if auth[:32] != hashlib.sha256(i["rp_id_utf8"].encode()).digest():
+                fail(f"{v['id']}: rpIdHash")
+            if auth[32] != want_flags or i["flags_hex"] != "%02x" % want_flags:
+                fail(f"{v['id']}: flags")
+            if auth[33:37] != b"\x00\x00\x00\x00" or e["sign_count"] != 0:
+                fail(f"{v['id']}: 署名の回数が 0 でない")
+        if mode == "registration":
+            if e["rp_id_hash_hex"] != auth[:32].hex():
+                fail(f"{v['id']}: rp_id_hash_hex")
+            cred = H(i["credential_id_hex"])
+            if auth[37:53].hex() != i["aaguid"].replace("-", "") or i["aaguid"] != "3bb30c03-6f3a-4d46-bea7-a41aa5977f33":
+                fail(f"{v['id']}: AAGUID")
+            if int.from_bytes(auth[53:55], "big") != len(cred) or auth[55:55 + len(cred)] != cred:
+                fail(f"{v['id']}: クレデンシャル ID")
+            cose_raw = auth[55 + len(cred):]
+            cose, end = cbor_read(cose_raw, 0)
+            if end != len(cose_raw) or cose_raw.hex() != e["cose_key_hex"]:
+                fail(f"{v['id']}: COSE 公開鍵の後ろに余分 / cose_key_hex と不一致")
+            if cose != [(1, 2), (3, -7), (-1, 1), (-2, pub[1:33]), (-3, pub[33:65])]:
+                fail(f"{v['id']}: COSE 公開鍵の中身(EC2 / ES256 / P-256 / x / y)")
+            att_raw = H(e["attestation_object_hex"])
+            att, end = cbor_read(att_raw, 0)
+            if end != len(att_raw) or att != [("fmt", "none"), ("attStmt", []), ("authData", auth)]:
+                fail(f"{v['id']}: attestationObject")
+        elif mode == "assertion":
+            if len(auth) != 37:
+                fail(f"{v['id']}: 利用の authenticatorData は 37 バイト")
+            signed = H(e["signed_data_hex"])
+            if signed != auth + H(i["client_data_hash_hex"]):
+                fail(f"{v['id']}: 署名対象 = authenticatorData || clientDataHash")
+            if not openssl_verify(pub, signed, H(e["signature_der_hex"])):
+                fail(f"{v['id']}: openssl で署名を検証できない")
+        elif mode == "verify":
+            got = openssl_verify(H(i["public_key_x963_hex"]), H(i["signed_data_hex"]), H(i["signature_hex"]))
+            if got != e["verifies"]:
+                fail(f"{v['id']}: openssl の検証結果 {got}(期待 {e['verifies']})")
+        elif mode == "key_rejected":
+            # openssl は版 1(RFC 5958 の v2)と末尾の余分を受け入れる。GilKaxa はそれも保存しない(ADR-019 (b))ので、形も確かめる
+            key = base64.b64decode(i["private_key_b64"])
+            if openssl_pub_x963(key) is not None and pkcs8_strict_shape(key):
+                fail(f"{v['id']}: 保存しないはずの鍵が P-256 の PKCS#8 として読めた")
+    except (AssertionError, ValueError, IndexError) as ex:
+        fail(f"{v['id']}: 読み解けない: {ex!r}")
+if passkey_modes != {"registration": 3, "assertion": 2, "verify": 9, "key_rejected": 6}:
+    fail(f"passkey: 件数が違う {passkey_modes}")
+
 # ---- 3. 別実装のモデルで再生
 for v in docs["version_sequence"]["vectors"]:
     head, seq, hist = {}, 0, {}

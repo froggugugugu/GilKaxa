@@ -1,7 +1,7 @@
 # protocol/vectors — 相互運用テストベクタ
 
 Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON を読んで**、同じ結果になることを確認するためのベクタ。
-値はすべて **libsodium 本体**(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で生成した。本物の秘密は入っていない(固定シードのテスト値のみ)。例外は `totp.json` で、HMAC を Python 標準の `hmac` / `hashlib` で計算し、RFC 6238 / RFC 4226 の表と一致することを生成時に確認する(libsodium は HMAC-SHA1 を持たない。ADR-005)。`check.py` は `openssl` の HMAC で再計算する。
+値はすべて **libsodium 本体**(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で生成した。本物の秘密は入っていない(固定シードのテスト値のみ)。例外は `totp.json` で、HMAC を Python 標準の `hmac` / `hashlib` で計算し、RFC 6238 / RFC 4226 の表と一致することを生成時に確認する(libsodium は HMAC-SHA1 を持たない。ADR-005)。`check.py` は `openssl` の HMAC で再計算する。`passkey.json` も例外で、P-256(ES256)を生成スクリプト内の素朴な実装で計算し、RFC 6979 付録 A.2.5 の表と一致することを生成時に確認する(libsodium は P-256 を持たない)。`check.py` は `openssl` で鍵を読み、公開鍵を導き、署名を検証する。
 
 ## ファイル
 
@@ -24,6 +24,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `restore_declaration.json` | サーバー復元の宣言(管理者署名)の署名対象と確認コード(正例 5 + 負例 8: 別の server_id / restore_id / base_restore_id、head_seq・declared_at の改ざん、別の鍵、別の接頭辞) | Kotlin: 署名・検証 / Go: 確認コード |
 | `restore_acceptance.json` | `restore_id` と宣言に対する端末の判定(通常 / 確認待ち / 拒否 / 受け入れ。18 件) | Kotlin(同期エンジン) |
 | `totp.json` | TOTP(RFC 6238 付録 B の 18 件)と HOTP(RFC 4226 付録 D の 10 件)、境界 7 件(時刻 0・周期の切り替わり・60 秒周期・7 桁・先頭が 0)。HMAC は OS 標準(ADR-005) | Kotlin |
+| `passkey.json` | パスキー(WebAuthn。ADR-019)。登録の authenticatorData・COSE 公開鍵・attestationObject(3 件)、利用の署名対象と ES256 の署名(2 件)、署名の検証(正例 3 = RFC 6979 付録 A.2.5 の 2 件を含む + 負例 6)、保存しない鍵(6 件)。署名は OS 標準(ADR-005) | Kotlin |
 | `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
 
 ## 形式
@@ -35,6 +36,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 ```
 
 - バイナリは小文字 16 進(`*_hex`)または標準 Base64(`*_b64`)。`*_utf8` は UTF-8 文字列。UUID は小文字ハイフン区切り。整数は JSON の数値(`version` は 2^53 未満)。
+- `passkey` の `mode` は `registration` / `assertion` / `verify` / `key_rejected`。`assertion` の `signature_der_hex` は RFC 6979 の決定論的な署名で、乱数の k を使う実装の出力とは一致しない(検証できることを確かめる)。
 - `mode` を持つ種類(`e_wrap` / `item_aead` / `seal`)は、正例(`derive_and_wrap` / `encrypt` / `seal_open`)と負例(`open_fails`: 復号が失敗すること)がある。
 - `request_signature` の `signature_verifies: false` は負例(`signature_hex` は変更前の入力に対する署名。検証は失敗しなければならない)。
 - 負例では **例外 / 検証失敗が起きること**を確認する(値の比較ではない)。

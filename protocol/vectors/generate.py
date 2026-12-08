@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """GilKaxa 相互運用テストベクタの生成スクリプト(T3)。
 
-- 暗号処理はすべて libsodium(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で行う。
+- 暗号処理は libsodium(PyNaCl 1.5.0 が同梱する libsodium 1.0.18-stable)で行う。
+  例外は libsodium に無いもの: TOTP の HMAC(Python 標準)と、パスキーの P-256(このスクリプト内。RFC 6979 の表と照合)。
 - 乱数は `randombytes_buf_deterministic(size, seed)`(libsodium)で固定シードから作る。
   シードは `generichash(label)` の 32 バイト。ラベルは各ベクタの `id` と用途から決まるので、
   何回実行しても出力は同一(再現性は `make vectors-check` で確認する)。
@@ -1405,6 +1406,280 @@ def gen_totp(out):
           vs, ENC_COMMON + " `secret_base32` は RFC 4648 の Base32(パディングなし)。`unix_time` は秒。")
 
 
+# ---------------------------------------------------------------- passkey(ADR-019)
+
+# P-256(secp256r1)。ベクタの生成専用の素朴な実装(定数時間ではない。製品のコードでは使わない)。
+# 正しさは、生成時に RFC 6979 付録 A.2.5 の表と照合し、`check.py` が openssl(別経路)で検証して確かめる
+P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+P256_G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+          0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+
+
+def p256_add(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    (x1, y1), (x2, y2) = a, b
+    if x1 == x2 and (y1 + y2) % P256_P == 0:
+        return None
+    if a == b:
+        lam = (3 * x1 * x1 - 3) * pow(2 * y1, -1, P256_P) % P256_P
+    else:
+        lam = (y2 - y1) * pow(x2 - x1, -1, P256_P) % P256_P
+    x3 = (lam * lam - x1 - x2) % P256_P
+    return x3, (lam * (x1 - x3) - y1) % P256_P
+
+
+def p256_mul(k: int, pt):
+    acc = None
+    while k:
+        if k & 1:
+            acc = p256_add(acc, pt)
+        pt = p256_add(pt, pt)
+        k >>= 1
+    return acc
+
+
+def p256_public(d: int) -> bytes:
+    """X9.63 の非圧縮の公開鍵(04 || X || Y。65 バイト)。"""
+    x, y = p256_mul(d, P256_G)
+    return b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+
+
+def rfc6979_k(d: int, h1: bytes) -> int:
+    """RFC 6979 §3.2(HMAC-SHA-256、P-256)。h1 は SHA-256 のダイジェスト(32 バイト = 位数の長さなので切り詰め不要)。"""
+    x = d.to_bytes(32, "big")
+    hm = (int.from_bytes(h1, "big") % P256_N).to_bytes(32, "big")
+    v, k = b"\x01" * 32, b"\x00" * 32
+    k = hmac.new(k, v + b"\x00" + x + hm, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    k = hmac.new(k, v + b"\x01" + x + hm, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    while True:
+        v = hmac.new(k, v, hashlib.sha256).digest()
+        cand = int.from_bytes(v, "big")
+        if 1 <= cand < P256_N:
+            return cand
+        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
+        v = hmac.new(k, v, hashlib.sha256).digest()
+
+
+def es256_sign(d: int, msg: bytes):
+    h1 = hashlib.sha256(msg).digest()
+    k = rfc6979_k(d, h1)
+    r = p256_mul(k, P256_G)[0] % P256_N
+    s = pow(k, -1, P256_N) * (int.from_bytes(h1, "big") + r * d) % P256_N
+    assert r and s
+    return r, s
+
+
+def es256_verify(pub: bytes, msg: bytes, r: int, s: int) -> bool:
+    if not (1 <= r < P256_N and 1 <= s < P256_N):
+        return False
+    q = (int.from_bytes(pub[1:33], "big"), int.from_bytes(pub[33:65], "big"))
+    e = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+    w = pow(s, -1, P256_N)
+    pt = p256_add(p256_mul(e * w % P256_N, P256_G), p256_mul(r * w % P256_N, q))
+    return pt is not None and pt[0] % P256_N == r
+
+
+def der_int(v: int) -> bytes:
+    b = v.to_bytes((v.bit_length() + 8) // 8 or 1, "big")  # 最上位ビットが立つときは 00 を前に置く
+    return b"\x02" + bytes([len(b)]) + b
+
+
+def der_sig(r: int, s: int) -> bytes:
+    body = der_int(r) + der_int(s)
+    assert len(body) < 128
+    return b"\x30" + bytes([len(body)]) + body
+
+
+# PKCS#8(RFC 5958)の PrivateKeyInfo。中身は RFC 5915 の ECPrivateKey(公開鍵つき)。全体で 138 バイト
+PKCS8_ALG_P256 = bytes.fromhex("301306072a8648ce3d020106082a8648ce3d030107")
+PKCS8_ALG_P384 = bytes.fromhex("301006072a8648ce3d020106052b81040022")
+
+
+def sec1_p256(d: int) -> bytes:
+    return bytes.fromhex("306b0201010420") + d.to_bytes(32, "big") + bytes.fromhex("a144034200") + p256_public(d)
+
+
+def pkcs8_p256(d: int, alg: bytes = PKCS8_ALG_P256, version: int = 0) -> bytes:
+    sec1 = sec1_p256(d)
+    body = bytes([0x02, 0x01, version]) + alg + b"\x04" + bytes([len(sec1)]) + sec1
+    return b"\x30\x81" + bytes([len(body)]) + body
+
+
+def passkey_d(label: str) -> int:
+    return int.from_bytes(det("passkey:" + label, 32), "big") % (P256_N - 1) + 1
+
+
+def cbor_head(major: int, n: int) -> bytes:
+    if n < 24:
+        return bytes([(major << 5) | n])
+    if n < 256:
+        return bytes([(major << 5) | 24, n])
+    return bytes([(major << 5) | 25]) + n.to_bytes(2, "big")
+
+
+def cbor_bstr(b: bytes) -> bytes:
+    return cbor_head(2, len(b)) + b
+
+
+def cbor_tstr(s: str) -> bytes:
+    return cbor_head(3, len(s)) + s.encode("ascii")
+
+
+def cose_es256(pub: bytes) -> bytes:
+    """COSE_Key(RFC 9052 §7、WebAuthn §6.5.1.1 の例と同じ並び): {1: 2(EC2), 3: -7(ES256), -1: 1(P-256), -2: x, -3: y}。77 バイト。"""
+    return bytes.fromhex("a501020326200121") + cbor_bstr(pub[1:33]) + b"\x22" + cbor_bstr(pub[33:65])
+
+
+# ADR-019 (d): GilKaxa の認証器の識別子(固定値)
+PASSKEY_AAGUID = "3bb30c03-6f3a-4d46-bea7-a41aa5977f33"
+# authenticatorData の flags(WebAuthn §6.1): UP 0x01 / UV 0x04 / BE 0x08 / BS 0x10 / AT 0x40
+PASSKEY_FLAGS_ASSERT = 0x1D    # UP + UV + BE + BS(同期するパスキー。拡張は毎回生体を通す)
+PASSKEY_FLAGS_REGISTER = 0x5D  # 上に AT(登録のときだけ鍵の情報が付く)
+
+
+def passkey_auth_data(rp_id: str, flags: int, attested: bytes = b"") -> bytes:
+    # rpIdHash(32) || flags(1) || signCount(4。常に 0。ADR-019 (c)) || attestedCredentialData
+    return hashlib.sha256(rp_id.encode("utf-8")).digest() + bytes([flags]) + b"\x00\x00\x00\x00" + attested
+
+
+def passkey_registration(vid, desc, rp_id, cred_len):
+    d = passkey_d(vid)
+    pub = p256_public(d)
+    cred = det("passkey:cred:" + vid, cred_len)
+    cose = cose_es256(pub)
+    assert len(cose) == 77
+    attested = uuid_bytes(PASSKEY_AAGUID) + len(cred).to_bytes(2, "big") + cred + cose
+    auth = passkey_auth_data(rp_id, PASSKEY_FLAGS_REGISTER, attested)
+    # attestationObject(attestation なし): {"fmt": "none", "attStmt": {}, "authData": bstr}。キーは CTAP2 の正規順
+    att_obj = b"\xa3" + cbor_tstr("fmt") + cbor_tstr("none") + cbor_tstr("attStmt") + b"\xa0" + cbor_tstr("authData") + cbor_bstr(auth)
+    return {
+        "id": vid, "mode": "registration", "description": desc, "source": "WebAuthn Level 3 §6.1 / §6.5.1 / §8.7、ADR-019",
+        "input": {"rp_id_utf8": rp_id, "credential_id_hex": cred.hex(), "private_key_pkcs8_b64": b64(pkcs8_p256(d)),
+                  "aaguid": PASSKEY_AAGUID, "flags_hex": bytes([PASSKEY_FLAGS_REGISTER]).hex()},
+        "expected": {"rp_id_hash_hex": auth[:32].hex(), "public_key_x963_hex": pub.hex(), "cose_key_hex": cose.hex(),
+                     "sign_count": 0, "auth_data_hex": auth.hex(), "attestation_object_hex": att_obj.hex()},
+    }
+
+
+def passkey_assertion(vid, desc, rp_id, key_label):
+    d = passkey_d(key_label)
+    pub = p256_public(d)
+    cdh = hashlib.sha256(det("passkey:client-data:" + vid, 120)).digest()
+    auth = passkey_auth_data(rp_id, PASSKEY_FLAGS_ASSERT)
+    assert len(auth) == 37
+    signed = auth + cdh
+    r, s = es256_sign(d, signed)
+    assert es256_verify(pub, signed, r, s)
+    return {
+        "id": vid, "mode": "assertion", "description": desc, "source": "WebAuthn Level 3 §6.3.3(署名対象 = authenticatorData || clientDataHash)、ADR-019",
+        "input": {"rp_id_utf8": rp_id, "private_key_pkcs8_b64": b64(pkcs8_p256(d)), "client_data_hash_hex": cdh.hex(),
+                  "flags_hex": bytes([PASSKEY_FLAGS_ASSERT]).hex()},
+        "expected": {"auth_data_hex": auth.hex(), "sign_count": 0, "signed_data_hex": signed.hex(), "public_key_x963_hex": pub.hex(),
+                     "signature_der_hex": der_sig(r, s).hex()},
+    }
+
+
+def passkey_verify(vid, desc, source, pub: bytes, signed: bytes, sig: bytes, verifies: bool):
+    return {
+        "id": vid, "mode": "verify", "description": desc, "source": source,
+        "input": {"public_key_x963_hex": pub.hex(), "signed_data_hex": signed.hex(), "signature_hex": sig.hex()},
+        "expected": {"verifies": verifies},
+    }
+
+
+# RFC 6979 付録 A.2.5(P-256、SHA-256)。秘密鍵・公開鍵と、メッセージごとの (r, s)
+RFC6979_D = 0xC9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721
+RFC6979_PUB = bytes.fromhex("04"
+                            "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6"
+                            "7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299")
+RFC6979_SIGS = {
+    "sample": (0xEFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716,
+               0xF7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8),
+    "test": (0xF1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367,
+             0x019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083),
+}
+
+
+def gen_passkey(out):
+    assert (P256_G[1] ** 2 - P256_G[0] ** 3 + 3 * P256_G[0] - P256_B) % P256_P == 0
+    assert p256_public(RFC6979_D) == RFC6979_PUB
+    vs = [
+        passkey_registration("reg-basic", "登録: クレデンシャル ID 16 バイト", "example.com", 16),
+        passkey_registration("reg-credential-id-32", "登録: クレデンシャル ID 32 バイト、下位ドメインの RP ID", "login.example.co.jp", 32),
+        passkey_registration("reg-credential-id-200", "登録: クレデンシャル ID 200 バイト(authData が 256 バイト以上になり、CBOR の長さが 2 バイトの形になる)", "example.com", 200),
+        passkey_assertion("assert-basic", "利用: reg-basic と同じ鍵で署名", "example.com", "reg-basic"),
+        passkey_assertion("assert-subdomain-rp", "利用: reg-credential-id-32 と同じ鍵で署名", "login.example.co.jp", "reg-credential-id-32"),
+    ]
+    assert len(bytes.fromhex(vs[0]["expected"]["auth_data_hex"])) == 148
+    assert vs[2]["expected"]["attestation_object_hex"].count("5901") >= 1
+
+    for msg, (r, s) in RFC6979_SIGS.items():
+        assert es256_sign(RFC6979_D, msg.encode()) == (r, s), msg
+        vs.append(passkey_verify(f"verify-rfc6979-{msg}", f"RFC 6979 付録 A.2.5 の署名(メッセージ \"{msg}\")を DER にしたもの",
+                                 "RFC 6979 Appendix A.2.5", RFC6979_PUB, msg.encode(), der_sig(r, s), True))
+
+    # 負例。もとは assert-basic の署名
+    base = vs[3]
+    pub = bytes.fromhex(base["expected"]["public_key_x963_hex"])
+    auth = bytes.fromhex(base["expected"]["auth_data_hex"])
+    cdh = bytes.fromhex(base["input"]["client_data_hash_hex"])
+    sig = bytes.fromhex(base["expected"]["signature_der_hex"])
+    r, s = es256_sign(passkey_d("reg-basic"), auth + cdh)
+    src = "WebAuthn Level 3 §7.2(検証の手順)"
+    other_cdh = hashlib.sha256(b"passkey:other-client-data").digest()
+    no_uv = auth[:32] + bytes([auth[32] & ~0x04]) + auth[33:]
+    other_rp = passkey_auth_data("example.org", PASSKEY_FLAGS_ASSERT)
+    flipped = sig[:-1] + bytes([sig[-1] ^ 0x01])
+    raw = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    negatives = [
+        ("verify-fails-other-client-data", "別の clientDataHash(別の問題への署名の使い回し)", pub, auth + other_cdh, sig),
+        ("verify-fails-flags-tampered", "authenticatorData の flags から UV を落とした", pub, no_uv + cdh, sig),
+        ("verify-fails-other-rp", "別のサイト(RP ID)の authenticatorData", pub, other_rp + cdh, sig),
+        ("verify-fails-other-key", "別の鍵の公開鍵", p256_public(passkey_d("reg-credential-id-32")), auth + cdh, sig),
+        ("verify-fails-signature-bit-flip", "署名の最後の 1 ビットを反転", pub, auth + cdh, flipped),
+        ("verify-fails-raw-r-s", "署名が DER ではなく r || s の 64 バイト(WebAuthn の ES256 は DER)", pub, auth + cdh, raw),
+    ]
+    vs.append(passkey_verify("verify-assert-basic", "assert-basic の署名(負例のもと)", src, pub, auth + cdh, sig, True))
+    for vid, desc, p, signed, sg in negatives:
+        if len(sg) != 64:
+            body = sg[2:]
+            rr = int.from_bytes(body[2:2 + body[1]], "big")
+            ss = int.from_bytes(body[4 + body[1]:], "big")
+            assert not es256_verify(p, signed, rr, ss), vid
+        vs.append(passkey_verify(vid, desc, src, p, signed, sg, False))
+
+    # 保存しない鍵(ADR-019 (b): P-256 の PKCS#8 として読めるものだけを保存する)
+    dk = passkey_d("key-rejected")
+    good = pkcs8_p256(dk)
+    assert len(good) == 138
+    for vid, desc, key in [
+        ("key-rejected-p384-oid", "曲線の識別子が P-384", pkcs8_p256(dk, alg=PKCS8_ALG_P384)),
+        ("key-rejected-version-1", "PKCS#8 の版が 1", pkcs8_p256(dk, version=1)),
+        ("key-rejected-sec1", "PKCS#8 で包んでいない SEC1(RFC 5915)の ECPrivateKey", sec1_p256(dk)),
+        ("key-rejected-raw-32", "生の値(32 バイト)", dk.to_bytes(32, "big")),
+        ("key-rejected-truncated", "末尾が 1 バイト欠けた PKCS#8", good[:-1]),
+        ("key-rejected-trailing-byte", "末尾に 1 バイト余分がある PKCS#8", good + b"\x00"),
+    ]:
+        vs.append({"id": vid, "mode": "key_rejected", "description": desc, "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+                   "input": {"private_key_b64": b64(key)}, "expected": {"accepted": False}})
+
+    write(out, "passkey.json", "passkey",
+          "パスキー(WebAuthn。ADR-019)。登録の authenticatorData・COSE 公開鍵・attestationObject(attestation なし)、利用の署名対象と ES256 の署名、署名の検証、保存しない鍵。"
+          "P-256 は生成スクリプト内の素朴な実装で計算し、RFC 6979 付録 A.2.5 と一致することを生成時に確認する。",
+          ["WebAuthn Level 3 §6.1 / §6.3.3 / §6.5.1 / §8.7", "RFC 6979 Appendix A.2.5", "RFC 9052 §7", "RFC 5958", "RFC 5915", "docs/adr/ADR_019_passkey.md"],
+          vs, ENC_COMMON + " `private_key_pkcs8_b64` は PKCS#8 の DER(公開鍵つき。138 バイト)。`public_key_x963_hex` は 04 || X || Y の 65 バイト。"
+          "`flags_hex` は authenticatorData の flags の 1 バイト。`signature_der_hex` は RFC 6979 の決定論的な署名で、乱数の k を使う実装の出力とは一致しない"
+          "(実装は、この値を検証できること・自分の署名が `public_key_x963_hex` で検証できることを確かめる)。"
+          "`mode: verify` の `signature_hex` は負例で DER でない値も入る。")
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
@@ -1425,6 +1700,7 @@ def main():
     gen_restore_declaration(out)
     gen_restore_acceptance(out)
     gen_totp(out)
+    gen_passkey(out)
 
 
 if __name__ == "__main__":
