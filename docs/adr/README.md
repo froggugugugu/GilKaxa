@@ -22,6 +22,6 @@
 | ADR-016 | [復旧の包み(recovery_wrap)の鍵にシークレットキーを混ぜる](ADR_016_recovery-wrap-binds-secret-key.md) | Accepted(人間の決定。2026-11-29) |
 | ADR-017 | [iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける](ADR_017_ats-exception-tsnet.md) | Accepted(人間の決定。2026-12-05) |
 | ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定) |
-| ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。取り込みは S-7 で確定) |
+| ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。AAGUID と flags は T117 で具体化。取り込みは S-7 で確定) |
 
 新しい判断は `/adr` の雛形(`.agents/skills/adr/references/adr-template.md`)で足し、この表に 1 行足す。置き換えるときは旧 ADR を `Superseded by ADR-NNN` にする。
