@@ -11,7 +11,9 @@ import ImageIO
 import UniformTypeIdentifiers
 
 let size = 1024
-let stroke: CGFloat = 34
+// 線の太さは Ohar のアイコンと同じ比率(120 の枠で太い線 5・細い線 3)
+let stroke: CGFloat = 1024 * 5 / 120
+let thinStroke: CGFloat = 1024 * 3 / 120
 let dot: CGFloat = 26
 let style = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "round"
 
@@ -113,7 +115,7 @@ func drawKeyBox(_ ctx: CGContext) {
     func along(_ p: CGPoint, _ v: CGVector, _ len: CGFloat) -> CGPoint { CGPoint(x: p.x + v.dx * len, y: p.y + v.dy * len) }
 
     // 箱の奥の 2 辺(ふたの手前の縁)は細く
-    ctx.setLineWidth(stroke * 0.6)
+    ctx.setLineWidth(thinStroke)
     let lid = CGMutablePath()
     lid.move(to: ul); lid.addLine(to: c); lid.addLine(to: ur)
     ctx.addPath(lid)
