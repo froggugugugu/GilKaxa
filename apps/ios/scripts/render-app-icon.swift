@@ -125,7 +125,8 @@ func drawKeyBox(_ ctx: CGContext) {
     ctx.setLineWidth(stroke)
     let key = CGMutablePath()
     // 頭: ふたの上の輪(等角図の円 = 横長の楕円。幅 : 高さ = √3 : 1)と、輪から中心への首
-    let bowCenter = CGPoint(x: c.x, y: c.y - 196)
+    // 輪の中心は、ふたの内側(外の太い線と手前の細い線の内のり。上 176.6〜下 497.2)の中央より少し下
+    let bowCenter = CGPoint(x: c.x, y: c.y - 172)
     let bw: CGFloat = 236, bh = bw / sqrt(3)
     key.addEllipse(in: CGRect(x: bowCenter.x - bw / 2, y: bowCenter.y - bh / 2, width: bw, height: bh))
     key.move(to: CGPoint(x: c.x, y: bowCenter.y + bh / 2))
