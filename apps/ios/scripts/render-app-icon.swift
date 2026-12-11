@@ -132,14 +132,14 @@ func drawKeyBox(_ ctx: CGContext) {
     key.move(to: CGPoint(x: c.x, y: bowCenter.y + bh / 2))
     key.addLine(to: bottom)
     // 右の上: 右の面に沿って長めに出て下へ
-    let r1 = along(CGPoint(x: c.x, y: 572), right, 104)
-    key.move(to: CGPoint(x: c.x, y: 572)); key.addLine(to: r1); key.addLine(to: CGPoint(x: r1.x, y: r1.y + 52))
+    let r1 = along(CGPoint(x: c.x, y: 558), right, 104)
+    key.move(to: CGPoint(x: c.x, y: 558)); key.addLine(to: r1); key.addLine(to: CGPoint(x: r1.x, y: r1.y + 52))
     // 左: 左の面に沿って短めに出て下へ
-    let l1 = along(CGPoint(x: c.x, y: 646), left, 84)
-    key.move(to: CGPoint(x: c.x, y: 646)); key.addLine(to: l1); key.addLine(to: CGPoint(x: l1.x, y: l1.y + 46))
+    let l1 = along(CGPoint(x: c.x, y: 632), left, 84)
+    key.move(to: CGPoint(x: c.x, y: 632)); key.addLine(to: l1); key.addLine(to: CGPoint(x: l1.x, y: l1.y + 46))
     // 右の下: 右の面に沿って短く
-    let r2 = along(CGPoint(x: c.x, y: 722), right, 70)
-    key.move(to: CGPoint(x: c.x, y: 722)); key.addLine(to: r2)
+    let r2 = along(CGPoint(x: c.x, y: 708), right, 70)
+    key.move(to: CGPoint(x: c.x, y: 708)); key.addLine(to: r2)
     ctx.addPath(key)
     ctx.strokePath()
 
