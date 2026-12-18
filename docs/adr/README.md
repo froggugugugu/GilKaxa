@@ -7,7 +7,7 @@
 | ADR-001 | [鍵導出と認証に 2SKD と署名認証を使う](ADR_001_key-derivation.md) | Accepted |
 | ADR-002 | [libsodium は公式 tarball を自前ビルドして使う(ionspin は採用しない)](ADR_002_libsodium-selfbuild.md) | Accepted(S-1 / S-1b で確定) |
 | ADR-003 | [端末鍵は Secure Enclave の P-256 で端末秘密を包む](ADR_003_device-key.md) | Proposed(S-2 / T32 の実機確認待ち。M1 は Keychain の暫定実装) |
-| ADR-004 | [家族リカバリーは 2-of-2 の XOR 分割にする](ADR_004_family-recovery.md) | Accepted(M1 では実装しない。M2) |
+| ADR-004 | [家族リカバリーは 2-of-2 の XOR 分割にする](ADR_004_family-recovery.md) | Accepted(M1 では実装しない。M2)。改訂案あり(Proposed。2026-12-19。人間の承認待ち) |
 | ADR-005 | [TOTP の HMAC-SHA1 とパスキーの ES256 は OS 標準 API を使う](ADR_005_os-crypto.md) | Accepted(TOTP は実装済み。パスキーは M2 で実装) |
 | ADR-006 | [API は JSON + base64 で表現する](ADR_006_api-json.md) | Accepted |
 | ADR-007 | [サーバーは Tailscale のサイドカーでだけ公開し、TLS は自己署名 + SPKI 固定にする](ADR_007_server-exposure.md) | Accepted(S-6 で iPhone から到達を確認) |
