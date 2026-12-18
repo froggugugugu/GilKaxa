@@ -11,6 +11,7 @@ import gkx.domain.OpenFailure
 import gkx.domain.Permissions
 import gkx.domain.VaultAction
 import gkx.domain.VaultRole
+import gkx.domain.isCanonicalUuid
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
 import gkx.storage.LocalDb
@@ -122,6 +123,18 @@ class ItemRepository(
         val itemId = newId()
         append(vaultId, itemId, version = 1, base = 0, kind = OutboxKind.ItemPut, content = content)
         return itemId
+    }
+
+    /**
+     * 決まった ID で作成する(拡張が受け渡し領域に置いたパスキーの取り込み用。[PasskeyHandoff])。その ID の版がすでにあれば
+     * 何もせず false(繰り返しても増えない)。自動ロックの期限は延ばさない(利用者の操作ではなく、解錠・復帰のついでに走るため)。
+     */
+    internal fun createWithId(vaultId: String, itemId: String, content: ItemContent): Boolean {
+        require(isCanonicalUuid(itemId)) { "itemId は正規形の UUID" }
+        requireWritable(vaultId, VaultAction.WRITE, touch = false)
+        if (db.itemHistory(vaultId, itemId).isNotEmpty()) return false
+        append(vaultId, itemId, version = 1, base = 0, kind = OutboxKind.ItemPut, content = content)
+        return true
     }
 
     /** 編集する(新しい版として積む)。削除済み・存在しないときは [ItemNotFoundException]。 */
@@ -303,8 +316,8 @@ class ItemRepository(
 
     private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000
 
-    private fun requireWritable(vaultId: String, action: VaultAction) {
-        session.touch()
+    private fun requireWritable(vaultId: String, action: VaultAction, touch: Boolean = true) {
+        if (touch) session.touch() else session.ensureUnlocked()
         val role = db.listMemberships(vaultId).firstOrNull { it.memberId == session.memberId }
             ?.let { VaultRole.fromWire(it.role.wire) }
             ?: throw VaultPermissionException("この保管庫のメンバーではない: $vaultId")

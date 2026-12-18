@@ -54,6 +54,17 @@ class AutoFillIdentity(val recordId: String, val site: String, val username: Str
     }
 }
 
+/**
+ * OS の候補ストアに載せるパスキーの 1 件(サイト・ユーザー名・クレデンシャル ID・ユーザーハンドル。秘密鍵は含まない)。
+ * [recordId] は拡張へ戻ってくる識別子([AutoFillIdentity.recordId] と同じ形)。
+ */
+class PasskeyIdentity(val recordId: String, val relyingParty: String, val username: String, credentialId: ByteArray, userHandle: ByteArray) {
+    val credentialId: ByteArray = credentialId.copyOf()
+    val userHandle: ByteArray = userHandle.copyOf()
+
+    override fun toString(): String = "PasskeyIdentity($recordId)"
+}
+
 /** 候補の 1 件(秘密は含まない)。[matchesSite] は開いているサイトの候補か。[hasOneTimeCode] はワンタイムコードの設定があるか。 */
 class AutoFillCandidate(
     val vaultId: String,

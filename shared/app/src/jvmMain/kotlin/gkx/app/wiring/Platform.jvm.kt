@@ -25,3 +25,14 @@ internal actual fun writeAppFileAtomically(path: String, text: String) {
     tmp.writeText(text, Charsets.UTF_8)
     Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
 }
+
+internal actual fun listAppFiles(directory: String): List<String> =
+    File(directory).listFiles()?.filter { it.isFile }?.map { it.name } ?: emptyList()
+
+internal actual fun deleteAppFile(path: String) {
+    File(path).delete()
+}
+
+internal actual fun ensureAppDirectory(path: String) {
+    File(path).mkdirs()
+}

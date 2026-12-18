@@ -11,7 +11,12 @@ import gkx.app.onboarding.KitSaveMethod
 import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.OnboardingState
 import gkx.app.onboarding.RecoveryKit
+import gkx.app.passkey.MemoryInboxFiles
+import gkx.app.passkey.PasskeyInbox
+import gkx.app.passkey.newTestPasskey
 import gkx.app.vault.Device
+import gkx.app.vault.PasskeyHandoff
+import gkx.app.vault.PendingPasskeyImport
 import gkx.app.vault.M_A
 import gkx.app.vault.MockServer
 import gkx.app.vault.SHARED
@@ -32,6 +37,7 @@ import gkx.sync.SyncStatus
 import gkx.sync.UpdateKind
 import kotlinx.coroutines.Dispatchers
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -242,8 +248,60 @@ class SwiftBridgeApiTest {
 
     // ---- 書き込みの失敗は例外でなく結果で返る ----
 
-    private fun vaultOf(d: Device) =
-        UnlockedVault(d.memberId, d.memberId, MemberRole.MEMBER, d.session, d.repo, d.engine, null, null, Dispatchers.Unconfined)
+    private fun vaultOf(d: Device, inbox: MemoryInboxFiles = MemoryInboxFiles()) =
+        UnlockedVault(
+            d.memberId, d.memberId, MemberRole.MEMBER, d.session, d.repo, d.engine, null, null, Dispatchers.Unconfined,
+            PasskeyHandoff(d.db, d.session, d.repo, PasskeyInbox(inbox, d.keys), d.clock),
+        )
+
+    @Test
+    fun pendingPasskeysAreImportedAndListedAsIdentities() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val inbox = MemoryInboxFiles()
+        val v = vaultOf(d, inbox)
+        assertEquals(PendingPasskeyImport(0, 0), assertIs<AppResult.Ok<PendingPasskeyImport>>(v.importPendingPasskeys()).value)
+        assertTrue(v.passkeyIdentities().isEmpty())
+
+        // 拡張に相当する側が 2 件置く(同じ置き場・同じ鍵)
+        val extension = PasskeyHandoff(d.db, d.session, d.repo, PasskeyInbox(inbox, d.keys), d.clock)
+        val a = newTestPasskey("a.example", "alice")
+        val (vaultId, idA) = extension.stage(a)
+        extension.stage(newTestPasskey("b.example", "bob"))
+        inbox.files["broken.json"] = "{"
+        assertTrue(v.passkeyIdentities().isEmpty(), "取り込むまでは保管庫に無い")
+
+        assertEquals(PendingPasskeyImport(2, 1), assertIs<AppResult.Ok<PendingPasskeyImport>>(v.importPendingPasskeys()).value)
+        assertEquals(setOf("broken.json"), inbox.files.keys)
+        assertEquals(2, d.db.outbox.size())
+        val identities = v.passkeyIdentities()
+        assertEquals(listOf("a.example", "b.example"), identities.map { it.relyingParty }.sorted())
+        assertEquals(identities.map { it.recordId }.sorted(), identities.map { it.recordId })
+        val forA = identities.single { it.relyingParty == "a.example" }
+        assertEquals(AutoFillIdentity.recordId(vaultId, idA), forA.recordId, "拡張が決めたアイテム ID のまま")
+        assertEquals("alice", forA.username)
+        assertContentEquals(a.credentialId, forA.credentialId)
+        assertContentEquals(a.userHandle, forA.userHandle)
+        assertEquals("PasskeyIdentity(${forA.recordId})", forA.toString())
+        // パスワードの候補には混ざらない
+        assertTrue(v.autoFillIdentities().isEmpty())
+
+        // ロック中は取り込まず、候補も空(呼び出し側はロック中に候補を消さない)
+        extension.stage(newTestPasskey("c.example"))
+        v.lock()
+        assertIs<AppError.Locked>(assertIs<AppResult.Err>(v.importPendingPasskeys()).error)
+        assertTrue(v.passkeyIdentities().isEmpty())
+        assertEquals(2, inbox.files.size)
+    }
+
+    @Test
+    fun importWithoutPersonalVaultKeepsTheFiles() {
+        val owner = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val inbox = MemoryInboxFiles()
+        PasskeyHandoff(owner.db, owner.session, owner.repo, PasskeyInbox(inbox, owner.keys), owner.clock).stage(newTestPasskey())
+        val bare = Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false)
+        assertIs<AppError.NoPersonalVault>(assertIs<AppResult.Err>(vaultOf(bare, inbox).importPendingPasskeys()).error)
+        assertEquals(1, inbox.files.size)
+    }
 
     private val login = ItemForm.login("銀行", "haha", "s3cret", "", "")
 

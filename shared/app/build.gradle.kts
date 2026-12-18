@@ -108,7 +108,7 @@ val checkUseCaseImports = tasks.register("checkUseCaseImports") {
     outputs.file(marker)
     doLast {
         val useCases = setOf("admin", "onboarding", "vault", "importer")
-        val shared = setOf("device", "common")
+        val shared = setOf("device", "common", "passkey")
         val compositionRoots = setOf("wiring")
         val ref = Regex("""\bgkx\.app\.([a-z]+)\b""")
         val violations = ArrayList<String>()

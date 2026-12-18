@@ -29,7 +29,9 @@ import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
 import gkx.app.vault.ItemView
 import gkx.app.vault.NoPersonalVaultException
+import gkx.app.vault.PasskeyHandoff
 import gkx.app.vault.PasswordChangeReview
+import gkx.app.vault.PendingPasskeyImport
 import gkx.app.vault.PreRestoreVersion
 import gkx.app.vault.PreRestoreVersionNotFoundException
 import gkx.app.vault.RejectedChange
@@ -45,6 +47,7 @@ import gkx.crypto.SecretKeyCodec
 import gkx.crypto.Signer
 import gkx.crypto.Wipe
 import gkx.domain.LoginItem
+import gkx.domain.PasskeyItem
 import gkx.domain.UrlMatch
 import gkx.domain.KeyHierarchy
 import gkx.domain.MemberRole
@@ -252,12 +255,14 @@ class AppRuntime internal constructor(
         val vault = UnlockedVault(
             record.memberId, record.deviceId, if (role == InviteRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER,
             session, items, engine, admin, seed, w.dispatcher,
+            PasskeyHandoff(db, session, items, passkeyInboxAt(w.dataDirectory), w.clock),
         )
         vault.autoSync = w.autoSync?.let { timing ->
             AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { engine.syncOnce().status }
         }
         session.onLocked = { onVaultLocked(vault, record) }
         unlocked = vault
+        vault.importPendingPasskeys() // 拡張で作ったパスキーを先に保管庫へ入れる(画面が一覧を読む前に)
         _state.value = AppState.Unlocked(vault)
         vault.autoSync?.requestNow() // 解錠・導入の直後に同期する
         return AppResult.Ok(vault)
@@ -289,11 +294,14 @@ class AppRuntime internal constructor(
     }
 
     /**
-     * アプリが前面に戻った(iOS の scenePhase `.active`)。解錠中なら同期する。ロック中・未導入なら何もしない。
+     * アプリが前面に戻った(iOS の scenePhase `.active`)。解錠中なら、拡張で作ったパスキーを取り込んでから同期する。
+     * ロック中・未導入なら何もしない。
      * 自動ロックの期限を過ぎていれば、ここでロックされる(同期はしない)。
      */
     fun onForeground() {
-        unlocked?.takeUnless { it.isLocked }?.autoSync?.requestNow()
+        val vault = unlocked?.takeUnless { it.isLocked } ?: return
+        vault.importPendingPasskeys() // 裏にいるあいだに拡張で作ったパスキー
+        vault.autoSync?.requestNow()
     }
 
     /** 接続が戻った(iOS の `NWPathMonitor` が使える経路を見つけた)。解錠中なら同期する。 */
@@ -498,6 +506,7 @@ class UnlockedVault internal constructor(
     val admin: AdminTools?,
     private var adminSeed: ByteArray?,
     private val dispatcher: CoroutineDispatcher,
+    private val passkeyHandoff: PasskeyHandoff,
 ) {
     val isAdmin: Boolean get() = admin != null
 
@@ -563,6 +572,27 @@ class UnlockedVault internal constructor(
             AutoFillIdentity(AutoFillIdentity.recordId(v.vaultId, v.itemId), url, login.username, login.hasOneTimeCode())
         }.sortedBy { it.recordId }
     }
+
+    /**
+     * OS の候補ストアに載せるパスキーの一覧(端末が鍵を持つすべての保管庫から)。秘密鍵は含まない。
+     * 順序は保管庫・アイテムの ID 順。ロック中は空(呼び出し側はロック中に候補を消さないこと)。
+     */
+    fun passkeyIdentities(): List<PasskeyIdentity> = readOr(emptyList()) {
+        items.list().mapNotNull { v ->
+            val passkey = v.content as? PasskeyItem ?: return@mapNotNull null
+            PasskeyIdentity(AutoFillIdentity.recordId(v.vaultId, v.itemId), passkey.relyingParty, passkey.username, passkey.credentialId, passkey.userHandle)
+        }.sortedBy { it.recordId }
+    }
+
+    // ---- 拡張で作ったパスキーの取り込み(FR-017。ADR-018 (f)) ----
+
+    /**
+     * 自動入力拡張が受け渡し領域に置いたパスキーを、個人保管庫のアイテムにする(送信待ちに積み、ほかの編集と同じ自動同期で送る)。
+     * 解錠の直後と前面への復帰で自動的に呼ばれる。同じものを繰り返し取り込んでも増えない。開けないファイルは消さずに残し、
+     * その数を [PendingPasskeyImport.remaining] で返す。個人保管庫がまだ無ければ [AppError.NoPersonalVault](何も消さない)。
+     */
+    fun importPendingPasskeys(): AppResult<PendingPasskeyImport> = guarded { passkeyHandoff.importAll() }
+        .also { if (it is AppResult.Ok && it.value.imported > 0) autoSync?.requestSoon() }
 
     // ---- 他のアプリからの取り込み(FR-027) ----
 

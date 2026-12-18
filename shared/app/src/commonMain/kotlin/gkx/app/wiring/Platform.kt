@@ -6,6 +6,8 @@
 package gkx.app.wiring
 
 import gkx.app.device.DeviceKeyVault
+import gkx.app.passkey.PasskeyInbox
+import gkx.app.passkey.PasskeyInboxFiles
 import kotlinx.coroutines.CoroutineDispatcher
 
 /**
@@ -31,3 +33,26 @@ internal expect fun readAppFile(path: String): String?
 
 /** 一時ファイルに書いてから置き換える(途中で落ちても古い内容か新しい内容のどちらかが残る)。 */
 internal expect fun writeAppFileAtomically(path: String, text: String)
+
+/** ディレクトリの中のファイル名(下の階層は見ない)。ディレクトリが無ければ空。 */
+internal expect fun listAppFiles(directory: String): List<String>
+
+/** ファイルを消す。無くてもよい。 */
+internal expect fun deleteAppFile(path: String)
+
+/** ディレクトリを作る(あればそのまま)。 */
+internal expect fun ensureAppDirectory(path: String)
+
+/** 端末のデータのディレクトリの下の、パスキーの受け渡し領域(ADR-018 (f))。本体と拡張が同じ場所を見る。 */
+internal fun passkeyInboxAt(dataDirectory: String): PasskeyInbox {
+    val directory = "$dataDirectory/${PasskeyInbox.DIRECTORY_NAME}"
+    return PasskeyInbox(object : PasskeyInboxFiles {
+        override fun list(): List<String> = listAppFiles(directory)
+        override fun read(name: String): String? = readAppFile("$directory/$name")
+        override fun write(name: String, text: String) {
+            ensureAppDirectory(directory)
+            writeAppFileAtomically("$directory/$name", text)
+        }
+        override fun delete(name: String) = deleteAppFile("$directory/$name")
+    })
+}
