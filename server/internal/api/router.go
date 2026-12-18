@@ -46,6 +46,24 @@ type Deps struct {
 	Logger        *slog.Logger
 	// Restore は系統の識別子(restore_*)の読み出し元。hello が使う。nil なら restore_epoch = 0・全 0 の ID を返す(テスト用)。
 	Restore *service.RestoreService
+	// SelfCheck はセルフチェックの最新の結果を返す(GET /v1/admin/status の self_check)。nil、または結果が nil なら null を返す。
+	// api は ops を import しないので、main が ops の結果をこの型に写す。
+	SelfCheck func() *SelfCheckStatus
+}
+
+// SelfCheckStatus はセルフチェックの最新の結果(FR-028)。内容(アイテム・メンバーの情報・鍵)は含まない。
+type SelfCheckStatus struct {
+	CheckedAt int64
+	Items     []SelfCheckItem
+}
+
+// SelfCheckItem はセルフチェックの 1 項目。Fix(直し方)は OK が false のときだけ応答に出す。
+type SelfCheckItem struct {
+	ID      string
+	OK      bool
+	Code    string
+	Message string
+	Fix     string
 }
 
 // Module は mux にルートを足す関数。

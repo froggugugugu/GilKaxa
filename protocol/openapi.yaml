@@ -615,8 +615,12 @@ paths:
     get:
       tags: [admin]
       operationId: adminStatus
-      summary: セルフチェック結果・バックアップ状況(M2 で拡張)
-      description: 内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。直近の復旧(`last_recovery`)も返す。【仮定】
+      summary: セルフチェック結果・バックアップ状況
+      description: |
+        内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。直近の復旧(`last_recovery`)も返す。【仮定】
+        `self_check` はサーバーが起動時と定期に行うセルフチェック(ディスクの空き・最後のバックアップの成否・証明書の期限・Tailscale の接続)の
+        最新の結果で、異常には直し方の文言が付く(FR-028)。規約バージョンは上げていない(応答への任意の項目の追加。古いサーバーは返さず、
+        古い端末は読み飛ばす)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -1208,6 +1212,18 @@ components:
             member_id: { $ref: "#/components/schemas/Uuid" }
             device_id: { $ref: "#/components/schemas/Uuid" }
             ts: { type: integer, format: int64 }
+        self_check:
+          description: |
+            セルフチェックの最新の結果(FR-028)。任意の項目: この機能の無いサーバーは返さない。まだ 1 回も確認していなければ null。
+            `checks` の `self_check` は結果が変わったときの履歴(`ops_event`)で、こちらは項目ごとの現在の状態。
+          type: [object, "null"]
+          required: [checked_at, ok, items]
+          properties:
+            checked_at: { type: integer, format: int64, description: 確認した時刻(Unix 秒) }
+            ok: { type: boolean, description: すべての項目が正常なら true }
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/SelfCheckItem" }
         restore: { $ref: "#/components/schemas/RestoreStatus" }
         members:
           type: array
@@ -1215,3 +1231,19 @@ components:
         devices:
           type: array
           items: { $ref: "#/components/schemas/DevicePublic" }
+    SelfCheckItem:
+      description: セルフチェックの 1 項目。内容(アイテム名・メンバーの情報・鍵)は含まない。
+      type: object
+      required: [id, ok, code, message]
+      properties:
+        id:
+          type: string
+          description: 項目。`disk`(ディスクの空き)/ `backup`(最後のバックアップの成否)/ `cert`(証明書の期限)/ `tailscale`(Tailscale の接続)。端末は未知の値を読み飛ばさず、そのまま警告として出す
+          examples: [disk, backup, cert, tailscale]
+        ok: { type: boolean }
+        code:
+          type: string
+          description: 状態の種類(機械向け。文言を端末側で出し分けるときに使う)。正常は `ok`。未知の値は `message` をそのまま出す
+          examples: [ok, disk_low, disk_unknown, backup_not_configured, backup_pending, backup_never, backup_failed, backup_stale, cert_expiring, cert_expired, tailscale_no_address, tailscale_unknown]
+        message: { type: string, description: 状態の説明(日本語) }
+        fix: { type: string, description: 直し方(日本語)。`ok` が false のときだけ付く }

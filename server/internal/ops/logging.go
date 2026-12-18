@@ -36,6 +36,9 @@ var logAllowedKeys = map[string]struct{}{
 	"config.shutdown_timeout": {}, "config.backup_dir": {}, "config.backup_daily": {}, "config.backup_weekly": {},
 	"config.backup_copy_dir": {}, "config.backup_copy_cmd": {},
 	"config.ops_event_retention_days": {},
+	"config.selfcheck_interval": {}, "config.selfcheck_disk_min_mb": {}, "config.smtp": {},
+	// セルフチェック(成否と、異常の項目の ID だけ。disk / backup / cert / tailscale)
+	"self_check_ok": {}, "self_check_failed": {},
 }
 
 // LogAllowedKeys は許可リスト(完全パス)のコピーを返す。テストや規約の確認に使う。

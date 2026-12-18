@@ -33,6 +33,12 @@
 | `GILKAXA_BACKUP_COPY_CMD` | 任意 | なし | 保存後に実行する外部コマンド。イメージ(distroless)には実質使えるコマンドが無い。`ops/backup.md` 参照 |
 | `GILKAXA_BACKUP_DAILY` / `GILKAXA_BACKUP_WEEKLY` | 任意 | 7 / 4 | 保持する日次 / 週次の世代数 |
 | `GILKAXA_OPS_EVENT_RETENTION_DAYS` | 任意 | 90 | 運用の記録(DB の `ops_event`)を残す日数(1〜3650)。§6 参照 |
+| `GILKAXA_SELFCHECK_INTERVAL` | 任意 | `1h` | セルフチェックの間隔(1 分以上)。起動時にも 1 回行う。§7 参照 |
+| `GILKAXA_SELFCHECK_DISK_MIN_MB` | 任意 | 1024 | ディスクの空きがこの値(MB)を下回ると警告する |
+| `GILKAXA_SMTP_ADDR` | 任意 | なし | 異常をメールでも知らせるときの SMTP サーバー(`host:port`)。**空ならメールは送らない** |
+| `GILKAXA_SMTP_FROM` / `GILKAXA_SMTP_TO` | `GILKAXA_SMTP_ADDR` を設定したら必須 | なし | 差出人 / 宛先のメールアドレス(宛先はカンマ区切りで複数可) |
+| `GILKAXA_SMTP_USERNAME` / `GILKAXA_SMTP_PASSWORD` | 任意 | なし | SMTP の認証(両方設定するか、両方空)。パスワードは秘密。値はここに書かない |
+| `GILKAXA_SMTP_ALLOW_PLAINTEXT` | 任意 | `false` | `true` のときだけ、TLS に対応しない認証なしの中継へ平文で送る(§7.1)。認証とは併用できない |
 
 - `GILKAXA_LISTEN_ADDR`(既定 `:443`)と `GILKAXA_DATA_DIR`(既定 `/data`)は compose が固定で渡す。`.env` には書かない。
 - `GILKAXA_` で始まる未知の変数があると、サーバーは起動時にエラーで止まる(綴り間違いの検出)。
@@ -124,3 +130,42 @@ docker compose logs gilkaxad
 - 標準出力のログも日数で消したい場合は、ホスト側で行う(例: Docker のログドライバを `journald` にして journald の保持期間を使う)。この手順書の範囲外。
 - 例外: 「最後のバックアップの結果」と「直近の復旧」は、それぞれ最新の 1 件だけ保持期間を過ぎても残す(管理者のアプリの表示に使うため)。新しい結果が入ると、古い 1 件は次の削除で消える。
 - 初回の接続 QR(§3.3)も標準出力のログに残る。招待は 1 時間で失効し 1 回しか使えないが、気になる場合は導入後に `docker compose up -d --force-recreate gilkaxad` でコンテナを作り直すとログが消える(データは `gilkaxad-data` に残る)。
+
+## 7. セルフチェックと異常の通知(FR-028)
+
+サーバーは起動時と定期(既定 1 時間ごと)に、次の 4 項目を自分で確かめる。結果と直し方は、管理者のアプリ(`GET /v1/admin/status` の `self_check`)に出る。
+
+| 項目 | 異常とみなす条件 | 主な直し方 |
+| --- | --- | --- |
+| ディスクの空き | データ(`/data`)かバックアップ先の空きが `GILKAXA_SELFCHECK_DISK_MIN_MB`(既定 1024 MB)未満 | ホストの空きを増やす。バックアップの世代(`GILKAXA_BACKUP_DAILY` / `GILKAXA_BACKUP_WEEKLY`)を減らす |
+| バックアップ | `GILKAXA_AGE_RECIPIENT` が未設定 / 最後のバックアップが失敗 / 最後の成功から 48 時間を超えた / 起動から 1 時間たっても 1 回も成功していない | `ops/backup.md`。`docker compose logs gilkaxad` の「バックアップに失敗」の行を確かめる |
+| 証明書の期限 | 期限まで 30 日未満、または期限切れ(証明書は 10 年有効) | 証明書を作り直すと指紋が変わり、全端末の接続のやり直しが要る。指紋を保ったままの更新は今後の版(FR-039)。サーバーとアプリを最新版にする |
+| Tailscale の接続 | gilkaxad のネットワーク(`tailscale` コンテナと共有)に tailnet のアドレス(`100.64.0.0/10` か `fd7a:115c:a1e0::/48`)が無い | `docker compose ps` と `docker compose logs tailscale`。認証キーの期限切れなら `ops/tailscale.md` §4 で発行し直す |
+
+- 結果は標準出力のログにも出る(`セルフチェックを実行しました` / `セルフチェックで異常が見つかりました`。項目の ID だけ)。結果が変わったときと起動時には `ops_event`(`self_check` / `self_check_failed`)にも 1 件残る。
+- **バックアップを設定していないサーバーは、常に「バックアップ」が異常になる**(`GILKAXA_AGE_RECIPIENT` が空。管理者のアプリに警告が出続け、メールを設定していれば起動の約 1 分後に 1 通届く)。直し方は `ops/backup.md` の手順で age の鍵を作り、公開鍵を `server/.env` の `GILKAXA_AGE_RECIPIENT` に入れて `docker compose up -d gilkaxad`。バックアップなしで運用する設定は用意していない(サーバーが壊れると保管したデータを戻せないため)。
+- Tailscale の判定は「アドレスが付いているか」だけを見る。次のものは見逃す: tailnet の中で実際に届くか、ACL の誤り、**認証キーやノードの鍵の失効**(失効してもアドレスがインターフェースに残っているあいだは正常と出る)。ノードの鍵の期限は Tailscale の管理画面(Machines)で確かめる(`ops/tailscale.md`)。
+- Tailscale が切れているあいだは、管理者のアプリもサーバーに届かない。**この異常に気づく手段はメールだけ**なので、放置する運用ならメールを設定する。
+
+### 7.1 メールの通知(任意)
+
+設定しなければメールは 1 通も送らない。設定するときは `server/.env` に次を入れて `docker compose up -d gilkaxad` で再起動する。
+
+```bash
+GILKAXA_SMTP_ADDR=smtp.example.com:587     # 465 は最初から TLS、それ以外は STARTTLS
+GILKAXA_SMTP_FROM=gilkaxa@example.com
+GILKAXA_SMTP_TO=admin@example.com          # 複数ならカンマ区切り
+GILKAXA_SMTP_USERNAME=<ユーザー名>          # 認証が要らない中継なら 2 つとも空
+GILKAXA_SMTP_PASSWORD=<このサーバー専用のパスワード>
+```
+
+- 送るのは、同じ項目の異常が 2 回続けて確認されたとき(最初の異常の 1 分後に確かめ直す。起動直後の一時的な異常では送らない)。同じ異常が続いているあいだは送り直さず、直ってから再び異常になったらまた送る。直ったことの通知は送らない。
+- **サーバーを再起動すると数え直す**。異常が続いたまま再起動すると、起動の約 1 分後に同じ異常のメールがもう一度届く(「通知済み」はメモリだけに持つ。再起動後の知らせ直しとして、そのままにしている)。
+- メールに入る情報は次のものだけ。アイテム・メンバー・端末の情報、鍵、トークンは入らない。
+  - 件名: `[GilKaxa] サーバーの異常: ` と異常の項目の名前(ディスクの空き / バックアップ / 証明書の期限 / Tailscale の接続)
+  - 本文: サーバーの名前(`GILKAXA_PUBLIC_HOST`)、確認した時刻、項目ごとの状態の説明(空きの MB と下限、最後のバックアップの時刻、証明書の期限の日付)と直し方(手順書の名前、環境変数の名前、`docker compose` のコマンド)
+- **TLS は必須**(既定)。465 番は最初から TLS、それ以外のポートは STARTTLS で TLS に上げる。上げられないサーバーには送らず、ログに `異常の通知メールを送れませんでした` が出る。
+- TLS に対応しない認証なしの中継(家の中の SMTP)を使うときだけ、`GILKAXA_SMTP_ALLOW_PLAINTEXT=true` を足す。このときメールは平文で流れ、同じネットワークの他の機器から上の情報(サーバーの名前と異常の内容)が読める。秘密は含まれないが、tailnet の名前を知られたくない場合は使わない。認証(`GILKAXA_SMTP_USERNAME`)とは併用できない(起動時エラー)。
+- パスワードは、メールサービスの「アプリ パスワード」など、このサーバー専用で取り消せるものを使う。`.env` は `chmod 600`。値はログにも設定の表示にも出ない(起動ログの `config.smtp` は `true` / `false` だけ)。
+- 認証情報は TLS の上でしか送らない。サーバーの証明書は検証する(自己署名の SMTP サーバーには送れない)。
+- 送信に失敗すると、ログに `異常の通知メールを送れませんでした` が出て、次のセルフチェックでもう一度送る。設定の確認には、`GILKAXA_SELFCHECK_DISK_MIN_MB` を一時的に大きな値(例 `1048576`)にして再起動し、約 1 分後にメールが届くことを見る(確認後に戻す)。

@@ -77,6 +77,10 @@ type runOptions struct {
 	Clock store.Clock
 	// OnConnectInfo は初回の接続情報を発行した直後に呼ばれる。QR 画像を復号せずに平文トークンを取り出すために使う。
 	OnConnectInfo func(ops.ConnectInfo)
+	// TuneSelfCheck はセルフチェックの設定を起動前に書き換える(ディスクの空き・アドレスの取得の差し替えなど)。
+	TuneSelfCheck func(*ops.SelfCheckConfig)
+	// SelfCheckConfirm は、初めての異常を確かめ直すまでの待ち時間(0 なら selfCheckConfirmInterval)。
+	SelfCheckConfirm time.Duration
 }
 
 // runWithOptions は run の本体。
@@ -150,10 +154,19 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	}
 	ed := api.EnrollDeps{Enroll: service.NewEnrollService(st, clock), Auth: a, Secret: secret, Clock: clock}
 	ds := service.NewDeviceService(st)
+	// セルフチェック(T134)。バックアップの公開鍵を meta に入れてから組み立てる(最初の 1 回は、下で待受のソケットを開いた直後に行う)。
+	if err := syncAgeRecipient(ctx, st, cfg); err != nil {
+		return fmt.Errorf("バックアップ設定エラー(%s): %w", config.EnvAgeRecipient, err)
+	}
+	sc, err := newSelfChecker(st, clock, log, cfg, cert, opts.TuneSelfCheck)
+	if err != nil {
+		return err
+	}
 	handler := api.NewRouter(api.Deps{
 		Proto: protoCurrent, MinProto: protoMin,
 		ServerID: serverID, ServerVersion: serverVersion, Logger: log,
-		Restore: service.NewRestoreService(st),
+		Restore:   service.NewRestoreService(st),
+		SelfCheck: func() *api.SelfCheckStatus { return selfCheckStatus(sc) },
 	},
 		api.InvitesModule(od),
 		api.AdminMembersModule(od),
@@ -166,7 +179,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		api.RestoreDeclarationModule(service.NewRestoreDeclarationService(st), a),
 	)
 
-	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)と日次バックアップ。
+	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)・日次バックアップ・セルフチェック。
 	// st.Close より先に止めるため、return するときは必ず「bgCtx を終わらせてから待つ」(ctx が生きたままエラーで
 	// return しても、ジョブが止まらずに待ち合わせで固まらないようにする)。
 	bgCtx, cancelBG := context.WithCancel(ctx)
@@ -183,10 +196,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	if n := ops.CleanupStaleTemp(cfg.BackupDir); n > 0 {
 		log.Warn("前回の異常終了で残ったバックアップの一時ディレクトリを削除しました", "count", n)
 	}
-	// 日次バックアップ(age_recipient が未設定ならログを 1 回出して何もしない)
-	if err := syncAgeRecipient(ctx, st, cfg); err != nil {
-		return fmt.Errorf("バックアップ設定エラー(%s): %w", config.EnvAgeRecipient, err)
-	}
+	// 日次バックアップ(age_recipient が未設定ならログを 1 回出して何もしない。公開鍵は上で meta に入れてある)
 	bg.Add(1)
 	go func() {
 		defer bg.Done()
@@ -197,6 +207,18 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	if err != nil {
 		return fmt.Errorf("待受に失敗: %w", err)
 	}
+	// 起動時のセルフチェック。ソケットを開いた後・要求を受け始める前に済ませる(起動中の接続は拒否されずに待たされ、
+	// status の self_check が null のまま返ることも無い)。以後は定期に行う。
+	sc.Run(ctx)
+	confirm := opts.SelfCheckConfirm
+	if confirm <= 0 {
+		confirm = selfCheckConfirmInterval
+	}
+	bg.Add(1)
+	go func() {
+		defer bg.Done()
+		selfCheckLoop(bgCtx, sc, cfg.SelfCheckInterval, confirm)
+	}()
 	ln := tls.NewListener(rawLn, ops.ServerTLSConfig(cert))
 	srv := newHTTPServer(handler)
 	serveErr := make(chan error, 1)

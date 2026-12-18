@@ -229,3 +229,57 @@ func TestT18RevokeRecordsOpsEvent(t *testing.T) {
 		t.Fatalf("checks = %v", got.Checks)
 	}
 }
+
+// T134(FR-028): self_check はセルフチェックの最新の結果。直し方(fix)は異常の項目にだけ付く。結果が無ければ null。
+func TestT134StatusSelfCheck(t *testing.T) {
+	e := t18New(t)
+	selfCheck := func() (any, bool) {
+		rec := e.do("admin1", "GET", "/v1/admin/status", "")
+		if rec.Code != 200 {
+			t.Fatalf("status: %d %s", rec.Code, rec.Body.String())
+		}
+		var got map[string]any
+		t17Decode(t, rec, &got)
+		v, present := got["self_check"]
+		return v, present
+	}
+	// 口が無い(テストの既定)とき: キーはあり、値は null
+	if v, present := selfCheck(); !present || v != nil {
+		t.Fatalf("口なし = %v, %v", v, present)
+	}
+	var cur *SelfCheckStatus
+	a := auth.New(auth.Config{Store: e.st, Clock: store.ClockFunc(func() time.Time { return time.Unix(t17Now, 0) }), RateLimit: 1_000_000})
+	e.h = NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test", SelfCheck: func() *SelfCheckStatus { return cur }},
+		AdminStatusModule(service.NewDeviceService(e.st), a))
+	// まだ 1 回も確認していない: null
+	if v, _ := selfCheck(); v != nil {
+		t.Fatalf("結果なし = %v", v)
+	}
+	cur = &SelfCheckStatus{CheckedAt: 1234, Items: []SelfCheckItem{
+		{ID: "disk", OK: true, Code: "ok", Message: "十分です", Fix: "出さない"},
+		{ID: "backup", OK: false, Code: "backup_failed", Message: "失敗しました", Fix: "ログを見てください"},
+	}}
+	v, _ := selfCheck()
+	sc, _ := v.(map[string]any)
+	items, _ := sc["items"].([]any)
+	if sc["checked_at"] != float64(1234) || sc["ok"] != false || len(items) != 2 {
+		t.Fatalf("self_check = %v", v)
+	}
+	disk, _ := items[0].(map[string]any)
+	backup, _ := items[1].(map[string]any)
+	if _, hasFix := disk["fix"]; hasFix || disk["id"] != "disk" || disk["ok"] != true || disk["code"] != "ok" || disk["message"] != "十分です" {
+		t.Fatalf("disk = %v", disk)
+	}
+	if backup["id"] != "backup" || backup["ok"] != false || backup["code"] != "backup_failed" || backup["fix"] != "ログを見てください" {
+		t.Fatalf("backup = %v", backup)
+	}
+	// 一般メンバーには出さない(403 のまま)
+	if rec := e.do("editor", "GET", "/v1/admin/status", ""); rec.Code != 403 {
+		t.Fatalf("一般メンバー: %d", rec.Code)
+	}
+	// すべて正常なら ok = true
+	cur = &SelfCheckStatus{CheckedAt: 1, Items: []SelfCheckItem{{ID: "disk", OK: true, Code: "ok", Message: "m"}}}
+	if v, _ := selfCheck(); v.(map[string]any)["ok"] != true {
+		t.Fatalf("正常 = %v", v)
+	}
+}

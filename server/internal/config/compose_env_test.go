@@ -98,7 +98,8 @@ func TestEnvExampleMentionsKnownEnv(t *testing.T) {
 func TestEmptyOptionalEnvUsesDefaults(t *testing.T) {
 	env := []string{"GILKAXA_PUBLIC_HOST=h.example"}
 	for _, k := range []string{EnvLogLevel, EnvShutdownTimeout, EnvAgeRecipient, EnvBackupDir, EnvBackupCopyDir,
-		EnvBackupCopyCmd, EnvBackupDaily, EnvBackupWeekly, EnvOpsEventRetentionDays} {
+		EnvBackupCopyCmd, EnvBackupDaily, EnvBackupWeekly, EnvOpsEventRetentionDays,
+		EnvSelfCheckInterval, EnvSelfCheckDiskMinMB, EnvSMTPAddr, EnvSMTPFrom, EnvSMTPTo, EnvSMTPUsername, EnvSMTPPassword, EnvSMTPAllowPlaintext} {
 		env = append(env, k+"=")
 	}
 	c, err := Load(env)
@@ -107,7 +108,8 @@ func TestEmptyOptionalEnvUsesDefaults(t *testing.T) {
 	}
 	if c.ShutdownTimeout != DefaultShutdownTimeout || c.BackupDaily != DefaultBackupDaily || c.BackupWeekly != DefaultBackupWeekly ||
 		c.BackupDir != "/data/backups" || c.BackupCopyDir != "" || len(c.BackupCopyCmd) != 0 || c.AgeRecipient != "" || c.LogLevel.String() != "INFO" ||
-		c.OpsEventRetention != DefaultOpsEventRetentionDays*24*time.Hour {
+		c.OpsEventRetention != DefaultOpsEventRetentionDays*24*time.Hour ||
+		c.SelfCheckInterval != DefaultSelfCheckInterval || c.SelfCheckDiskMinMB != DefaultSelfCheckDiskMinMB || c.SMTPAddr != "" {
 		t.Errorf("空文字が既定値扱いになっていない: %+v", c)
 	}
 }

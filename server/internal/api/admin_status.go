@@ -49,9 +49,32 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 				"head_seq": st.Restore.HeadSeq, "restored_at": st.Restore.RestoredAt, "declared": st.Restore.Declared,
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{
+				"self_check": selfCheckJSON(d),
 				"server_id": d.ServerID, "server_version": d.ServerVersion, "schema_version": st.SchemaVersion, "proto": d.Proto,
 				"checks": checks, "last_backup": last, "last_recovery": recovery, "restore": restore, "members": members, "devices": devices,
 			})
 		})))
 	}
+}
+
+// selfCheckJSON は self_check の値を作る。結果がまだ無ければ nil(JSON の null)。
+func selfCheckJSON(d Deps) any {
+	if d.SelfCheck == nil {
+		return nil
+	}
+	sc := d.SelfCheck()
+	if sc == nil {
+		return nil
+	}
+	ok := true
+	items := make([]map[string]any, 0, len(sc.Items))
+	for _, it := range sc.Items {
+		m := map[string]any{"id": it.ID, "ok": it.OK, "code": it.Code, "message": it.Message}
+		if !it.OK {
+			ok = false
+			m["fix"] = it.Fix
+		}
+		items = append(items, m)
+	}
+	return map[string]any{"checked_at": sc.CheckedAt, "ok": ok, "items": items}
 }
