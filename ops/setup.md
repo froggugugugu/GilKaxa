@@ -32,6 +32,7 @@
 | `GILKAXA_BACKUP_COPY_DIR` | 任意 | なし | 保存後の複製先(コンテナ内の絶対パス)。compose の `volumes` でホストのディレクトリをマウントする |
 | `GILKAXA_BACKUP_COPY_CMD` | 任意 | なし | 保存後に実行する外部コマンド。イメージ(distroless)には実質使えるコマンドが無い。`ops/backup.md` 参照 |
 | `GILKAXA_BACKUP_DAILY` / `GILKAXA_BACKUP_WEEKLY` | 任意 | 7 / 4 | 保持する日次 / 週次の世代数 |
+| `GILKAXA_OPS_EVENT_RETENTION_DAYS` | 任意 | 90 | 運用の記録(DB の `ops_event`)を残す日数(1〜3650)。§6 参照 |
 
 - `GILKAXA_LISTEN_ADDR`(既定 `:443`)と `GILKAXA_DATA_DIR`(既定 `/data`)は compose が固定で渡す。`.env` には書かない。
 - `GILKAXA_` で始まる未知の変数があると、サーバーは起動時にエラーで止まる(綴り間違いの検出)。
@@ -109,3 +110,17 @@ docker compose logs gilkaxad
 | clone から `docker compose up -d` まで | 分 |
 | 初回 QR の確認から管理者導入の完了まで | 分 |
 | つまずいた点・手順書の直し | |
+
+## 6. ログの保持(FR-029)
+
+サーバーが残す記録は 2 種類ある。どちらにもアイテム名・ユーザー名・URL などの内容は入らない(ログは許可した属性だけを出し、それ以外の値は `[REDACTED]` に置き換える)。
+
+| 記録 | 置き場 | 中身 | 消え方 |
+| --- | --- | --- | --- |
+| 運用の記録(`ops_event`) | DB(`gilkaxad-data` ボリューム) | バックアップの成否、端末の登録・無効化、復旧、復元の宣言などの時刻と種類(メンバー・端末の ID を含むことがある) | **期間**で消す。`GILKAXA_OPS_EVENT_RETENTION_DAYS`(既定 90 日)を過ぎたものを、1 時間ごとの削除ジョブが消す |
+| 標準出力のログ(`docker compose logs`) | ホストの Docker(json-file) | 起動・待受・削除ジョブ・バックアップなどの構造化ログ | **大きさ**で消す。1 コンテナあたり 10 MB × 5 ファイル(最大 約 50 MB)を超えると古いものから消える |
+
+- 標準出力のログを期間で消せない理由: Docker の json-file ドライバは大きさ(`max-size` / `max-file`)でしか回らず、日数の指定が無い。そのため「期間」は `ops_event` で、標準出力は「大きさ」で抑える。上限は `server/compose.yaml` の `x-logging` で変えられる(変えたら `docker compose up -d` でコンテナを作り直す。既存のコンテナには効かない)。
+- 標準出力のログも日数で消したい場合は、ホスト側で行う(例: Docker のログドライバを `journald` にして journald の保持期間を使う)。この手順書の範囲外。
+- 例外: 「最後のバックアップの結果」と「直近の復旧」は、それぞれ最新の 1 件だけ保持期間を過ぎても残す(管理者のアプリの表示に使うため)。新しい結果が入ると、古い 1 件は次の削除で消える。
+- 初回の接続 QR(§3.3)も標準出力のログに残る。招待は 1 時間で失効し 1 回しか使えないが、気になる場合は導入後に `docker compose up -d --force-recreate gilkaxad` でコンテナを作り直すとログが消える(データは `gilkaxad-data` に残る)。

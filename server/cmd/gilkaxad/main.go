@@ -176,7 +176,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	bg.Add(1)
 	go func() {
 		defer bg.Done()
-		purgeLoop(bgCtx, st, clock, log, purgeInterval)
+		purgeLoop(bgCtx, st, clock, log, purgeInterval, ops.PurgeConfig{OpsEventRetention: cfg.OpsEventRetention})
 	}()
 
 	// 前回の異常終了で残った平文の一時スナップショットを消す。
@@ -238,11 +238,11 @@ func printConnectQR(w io.Writer, info ops.ConnectInfo, expiresAt time.Time) erro
 }
 
 // purgeLoop は削除ジョブを起動直後に 1 回、その後 interval ごとに実行し、ctx の終了で戻る。
-func purgeLoop(ctx context.Context, st *store.Store, clock store.Clock, log *slog.Logger, interval time.Duration) {
+func purgeLoop(ctx context.Context, st *store.Store, clock store.Clock, log *slog.Logger, interval time.Duration, pc ops.PurgeConfig) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		res, err := ops.RunPurge(ctx, st, clock, ops.PurgeConfig{})
+		res, err := ops.RunPurge(ctx, st, clock, pc)
 		switch {
 		case ctx.Err() != nil:
 			return

@@ -147,3 +147,21 @@ func TestLoadRejectsBadAgeRecipient(t *testing.T) {
 		}
 	}
 }
+
+// T136(FR-029): ops_event の保持日数。既定 90 日、1〜3650 の整数だけ受ける。
+func TestLoadOpsEventRetention(t *testing.T) {
+	c, err := Load([]string{"GILKAXA_PUBLIC_HOST=h"})
+	if err != nil || c.OpsEventRetention != 90*24*time.Hour {
+		t.Fatalf("既定 = %v, %v", c.OpsEventRetention, err)
+	}
+	c, err = Load([]string{"GILKAXA_PUBLIC_HOST=h", "GILKAXA_OPS_EVENT_RETENTION_DAYS=30"})
+	if err != nil || c.OpsEventRetention != 30*24*time.Hour {
+		t.Fatalf("上書き = %v, %v", c.OpsEventRetention, err)
+	}
+	for _, v := range []string{"0", "-1", "3651", "x", "30d"} {
+		if _, err := Load([]string{"GILKAXA_PUBLIC_HOST=h", "GILKAXA_OPS_EVENT_RETENTION_DAYS=" + v}); err == nil ||
+			!strings.Contains(err.Error(), EnvOpsEventRetentionDays) {
+			t.Errorf("%q: エラーのはずが %v", v, err)
+		}
+	}
+}

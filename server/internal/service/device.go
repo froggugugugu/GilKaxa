@@ -83,7 +83,7 @@ type StatusCheck struct {
 }
 
 // OpsMemberRecovered は復旧(recover の成功)の ops_event.kind。detail は "member_id=<uuid> device_id=<uuid>" だけ。
-const OpsMemberRecovered = "member_recovered"
+const OpsMemberRecovered = store.OpsKindMemberRecovered
 
 // StatusRecovery は直近の復旧(管理者への通知。承認は要らない)。
 type StatusRecovery struct {
@@ -147,6 +147,26 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 		if base == "backup" && out.LastBackup == nil {
 			cc := c
 			out.LastBackup = &cc
+		}
+	}
+	// 上の一覧(新しい順 1000 件)に入らないほど古くても、最後のバックアップと直近の復旧は出す
+	// (保持期間の削除も、この 2 つの最新の 1 件は残す。ops.RunPurge)。
+	if out.LastBackup == nil {
+		e, ok, err := q.LatestOpsEvent(ctx, store.OpsKindBackup, store.OpsKindBackupFailed)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out.LastBackup = &StatusCheck{TS: e.TS, Kind: "backup", OK: e.Kind == store.OpsKindBackup, Detail: e.Detail}
+		}
+	}
+	if out.LastRecovery == nil {
+		e, ok, err := q.LatestOpsEvent(ctx, OpsMemberRecovered)
+		if err != nil {
+			return out, err
+		}
+		if r, parsed := parseRecoveryDetail(e); ok && parsed {
+			out.LastRecovery = &r
 		}
 	}
 	if out.Members, err = q.ListMembers(ctx); err != nil {

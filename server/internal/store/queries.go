@@ -631,9 +631,50 @@ func (q *Queries) ListOpsEvents(ctx context.Context, since int64, limit int) ([]
 	return out, rows.Err()
 }
 
+// 状態の表示(GET /v1/admin/status)とセルフチェックが「最後の 1 件」を読む ops_event.kind。
+// 保持期間の削除(PurgeOpsEvents)でも、それぞれの最新の 1 件は残す。
+const (
+	OpsKindBackup          = "backup"
+	OpsKindBackupFailed    = "backup_failed"
+	OpsKindMemberRecovered = "member_recovered"
+)
+
+// LatestOpsEvent は kinds のどれかに当たるイベントのうち最新の 1 件を返す(並びは ListOpsEvents と同じ)。無ければ ok = false。
+func (q *Queries) LatestOpsEvent(ctx context.Context, kinds ...string) (e OpsEvent, ok bool, err error) {
+	if len(kinds) == 0 {
+		return OpsEvent{}, false, nil
+	}
+	args := make([]any, len(kinds))
+	for i, k := range kinds {
+		args[i] = k
+	}
+	// #nosec G202 -- 連結するのはプレースホルダ(?)だけ。値はすべてバインドする
+	err = q.x.QueryRowContext(ctx, `SELECT ts, kind, detail FROM ops_event WHERE kind IN (`+placeholders(len(kinds))+`)
+		ORDER BY ts DESC, rowid DESC LIMIT 1`, args...).Scan(&e.TS, &e.Kind, &e.Detail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OpsEvent{}, false, nil
+	}
+	if err != nil {
+		return OpsEvent{}, false, err
+	}
+	return e, true, nil
+}
+
 // PurgeOpsEvents は ts < before のイベントを削除し、件数を返す(ログ保持)。
-func (q *Queries) PurgeOpsEvents(ctx context.Context, before int64) (int64, error) {
-	res, err := q.x.ExecContext(ctx, `DELETE FROM ops_event WHERE ts < ?`, before)
+// keepLatest の各組(kind の一覧)について、その組で最新の 1 件は古くても残す(「最後のバックアップ」「直近の復旧」の表示用)。
+func (q *Queries) PurgeOpsEvents(ctx context.Context, before int64, keepLatest ...[]string) (int64, error) {
+	query := `DELETE FROM ops_event WHERE ts < ?`
+	args := []any{before}
+	for _, kinds := range keepLatest {
+		if len(kinds) == 0 {
+			continue
+		}
+		query += ` AND rowid NOT IN (SELECT rowid FROM ops_event WHERE kind IN (` + placeholders(len(kinds)) + `) ORDER BY ts DESC, rowid DESC LIMIT 1)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
+	res, err := q.x.ExecContext(ctx, query, args...) // #nosec G202 -- 連結するのはプレースホルダ(?)だけ。値はすべてバインドする
 	if err != nil {
 		return 0, err
 	}

@@ -77,7 +77,7 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 	final := filepath.Join(cfg.Dir, name)
 
 	if err := encryptSnapshot(ctx, st, cfg.DataDir, cfg.Dir, final, rcpt, clock.Now()); err != nil {
-		record(ctx, st, "backup_failed", "encrypt")
+		record(ctx, st, store.OpsKindBackupFailed, "encrypt")
 		return res, err
 	}
 	res.Path = final
@@ -99,10 +99,10 @@ func RunBackup(ctx context.Context, st *store.Store, clock store.Clock, cfg Back
 		}
 	}
 	if len(errs) > 0 {
-		record(ctx, st, "backup_failed", "post_process")
+		record(ctx, st, store.OpsKindBackupFailed, "post_process")
 		return res, errors.Join(errs...)
 	}
-	record(ctx, st, "backup", "ok")
+	record(ctx, st, store.OpsKindBackup, "ok")
 	return res, nil
 }
 

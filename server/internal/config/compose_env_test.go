@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 var envKeyRe = regexp.MustCompile(`^\s+(GILKAXA_[A-Z0-9_]+):`)
@@ -97,7 +98,7 @@ func TestEnvExampleMentionsKnownEnv(t *testing.T) {
 func TestEmptyOptionalEnvUsesDefaults(t *testing.T) {
 	env := []string{"GILKAXA_PUBLIC_HOST=h.example"}
 	for _, k := range []string{EnvLogLevel, EnvShutdownTimeout, EnvAgeRecipient, EnvBackupDir, EnvBackupCopyDir,
-		EnvBackupCopyCmd, EnvBackupDaily, EnvBackupWeekly} {
+		EnvBackupCopyCmd, EnvBackupDaily, EnvBackupWeekly, EnvOpsEventRetentionDays} {
 		env = append(env, k+"=")
 	}
 	c, err := Load(env)
@@ -105,7 +106,8 @@ func TestEmptyOptionalEnvUsesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.ShutdownTimeout != DefaultShutdownTimeout || c.BackupDaily != DefaultBackupDaily || c.BackupWeekly != DefaultBackupWeekly ||
-		c.BackupDir != "/data/backups" || c.BackupCopyDir != "" || len(c.BackupCopyCmd) != 0 || c.AgeRecipient != "" || c.LogLevel.String() != "INFO" {
+		c.BackupDir != "/data/backups" || c.BackupCopyDir != "" || len(c.BackupCopyCmd) != 0 || c.AgeRecipient != "" || c.LogLevel.String() != "INFO" ||
+		c.OpsEventRetention != DefaultOpsEventRetentionDays*24*time.Hour {
 		t.Errorf("空文字が既定値扱いになっていない: %+v", c)
 	}
 }
@@ -122,5 +124,20 @@ func TestComposeImageDigestAndTmpfs(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?m)^\s+tmpfs:\s*\n\s+- /tmp[:\s]`).MatchString(text) {
 		t.Error("gilkaxad に tmpfs: /tmp が無い")
+	}
+}
+
+// T136(FR-029): 標準出力のログは大きさで上限を付ける(json-file は期間では回らない)。両方のコンテナが同じ設定を使う。
+func TestComposeLimitsContainerLogs(t *testing.T) {
+	b, err := os.ReadFile("../../compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	if !regexp.MustCompile(`(?m)^x-logging: &default-logging\n  driver: json-file\n  options:\n    max-size: "[0-9]+[km]"\n    max-file: "[0-9]+"$`).MatchString(text) {
+		t.Error("x-logging(json-file の max-size / max-file)が無い")
+	}
+	if n := len(regexp.MustCompile(`(?m)^    logging: \*default-logging$`).FindAllString(text, -1)); n != 2 {
+		t.Errorf("logging: *default-logging を持つサービスが %d 個(tailscale と gilkaxad の 2 個のはず)", n)
 	}
 }

@@ -35,6 +35,7 @@ var logAllowedKeys = map[string]struct{}{
 	"config.public_host": {}, "config.data_dir": {}, "config.listen_addr": {}, "config.log_level": {},
 	"config.shutdown_timeout": {}, "config.backup_dir": {}, "config.backup_daily": {}, "config.backup_weekly": {},
 	"config.backup_copy_dir": {}, "config.backup_copy_cmd": {},
+	"config.ops_event_retention_days": {},
 }
 
 // LogAllowedKeys は許可リスト(完全パス)のコピーを返す。テストや規約の確認に使う。

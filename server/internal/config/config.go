@@ -37,6 +37,9 @@ const (
 	EnvBackupCopyCmd = "GILKAXA_BACKUP_COPY_CMD" // コピー用の外部コマンド(任意。空白区切り・シェル非経由)
 	EnvBackupDaily   = "GILKAXA_BACKUP_DAILY"    // 日次の保持世代数
 	EnvBackupWeekly  = "GILKAXA_BACKUP_WEEKLY"   // #nosec G101 -- 環境変数の名前であり資格情報の値ではない(週次の保持世代数)
+
+	// ログ保持(T136 / FR-029)。
+	EnvOpsEventRetentionDays = "GILKAXA_OPS_EVENT_RETENTION_DAYS" // ops_event(運用の記録)を残す日数
 )
 
 // 既定値。
@@ -47,6 +50,8 @@ const (
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultBackupDaily     = 7
 	DefaultBackupWeekly    = 4
+	// DefaultOpsEventRetentionDays は ops_event の保持日数。【仮定】90 日(PRD の FR-029 に値の指定なし)。
+	DefaultOpsEventRetentionDays = 90
 )
 
 // Config はサーバーの設定。
@@ -72,6 +77,9 @@ type Config struct {
 	BackupCopyCmd []string
 	// BackupDaily / BackupWeekly は日次・週次の保持世代数。
 	BackupDaily, BackupWeekly int
+
+	// OpsEventRetention は ops_event(運用の記録)の保持期間。過ぎたものは削除ジョブが消す(FR-029)。
+	OpsEventRetention time.Duration
 }
 
 var known = map[string]bool{
@@ -79,6 +87,7 @@ var known = map[string]bool{
 	EnvLogLevel: true, EnvShutdownTimeout: true,
 	EnvAgeRecipient: true, EnvBackupDir: true, EnvBackupCopyDir: true, EnvBackupCopyCmd: true,
 	EnvBackupDaily: true, EnvBackupWeekly: true,
+	EnvOpsEventRetentionDays: true,
 }
 
 // Load は environ("KEY=VALUE" の一覧。os.Environ() の形式)から設定を作る。
@@ -162,11 +171,12 @@ func Load(environ []string) (Config, error) {
 	}
 	c.BackupDaily = DefaultBackupDaily
 	c.BackupWeekly = DefaultBackupWeekly
+	retentionDays := DefaultOpsEventRetentionDays
 	for _, p := range []struct {
 		key string
 		dst *int
 		min int
-	}{{EnvBackupDaily, &c.BackupDaily, 1}, {EnvBackupWeekly, &c.BackupWeekly, 0}} {
+	}{{EnvBackupDaily, &c.BackupDaily, 1}, {EnvBackupWeekly, &c.BackupWeekly, 0}, {EnvOpsEventRetentionDays, &retentionDays, 1}} {
 		if s := strings.TrimSpace(env[p.key]); s != "" {
 			n, err := strconv.Atoi(s)
 			if err != nil || n < p.min || n > 3650 {
@@ -176,6 +186,8 @@ func Load(environ []string) (Config, error) {
 			}
 		}
 	}
+
+	c.OpsEventRetention = time.Duration(retentionDays) * 24 * time.Hour
 
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
@@ -203,5 +215,6 @@ func (c Config) LogValue() slog.Value {
 		slog.Int("backup_weekly", c.BackupWeekly),
 		slog.Bool("backup_copy_dir", c.BackupCopyDir != ""),
 		slog.Bool("backup_copy_cmd", len(c.BackupCopyCmd) > 0), // コマンド本体は認証情報を含み得るので出さない
+		slog.Int("ops_event_retention_days", int(c.OpsEventRetention/(24*time.Hour))),
 	)
 }

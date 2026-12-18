@@ -91,3 +91,66 @@ func TestRunPurge(t *testing.T) {
 		t.Fatalf("短い保持期間 = %+v, %v", res, err)
 	}
 }
+
+// T136(FR-029): 保持期間(設定値)を過ぎた ops_event は消える。ただし「最後のバックアップ」と「直近の復旧」の最新の 1 件ずつは、
+// 管理者への表示(/v1/admin/status)のために古くても残す。
+func TestRunPurgeOpsEventRetention(t *testing.T) {
+	ctx := context.Background()
+	clk := &purgeClock{}
+	const now = int64(1_800_000_000)
+	day := int64(24 * 3600)
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "p.db"), store.Options{Clock: clk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	insert := func(daysAgo int64, kind, detail string) {
+		t.Helper()
+		clk.now.Store(now - daysAgo*day)
+		if err := st.Update(ctx, func(q *store.Queries) error { return q.InsertOpsEvent(ctx, kind, detail) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(40, "backup", "ok")                     // 古い成功(より新しい結果があるので消える)
+	insert(35, "backup_failed", "encrypt")         // バックアップの最新の結果 → 残る
+	insert(34, "member_recovered", "member_id=a device_id=b") // 古い復旧 → 消える
+	insert(33, "member_recovered", "member_id=c device_id=d") // 直近の復旧 → 残る
+	insert(32, "device_revoked", "")               // 接続の記録 → 消える
+	insert(31, "self_check_failed", "disk")        // → 消える
+	insert(29, "device_enrolled", "member_id=a device_id=b") // 期間内 → 残る
+	clk.now.Store(now)
+
+	res, err := RunPurge(ctx, st, clk, PurgeConfig{OpsEventRetention: 30 * 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OpsEvents != 4 {
+		t.Fatalf("消えた ops_event = %d(4 のはず)", res.OpsEvents)
+	}
+	evs, err := st.R.ListOpsEvents(ctx, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range evs {
+		got = append(got, e.Kind+":"+e.Detail)
+	}
+	want := []string{"device_enrolled:member_id=a device_id=b", "member_recovered:member_id=c device_id=d", "backup_failed:encrypt"}
+	if len(got) != len(want) {
+		t.Fatalf("残った ops_event = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("残った ops_event = %v(want %v)", got, want)
+		}
+	}
+	// 既定(90 日)なら、同じデータでも何も消えない
+	if res, err = RunPurge(ctx, st, clk, PurgeConfig{}); err != nil || res.OpsEvents != 0 {
+		t.Fatalf("既定の保持期間 = %+v, %v", res, err)
+	}
+	// 新しい結果が入れば、残していた古い 1 件は次の削除で消える
+	insert(0, "backup", "ok")
+	if res, err = RunPurge(ctx, st, clk, PurgeConfig{OpsEventRetention: 30 * 24 * time.Hour}); err != nil || res.OpsEvents != 1 {
+		t.Fatalf("入れ替わり = %+v, %v", res, err)
+	}
+}

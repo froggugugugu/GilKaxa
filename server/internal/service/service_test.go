@@ -225,6 +225,42 @@ func TestDeviceStatusBranches(t *testing.T) {
 	}
 }
 
+// T136: 一覧の窓(新しい順 1000 件)から外れるほど古くても、最後のバックアップと直近の復旧は status に出る。
+func TestDeviceStatusKeepsLastBackupAndRecoveryBeyondWindow(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	admin, _ := seed(t, st, "editor")
+	if err := st.Update(ctx, func(q *store.Queries) error {
+		if err := q.InsertOpsEvent(ctx, "backup_failed", "encrypt"); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsMemberRecovered, "member_id="+memID+" device_id=dev-mem-1"); err != nil {
+			return err
+		}
+		for i := 0; i < 1000; i++ {
+			if err := q.InsertOpsEvent(ctx, "device_enrolled", ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewDeviceService(st).Status(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastBackup == nil || got.LastBackup.OK || got.LastBackup.Kind != "backup" || got.LastBackup.Detail != "encrypt" {
+		t.Fatalf("last_backup = %+v", got.LastBackup)
+	}
+	if got.LastRecovery == nil || got.LastRecovery.MemberID != memID || got.LastRecovery.DeviceID != "dev-mem-1" {
+		t.Fatalf("last_recovery = %+v", got.LastRecovery)
+	}
+	if len(got.Checks) != 0 {
+		t.Fatalf("checks = %+v", got.Checks)
+	}
+}
+
 func TestInviteCreate(t *testing.T) {
 	ctx := context.Background()
 	st := openStore(t)

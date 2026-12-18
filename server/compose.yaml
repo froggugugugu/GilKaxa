@@ -1,5 +1,16 @@
 # GilKaxa サーバー: gilkaxad + tailscale サイドカー。ホストのポートは公開しない(ADR-007)。
 # 使い方: cp .env.example .env → 値を入れる → docker compose up -d
+
+# 標準出力のログの上限(FR-029)。Docker の json-file は期間では消せず、大きさでしか回らないので、
+# 1 コンテナあたり 10 MB × 5 ファイル(最大 約 50 MB)で古いものから消す。期間で消すのは DB の ops_event
+# (GILKAXA_OPS_EVENT_RETENTION_DAYS)。ホストの Docker が json-file / local 以外のログドライバ(journald など)を
+# 既定にしていても、ここで json-file を指定しているのでこの上限が効く。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   tailscale:
     # 版タグ + index digest(2026-11-28 に docker buildx imagetools inspect で確認)。更新するときは両方を変える。
@@ -23,6 +34,7 @@ services:
     sysctls:
       # nonroot の gilkaxad が 443 に bind できるようにする(名前空間はこのコンテナが持つ)
       net.ipv4.ip_unprivileged_port_start: "0"
+    logging: *default-logging
     restart: unless-stopped
 
   gilkaxad:
@@ -44,6 +56,7 @@ services:
       GILKAXA_BACKUP_COPY_CMD: ${GILKAXA_BACKUP_COPY_CMD:-}
       GILKAXA_BACKUP_DAILY: ${GILKAXA_BACKUP_DAILY:-}
       GILKAXA_BACKUP_WEEKLY: ${GILKAXA_BACKUP_WEEKLY:-}
+      GILKAXA_OPS_EVENT_RETENTION_DAYS: ${GILKAXA_OPS_EVENT_RETENTION_DAYS:-}
     volumes:
       - gilkaxad-data:/data
       # GILKAXA_BACKUP_COPY_DIR を使う場合は、コピー先をここでマウントし、同じパス(コンテナ内の絶対パス)を
@@ -59,6 +72,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    logging: *default-logging
     restart: unless-stopped
 
 volumes:
