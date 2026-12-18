@@ -13,7 +13,7 @@ val gkxAppXcf = XCFramework("GkxApp")
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため。shared/sync と同じ仕組み)。
 // 正は JSON(手で編集しない)。復元の宣言の検証・確認コード(T74)のテストが使う。
-val vectorNames = listOf("restore_declaration", "approve_signature")
+val vectorNames = listOf("restore_declaration", "approve_signature", "passkey")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")

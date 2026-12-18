@@ -2,7 +2,7 @@
 
 ## ステータス
 
-Accepted(TOTP の HMAC は 2026-12-06 に実装。パスキーの ES256 は未実装)
+Accepted(TOTP の HMAC は 2026-12-06 に実装。パスキーの ES256 は 2026-12-19 に実装。`gkx.crypto.P256`。iOS は Security の SecKey、JVM は JCA。検証は `protocol/vectors/passkey.json`)
 
 ## コンテキスト
 

@@ -33,6 +33,10 @@ class PasskeyItemTest {
         assertFalse(Pkcs8P256.looksValid(pkcs8.copyOf().also { it[5] = 1 })) // 版が 0 でない
         assertFalse(Pkcs8P256.looksValid(pkcs8.copyOf().also { it[25] = 8 })) // 曲線の識別子が違う
         assertFalse(Pkcs8P256.looksValid(ByteArray(0)))
+        // 公開鍵の入っていない形(67 バイト。JCA の既定の出力など)は通さない
+        val withoutPublicKey = hex("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420") + pkcs8.copyOfRange(36, 68)
+        assertEquals(67, withoutPublicKey.size)
+        assertFalse(Pkcs8P256.looksValid(withoutPublicKey))
         assertFalse(Pkcs8P256.looksValid(ByteArray(600) { 0x30 }))
     }
 

@@ -1,5 +1,6 @@
 package gkx.domain
 
+import gkx.crypto.P256
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -45,42 +46,11 @@ class PasskeyItem(
 
 /**
  * PKCS#8 の DER が P-256 の鍵の入れ物として読めるかの形だけの検査(ADR-019 (b))。暗号の計算はしない(署名は OS の API。ADR-005)。
- * 確かめるのは、全体が 1 つの SEQUENCE で長さが合っていること、版が 0 であること、アルゴリズムの識別子が
- * 「楕円曲線の公開鍵」+「P-256」であること。鍵の値そのものが正しいかは、署名のときに OS が確かめる。
+ * 読み方は `shared/crypto` の [P256.isAcceptablePkcs8] に 1 つだけ置く(署名のときと同じ判定)。通すのは、版 0・P-256 の識別子・
+ * 公開鍵つきの形だけ。公開鍵の無い形(67 バイト)は通さない。鍵の値そのものが正しいかは、署名のときに OS が確かめる。
  */
 object Pkcs8P256 {
-    // AlgorithmIdentifier { id-ecPublicKey(1.2.840.10045.2.1), prime256v1(1.2.840.10045.3.1.7) } の DER
-    private val ALGORITHM = byteArrayOf(
-        0x30, 0x13,
-        0x06, 0x07, 0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x02, 0x01,
-        0x06, 0x08, 0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x03, 0x01, 0x07,
-    )
-    private val VERSION_0 = byteArrayOf(0x02, 0x01, 0x00)
-    private const val MIN_SIZE = 40
-
-    fun looksValid(der: ByteArray): Boolean {
-        if (der.size < MIN_SIZE || der.size > PasskeyItem.MAX_PRIVATE_KEY || der[0] != 0x30.toByte()) return false
-        // 外側の長さ(短い形か、1〜2 バイトの長い形)が全体と合う
-        val first = der[1].toInt() and 0xff
-        val (length, header) = when {
-            first < 0x80 -> first to 2
-            first == 0x81 -> (der[2].toInt() and 0xff) to 3
-            first == 0x82 -> (((der[2].toInt() and 0xff) shl 8) or (der[3].toInt() and 0xff)) to 4
-            else -> return false
-        }
-        if (header + length != der.size) return false
-        if (!matchesAt(der, header, VERSION_0)) return false
-        if (!matchesAt(der, header + VERSION_0.size, ALGORITHM)) return false
-        // 続きは鍵の本体を包む OCTET STRING
-        val body = header + VERSION_0.size + ALGORITHM.size
-        return body < der.size && der[body] == 0x04.toByte()
-    }
-
-    private fun matchesAt(data: ByteArray, offset: Int, expected: ByteArray): Boolean {
-        if (offset + expected.size > data.size) return false
-        for (i in expected.indices) if (data[offset + i] != expected[i]) return false
-        return true
-    }
+    fun looksValid(der: ByteArray): Boolean = der.size <= PasskeyItem.MAX_PRIVATE_KEY && P256.isAcceptablePkcs8(der)
 }
 
 /** アイテムの JSON に入れるバイト列の表記(標準の Base64・パディングあり。ADR-006)。 */
