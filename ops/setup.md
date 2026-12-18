@@ -11,9 +11,9 @@
 | 項目 | 内容 |
 | --- | --- |
 | ホスト | Docker Engine と Docker Compose v2 が動く(`docker compose version`)。TUN デバイス(`/dev/net/tun`)が使えること(compose が `tailscale` コンテナに渡す) |
-| Tailscale | tailnet があり、ACL と認証キーが `ops/tailscale.md` のとおり用意できている |
+| Tailscale | tailnet があり、ACL(`ops/tailscale.md` §2)と認証キー(同 §4)が用意できている。全体の順番は `ops/tailscale.md` の「進める順番」 |
 | ポート | ホストのポートは開けない・公開しない(compose はポートを公開していない。ADR-007) |
-| 管理者の iPhone | GilKaxa アプリが入り、Tailscale アプリで同じ tailnet に参加済み(VPN オン) |
+| 管理者の iPhone | GilKaxa アプリが入り、Tailscale アプリで同じ tailnet に参加して接続している(`ops/tailscale.md` §1) |
 | 人 | 管理者は 1 家庭 1 人(A-01)。初回 QR は管理者本人が読む |
 
 ## 2. 環境変数
@@ -100,7 +100,7 @@ docker compose logs gilkaxad
 
 - [ ] `docker compose ps` で `tailscale` と `gilkaxad` が `running`
 - [ ] `docker compose logs gilkaxad` に `待受を開始しました` が出ている
-- [ ] 管理者の iPhone(VPN オン)で `https://<GILKAXA_PUBLIC_HOST>/v1/hello` が JSON を返す(`proto` / `server_id` / `server_version`)。自己署名なので Safari は警告を出す(想定どおり)。Mac の確認は `curl -k https://<GILKAXA_PUBLIC_HOST>/v1/hello`
+- [ ] 管理者の iPhone と Mac から `/v1/hello` が JSON を返す(`proto` / `server_id` / `server_version`)。確かめ方は `ops/tailscale.md` §6
 - [ ] アプリで管理者の導入が完了し、リカバリーキットを保管した
 - [ ] 再起動(`docker compose restart gilkaxad`)しても指紋が同じ(`spki_sha256_base64` が変わらない)
 - [ ] `docker compose restart gilkaxad` 後に新しい QR が出ない(管理者が居るため)
@@ -140,11 +140,11 @@ docker compose logs gilkaxad
 | ディスクの空き | データ(`/data`)かバックアップ先の空きが `GILKAXA_SELFCHECK_DISK_MIN_MB`(既定 1024 MB)未満 | ホストの空きを増やす。バックアップの世代(`GILKAXA_BACKUP_DAILY` / `GILKAXA_BACKUP_WEEKLY`)を減らす |
 | バックアップ | `GILKAXA_AGE_RECIPIENT` が未設定 / 最後のバックアップが失敗 / 最後の成功から 48 時間を超えた / 起動から 1 時間たっても 1 回も成功していない | `ops/backup.md`。`docker compose logs gilkaxad` の「バックアップに失敗」の行を確かめる |
 | 証明書の期限 | 期限まで 30 日未満、または期限切れ(証明書は 10 年有効) | 証明書を作り直すと指紋が変わり、全端末の接続のやり直しが要る。指紋を保ったままの更新は今後の版(FR-039)。サーバーとアプリを最新版にする |
-| Tailscale の接続 | gilkaxad のネットワーク(`tailscale` コンテナと共有)に tailnet のアドレス(`100.64.0.0/10` か `fd7a:115c:a1e0::/48`)が無い | `docker compose ps` と `docker compose logs tailscale`。認証キーの期限切れなら `ops/tailscale.md` §4 で発行し直す |
+| Tailscale の接続 | gilkaxad のネットワーク(`tailscale` コンテナと共有)に tailnet のアドレス(`100.64.0.0/10` か `fd7a:115c:a1e0::/48`)が無い | `ops/tailscale.md` §7.2 の順に確かめる |
 
 - 結果は標準出力のログにも出る(`セルフチェックを実行しました` / `セルフチェックで異常が見つかりました`。項目の ID だけ)。結果が変わったときと起動時には `ops_event`(`self_check` / `self_check_failed`)にも 1 件残る。
 - **バックアップを設定していないサーバーは、常に「バックアップ」が異常になる**(`GILKAXA_AGE_RECIPIENT` が空。管理者のアプリに警告が出続け、メールを設定していれば起動の約 1 分後に 1 通届く)。直し方は `ops/backup.md` の手順で age の鍵を作り、公開鍵を `server/.env` の `GILKAXA_AGE_RECIPIENT` に入れて `docker compose up -d gilkaxad`。バックアップなしで運用する設定は用意していない(サーバーが壊れると保管したデータを戻せないため)。
-- Tailscale の判定は「アドレスが付いているか」だけを見る。次のものは見逃す: tailnet の中で実際に届くか、ACL の誤り、**認証キーやノードの鍵の失効**(失効してもアドレスがインターフェースに残っているあいだは正常と出る)。ノードの鍵の期限は Tailscale の管理画面(Machines)で確かめる(`ops/tailscale.md`)。
+- Tailscale の判定は「アドレスが付いているか」だけを見る。次のものは見逃す: tailnet の中で実際に届くか、ACL の誤り、**ノードの鍵の失効**(失効してもアドレスがインターフェースに残っているあいだは正常と出る)。正常と出ているのに届かないときは `ops/tailscale.md` §7.1、ノードの鍵の期限は同 §4。
 - Tailscale が切れているあいだは、管理者のアプリもサーバーに届かない。**この異常に気づく手段はメールだけ**なので、放置する運用ならメールを設定する。
 
 ### 7.1 メールの通知(任意)

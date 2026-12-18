@@ -31,7 +31,8 @@
 | 用途 | KDF の文脈 / AD | 定義 |
 | ---- | --------------- | ---- |
 | 端末鍵・アカウント鍵 | `GKX-SK-v1` / `GKX-AK-v1` | ARCH 付録 A.2 |
-| 保管庫の鍵の包み | `GKX-EWRAP-v1` | `member` と `vault_key_wrap`。ARCH 付録 A.3 |
+| 個人秘密鍵の包み(E_wrap) | `GKX-EWRAP-v1` | `member.e_wrap_personal_sk`。ARCH 付録 A.3 |
+| 保管庫の鍵の包み | AD なし(`crypto_box_seal`) | `vault_key_wrap.wrapped_vk`。ARCH 付録 A.3 |
 | 管理者署名鍵の包み | `GKX-ADMINSIGN-v1` | `member.admin_sign_wrap`。E_wrap と同じ封筒で AD だけ異なる |
 | 復旧コードの包み | `GKX-RC-v1`、`GKX-RECOVERY-v1` | `member.recovery_wrap`。ARCH 付録 A.2a |
 | 復元の宣言の署名 | `GKX-RESTORE-v1` | `POST /v1/admin/restore-declaration`。付録 B.3a |
