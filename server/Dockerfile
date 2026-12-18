@@ -1,5 +1,6 @@
-# 基盤イメージは digest 固定(golang:1.26.11-bookworm は S-5 で記録したマルチアーキ index digest)
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build
+# 基盤イメージは digest 固定(マルチアーキ index digest。2026-12-19 に docker buildx imagetools inspect golang:1.26.12-bookworm で確認。
+# 更新するときは Makefile の GO_IMAGE・tools/check-layers.sh・go.mod の toolchain も同じ版にそろえる)
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
 ARG TARGETOS=linux
 ARG TARGETARCH
 WORKDIR /src

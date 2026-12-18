@@ -3,7 +3,7 @@
 # server/go.mod が無い環境では server-* ターゲットは「未実装」を出して非ゼロ終了する(空のまま緑になる誤認を防ぐ)。
 
 # Go ツールチェーンの固定タグ(S-5 で確定。Dockerfile は同じイメージを digest 固定)
-GO_IMAGE   ?= golang:1.26.11-bookworm
+GO_IMAGE   ?= golang:1.26.12-bookworm
 # govulncheck の版固定(再現性のため @latest を使わない)
 GOVULNCHECK_VERSION ?= v1.1.4
 # gosec の版固定(Docker Hub に版タグのイメージが無いため、固定した golang イメージで go install する)

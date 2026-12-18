@@ -34,7 +34,7 @@ if [ -d "$APPS" ]; then
 fi
 
 # --- 2. server/ の Go 依存方向 ---
-GO_IMAGE="${GO_IMAGE:-golang:1.26.11-bookworm}"
+GO_IMAGE="${GO_IMAGE:-golang:1.26.12-bookworm}"
 SERVER="$ROOT/server"
 if [ -f "$SERVER/go.mod" ]; then
   if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
