@@ -105,6 +105,9 @@
 | アイテムの JSON の未知のキーが再保存で消える | `ItemContent` / `ItemSchema` は未知のキーを読み飛ばす(前方互換だが保持しない) | 新しいキーを足すときは古い端末が編集すると落ちることを前提にする(`shared/domain` の `ItemContent.kt`) |
 | `make deps-scan` が到達しない脆弱性で失敗する | osv-scanner はロックファイル全体を見る(到達解析は govulncheck だけ) | 配布物に入らない・到達しないと確認できたものだけ `osv-scanner.toml` に理由と `ignoreUntil` を付けて除外する。期限が来たら見直す |
 | gosec / govulncheck が `make server-vet` で失敗する | `server-vet` は go vet + govulncheck + gosec(`GOSEC_VERSION`)をまとめて実行する | 指摘は直す。到達しない脆弱性は理由を記録する |
+| 何も変えていないのに `make server-vet` が失敗する | Go の標準ライブラリに脆弱性が報告され、修正版が出た(govulncheck は到達する呼び出しを検出する。例: 2026-12 の GO-2026-7052) | Go を修正版に上げる。上げるのは 4 か所: `Makefile` の `GO_IMAGE`、`tools/check-layers.sh`、`server/Dockerfile`(タグと digest)、`server/go.mod` の `toolchain` |
+| セルフチェックを足したら復元の結合テストが接続エラーで落ちた | 起動時のセルフチェックを待受ソケットを開く前に走らせ、コンテナのポートは開いているのにサーバーが待ち受けていない時間が延びた(推測) | 起動時の重い処理は `net.Listen` の後・`Serve` の前に置く(`server/cmd/gilkaxad/main.go`) |
+| nil の通知先を渡したのに通知の処理が走って落ちる | nil の `*MailNotifier` をインターフェースの変数に入れると、インターフェースとしては nil でなくなる | 未設定のときはインターフェースに入れない(`server/cmd/gilkaxad/selfcheck.go`)。`internal/api` は `internal/ops` を import できないので、セルフチェックの結果は main が `api.SelfCheckStatus` に写して渡す |
 | ログに秘密が出る | slog に任意の属性を渡せる | `ops.NewLogger` は許可リストの属性だけ値を出す。新しい属性は `logAllowedKeys` に足し、秘密を含まないことをレビューで確認する |
 | 復元したサーバーに端末が黙って巻き戻される | 宣言なしで `restore_id` の変化を受け入れた | `restore_id` が変わったら同期を止め(`RestorePending`)、管理者署名の宣言を端末が検証してから巻き戻す(`RestoreAcceptance`)。巻き戻しで消える版は `restore_orphan` に退避して送り直す |
 | 復元後のサーバーで証明書の指紋が変わり端末が接続できない | バックアップに証明書・鍵を含めていなかった | バックアップは DB・`cert.pem`・`key.pem`・`server_secret` を age で暗号化した `.tar.age`。復元先に既存の証明書・鍵があると拒否し、置き換えるときだけ `--force-keys` |

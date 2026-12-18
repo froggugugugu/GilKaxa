@@ -74,7 +74,7 @@ flowchart LR
 | ローカル DB | SQLDelight(SQLite)+ 暗号文のまま保存【仮定】 | 固定 | KMP で iOS / Android / Mac を共通化。DB 全体の暗号化は不要(中身は暗号文)。検索用の平文インデックスは端末内メモリで作る |
 | HTTP クライアント | Ktor Client(Darwin / OkHttp エンジン)【仮定】 | 固定 | KMP 標準。証明書指紋固定はエンジン別の拡張点で実装 |
 | シリアライズ | kotlinx.serialization(JSON)【仮定】 | 固定 | デバッグしやすさを優先(ADR-006) |
-| サーバーの言語 | Go(決定) | Go 1.26.11(イメージ `golang:1.26.11-bookworm`。2026-11-28 改訂(Phase 4 で確定)) | 単一バイナリ、ARM64 / x86_64 を配布(決定) |
+| サーバーの言語 | Go(決定) | Go 1.26.12(イメージ `golang:1.26.12-bookworm`。2026-11-28 改訂(Phase 4 で確定)。2026-12-19 に 1.26.11 から更新 = net/http の GO-2026-7052) | 単一バイナリ、ARM64 / x86_64 を配布(決定) |
 | サーバーのストア | SQLite(WAL)、純 Go ドライバ `modernc.org/sqlite`(ADR-009、決定) | v1.63.0(SQLite 3.54.1)。2026-11-28 改訂(Phase 4 で確定) | CGO 不要でマルチアーキのビルドが簡単。バックアップは SQLite のオンラインバックアップ。根拠は `docs/spikes/S-5.md` |
 | サーバーの署名検証 | Go 標準 `crypto/ed25519` | 標準 | libsodium 不要で攻撃面を小さくする |
 | バックアップ暗号 | `filippo.io/age`(X25519 宛先)【仮定】 | 固定 | 公開鍵だけをサーバーに置ける |
@@ -495,7 +495,7 @@ make check-layers       # tools/check-layers.sh
 | ADR-006 | API の表現 | JSON + base64(デバッグ容易性)。サイズが問題になれば CBOR を `X-GK-Proto` の新版で導入 |
 | ADR-007 | サーバーの公開面 | tailscale sidecar + ホストポートなし。TLS は自己署名 + SPKI 固定 |
 | ADR-008 | 同期の競合 | サーバー採番の版 + ベース版比較(409)。時計に依存しない |
-| ADR-009 | サーバーの DB | **確定**: SQLite(WAL)+ `modernc.org/sqlite` v1.63.0、Go 1.26.11(S-5。2026-11-28 改訂(Phase 4 で確定)) |
+| ADR-009 | サーバーの DB | **確定**: SQLite(WAL)+ `modernc.org/sqlite` v1.63.0、Go 1.26.12(S-5 は 1.26.11 で実施。2026-11-28 改訂(Phase 4 で確定)) |
 | ADR-010 | バックアップ暗号 | `age` 公開鍵宛て。秘密鍵は管理者が保管 |
 | ADR-011 | メンバー公開鍵の信頼 | 管理者署名(信頼の起点)。管理者は 1 家庭 1 人(A-01 決定) |
 | ADR-012 | パスワード忘却からの復旧 | M1 で新規。リカバリーキットに復旧コードを入れ、`recovery_wrap` と `recovery_auth_pk` で復旧する(2026-11-28 決定) |

@@ -60,7 +60,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 
 | カテゴリ | 技術 |
 | -------- | ---- |
-| サーバー | Go 1.26、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr` |
+| サーバー | Go 1.26(イメージは 1.26.12)、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr`、異常の通知メールは標準ライブラリの `net/smtp`(設定したときだけ。環境変数の一覧は `ops/setup.md` §2) |
 | 共通部 | Kotlin 2.4.21(KMP)、libsodium 1.0.22(JVM は JNA、iOS は cinterop)、TOTP の HMAC は OS 標準(iOS は CommonCrypto、JVM は JCA。ADR-005)、Ktor、SQLDelight、Coroutines |
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`)。署名の Team ID は手元だけの `apps/ios/Config/Local.xcconfig`(Git 管理外。雛形は `Local.xcconfig.example`)に置き、pbxproj には書かない |
 | CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
@@ -97,7 +97,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | POST | `/v1/admin/members/{member_id}/approve` | 端末署名(管理者) | メンバーの承認 |
 | POST | `/v1/admin/devices/{device_id}/revoke` | 端末署名(管理者) | 端末の無効化 |
 | POST | `/v1/admin/restore-declaration` | 端末署名(管理者) | 復元の宣言の登録(署名は検証せず保存。検証は端末) |
-| GET | `/v1/admin/status` | 端末署名(管理者) | 運用状態(最後の復旧などを含む) |
+| GET | `/v1/admin/status` | 端末署名(管理者) | 運用状態(最後の復旧、最後のバックアップ、セルフチェック `self_check` の 4 項目と直し方を含む) |
 
 ## ストア一覧
 
@@ -105,6 +105,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | ------ | ---- |
 | サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`) |
 | 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq` |
+| 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーの受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。`members` はメモリのみ(再起動で消える。未解決) |
 
 サーバーの SQLite は 13 テーブル(`0001` の 12 + `0002` の `restore_declaration`)。

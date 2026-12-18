@@ -81,7 +81,7 @@ flowchart LR
 
 | カテゴリ         | 技術                                          |
 | ---------------- | --------------------------------------------- |
-| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.11-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS)/ iOS アプリ: SwiftUI(最小 iOS 17.0。`apps/ios`) |
+| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.12-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS)/ iOS アプリ: SwiftUI(最小 iOS 17.0。`apps/ios`) |
 | HTTP サーバー   | Go 標準の `net/http`(ServeMux のメソッド付きパターン)。TLS 1.3 以上(`ops.ServerTLSConfig`) |
 | 暗号            | libsodium 1.0.22(公式 tarball を minisign 検証して自前ビルド。`shared/crypto/native/build-libsodium.sh`)。JVM は JNA 5.19.1、iOS は cinterop で静的リンク |
 | 状態管理        | Kotlin Coroutines 1.11.0(`StateFlow`) |

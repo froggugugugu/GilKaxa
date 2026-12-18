@@ -20,7 +20,7 @@
 | `change_log` | `seq`(AUTOINCREMENT) | 同期の変更列。`(vault_id, seq)` で索引 |
 | `request_nonce` | `(device_id, nonce)` | リプレイ防止。`ts` で索引し、古い行は削除ジョブが消す |
 | `auth_challenge` | `(purpose, challenge)` | 認証チャレンジ。`expires_at` で索引 |
-| `ops_event` | — | 運用イベント(`member_recovered` など)。`ts` で索引 |
+| `ops_event` | — | 運用イベント(`member_recovered`、`backup` / `backup_failed`、`self_check` / `self_check_failed` = detail は異常の項目の ID のカンマ区切り、など)。`ts` で索引。保持期間(`GILKAXA_OPS_EVENT_RETENTION_DAYS`。既定 90 日)を過ぎたものは消す。例外として、最後のバックアップの結果と直近の復旧は最新の 1 件ずつを残す(`/v1/admin/status` に出すため) |
 
 - 時刻の逆行判定は `seq` を基準にする(端末の時計を使わない)。
 - `restore_id` は DB の初期化時と、`gilkaxad restore` / `mark-restored` のたびに作り直す。hello と sync の応答が返し、端末は保存値と違うとき同期を止める。
