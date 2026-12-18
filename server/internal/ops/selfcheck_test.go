@@ -183,7 +183,7 @@ func TestSelfCheckDetectsEachFailure(t *testing.T) {
 		{"証明書の期限切れ", SelfCheckCert, "cert_expired", func(e *scEnv) { e.cfg.CertNotAfter = time.Unix(scNow, 0) }, "指紋"},
 		{"tailnet のアドレスが無い", SelfCheckTailscale, "tailscale_no_address", func(e *scEnv) {
 			e.cfg.InterfaceAddrs = ipNets("127.0.0.1/8", "172.18.0.2/16", "100.128.0.1/32", "fd00::1/64")
-		}, "TS_AUTHKEY"},
+		}, "ops/tailscale.md"},
 		{"アドレスを読めない", SelfCheckTailscale, "tailscale_unknown", func(e *scEnv) {
 			e.cfg.InterfaceAddrs = func() ([]net.Addr, error) { return nil, errors.New("netlink") }
 		}, "docker compose ps"},

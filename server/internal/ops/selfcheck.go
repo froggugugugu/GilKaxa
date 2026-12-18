@@ -416,7 +416,7 @@ func IsTailnetAddr(ip netip.Addr) bool {
 // checkTailscale は、このネットワーク名前空間(compose ではサイドカーの tailscale と共有)に tailnet のアドレスが付いているかを見る。
 // 【仮定】アドレスが付いていれば接続できているとみなす(tailscaled への問い合わせはしない。gilkaxad のコンテナからは届かないため)。
 func (c *SelfChecker) checkTailscale() SelfCheckItem {
-	const fix = "ホストで `docker compose ps` を実行し、tailscale コンテナが動いていることを確かめてください。止まっていれば `docker compose up -d` で起動します。`docker compose logs tailscale` に認証の失敗が出ていれば、認証キーの期限切れです。ops/tailscale.md の手順で新しいキーを発行し、server/.env の TS_AUTHKEY を入れ替えて `docker compose up -d` を実行してください。"
+	const fix = "ホストで `docker compose ps` を実行し、tailscale コンテナが動いていることを確かめてください。止まっていれば `docker compose up -d` で起動します。動いているのに直らないときは、ops/tailscale.md の「うまくいかないとき」(§7.2)の順に確かめてください。"
 	addrs, err := c.cfg.InterfaceAddrs()
 	if err != nil {
 		return SelfCheckItem{ID: SelfCheckTailscale, Title: titleTailscale, Code: "tailscale_unknown", Message: "Tailscale の接続を確認できませんでした。", Fix: fix}
