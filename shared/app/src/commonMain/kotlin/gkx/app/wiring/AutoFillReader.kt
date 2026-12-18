@@ -1,11 +1,17 @@
 package gkx.app.wiring
 
+import gkx.app.passkey.PasskeyAuthenticator
 import gkx.app.vault.ItemRepository
+import gkx.app.vault.NoPersonalVaultException
+import gkx.app.vault.PasskeyHandoff
 import gkx.app.vault.SessionLockedException
 import gkx.app.vault.UnlockedSession
+import gkx.app.vault.VaultPermissionException
 import gkx.crypto.Hashes
 import gkx.crypto.SealedBox
+import gkx.crypto.Wipe
 import gkx.domain.LoginItem
+import gkx.domain.PasskeyItem
 import gkx.domain.PersonalKeys
 import gkx.domain.TotpUri
 import gkx.domain.UrlMatch
@@ -83,8 +89,36 @@ class AutoFillCredential(val username: String, val password: String, val totpCod
     override fun toString(): String = "AutoFillCredential(<redacted>)"
 }
 
+/** パスキーの候補の 1 件(秘密は含まない)。[recordId] を [AutoFillSession.passkeyAssertion] に渡す。 */
+class PasskeyCandidate(val recordId: String, val name: String, val username: String, val relyingParty: String) {
+    override fun toString(): String = "PasskeyCandidate($recordId)"
+}
+
+/** 認証応答(サイトへ返すもの)と、OS に一緒に渡す識別子。秘密鍵は含まない。 */
+class PasskeyAssertionResult(val userHandle: ByteArray, val credentialId: ByteArray, val authenticatorData: ByteArray, val signature: ByteArray) {
+    override fun toString(): String = "PasskeyAssertionResult(<redacted>)"
+}
+
+/** 登録応答(サイトへ返すもの)と、作ったパスキーの識別子。秘密鍵は含まない(受け渡し領域の暗号文の中だけにある)。 */
+class PasskeyRegistrationResult(val recordId: String, val credentialId: ByteArray, val attestationObject: ByteArray) {
+    override fun toString(): String = "PasskeyRegistrationResult($recordId)"
+}
+
+sealed interface PasskeyRegistrationOutcome {
+    class Registered(val result: PasskeyRegistrationResult) : PasskeyRegistrationOutcome
+
+    /** サイトが「すでに登録済みなら作らない」と指定したパスキー(除外の一覧)を、この保管庫が持っている。作っていない。 */
+    data object Excluded : PasskeyRegistrationOutcome
+
+    /** 拡張だけでは保存できない(個人保管庫がまだ無い・鍵が開けない・閉じた後)。本体を開いてもらう。作っていない。 */
+    data object Unavailable : PasskeyRegistrationOutcome
+
+    /** 入力が規則に合わない・受け渡し領域に書けない。作っていない(サイトへは何も返さない)。 */
+    data object Failed : PasskeyRegistrationOutcome
+}
+
 /**
- * 自動入力拡張用の読み取り専用の入口(ADR-018)。
+ * 自動入力拡張用の入口(ADR-018)。端末の DB は読むだけで、書くのはパスキーの受け渡し領域のファイルだけ((f))。
  *
  * - 端末の DB をすでにある状態のまま開く(作成・移行・書き込みをしない。同期もしない)
  * - 解錠は、生体の口から読んだ個人秘密鍵だけ(パスワードの KDF は回さない)
@@ -94,6 +128,7 @@ class AutoFillReader private constructor(
     private val db: LocalDb,
     private val record: AccountRecord,
     private val clock: Clock,
+    private val dataDirectory: String,
 ) {
     /**
      * 本体が最後に同期できた時刻(Unix ミリ秒)。まだ同期していなければ null。
@@ -120,7 +155,8 @@ class AutoFillReader private constructor(
         }
         if (!pk.contentEquals(record.personalPublicKey)) return null
         val session = UnlockedSession(record.memberId, PersonalKeys(pk, personalSecretKey), clock, SESSION_MILLIS)
-        return AutoFillSession(session, ItemRepository(db, session, clock), clock)
+        val items = ItemRepository(db, session, clock)
+        return AutoFillSession(session, items, clock, PasskeyHandoff(db, session, items, passkeyInboxAt(dataDirectory), clock))
     }
 
     fun close() {
@@ -155,16 +191,20 @@ class AutoFillReader private constructor(
                 runCatching { driver.close() }
                 return AutoFillOpenResult.Unavailable(AutoFillUnavailable.STORAGE_NOT_READY)
             }
-            return AutoFillOpenResult.Ready(AutoFillReader(db, record, clock))
+            return AutoFillOpenResult.Ready(AutoFillReader(db, record, clock, dataDirectory))
         }
     }
 }
 
-/** 生体で開いたあとの読み取り。候補の一覧と、選ばれた 1 件の値。書き込みの口は無い。 */
+/**
+ * 生体で開いたあとの口。候補の一覧と、選ばれた 1 件の値、パスキーの利用と登録。
+ * 端末の DB への書き込みの口は無い(パスキーの登録は受け渡し領域に置くだけで、保管庫に入れるのは本体)。
+ */
 class AutoFillSession internal constructor(
     private val session: UnlockedSession,
     private val items: ItemRepository,
     private val clock: Clock,
+    private val passkeyHandoff: PasskeyHandoff,
 ) {
     /**
      * ログインの候補(端末が鍵を持つすべての保管庫から)。開いているサイト([serviceIdentifiers]。URL かドメイン)に合うものを先に、
@@ -219,6 +259,93 @@ class AutoFillSession internal constructor(
     /** OS の候補から選ばれた 1 件([AutoFillIdentity.recordId])のワンタイムコード。形が違う識別子は null。 */
     fun oneTimeCode(recordId: String): String? =
         AutoFillIdentity.parse(recordId)?.let { (vaultId, itemId) -> oneTimeCode(vaultId, itemId) }
+
+    // ---- パスキー(FR-017。ADR-019) ----
+
+    /**
+     * [rpId] のパスキーの候補(保管庫のアイテムと、受け渡し領域にあってまだ取り込まれていないもの)。名前・ユーザー名順。
+     * サイトの照合は RP ID の文字列の完全一致だけ(下位ドメインも別のサイト。URL の照合は使わない)。
+     * [allowedCredentialIds] が空でなければ、そのクレデンシャル ID のものだけ。閉じた後は空。
+     */
+    fun passkeyCandidates(rpId: String, allowedCredentialIds: List<ByteArray>): List<PasskeyCandidate> = withPasskeys(emptyList()) { all ->
+        all.filter { p ->
+            p.item.relyingParty == rpId && (allowedCredentialIds.isEmpty() || allowedCredentialIds.any { it.contentEquals(p.item.credentialId) })
+        }.map { PasskeyCandidate(it.recordId, it.item.name, it.item.username, it.item.relyingParty) }
+            .sortedWith(compareBy<PasskeyCandidate> { it.name }.thenBy { it.username }.thenBy { it.recordId })
+    }
+
+    /**
+     * 選ばれたパスキーで署名して、認証応答を作る。**生体で本人確認した直後にだけ呼ぶ**(応答は本人確認済みを申告する)。
+     * [rpId] は OS が渡した値をそのまま渡す。パスキーのサイトと完全一致しなければ署名しない。
+     * 無い・サイトが違う・[clientDataHash] が 32 バイトでない・鍵として使えない・閉じた後は null。
+     */
+    fun passkeyAssertion(recordId: String, rpId: String, clientDataHash: ByteArray): PasskeyAssertionResult? = withPasskeys(null) { all ->
+        val p = all.firstOrNull { it.recordId == recordId && it.item.relyingParty == rpId } ?: return@withPasskeys null
+        try {
+            val a = PasskeyAuthenticator.assertion(rpId, p.item.privateKey, clientDataHash)
+            PasskeyAssertionResult(p.item.userHandle.copyOf(), p.item.credentialId.copyOf(), a.authenticatorData, a.signature)
+        } catch (e: IllegalArgumentException) {
+            null
+        }
+    }
+
+    /**
+     * 新しいパスキーを作って受け渡し領域に置き、登録応答を返す。**生体で本人確認し、利用者が保存を承認した直後にだけ呼ぶ**。
+     * 保存先は個人保管庫(本体が次に解錠したときにアイテムになる)。名前は [rpId]。[rpId]・[userName]・[userHandle] は OS が渡した値をそのまま渡す。
+     * [excludedCredentialIds] のどれかを [rpId] のパスキーとしてすでに持っていれば作らない。受け渡し領域に書き終えてから戻るので、
+     * [PasskeyRegistrationOutcome.Registered] 以外のときはサイトへ何も返さないこと。秘密鍵は戻り値に入らない。
+     */
+    fun registerPasskey(rpId: String, userName: String, userHandle: ByteArray, excludedCredentialIds: List<ByteArray>): PasskeyRegistrationOutcome {
+        val excluded = withPasskeys<Boolean?>(null) { all ->
+            all.any { p -> p.item.relyingParty == rpId && excludedCredentialIds.any { it.contentEquals(p.item.credentialId) } }
+        } ?: return PasskeyRegistrationOutcome.Unavailable
+        if (excluded) return PasskeyRegistrationOutcome.Excluded
+        val created = try {
+            PasskeyAuthenticator.create(rpId)
+        } catch (e: IllegalArgumentException) {
+            return PasskeyRegistrationOutcome.Failed
+        }
+        val item = PasskeyItem(rpId, rpId, userName, null, userHandle, created.credentialId, created.privateKey, clock.nowEpochMillis() / 1000)
+        try {
+            val (vaultId, itemId) = passkeyHandoff.stage(item)
+            return PasskeyRegistrationOutcome.Registered(
+                PasskeyRegistrationResult(AutoFillIdentity.recordId(vaultId, itemId), created.credentialId.copyOf(), created.response.attestationObject),
+            )
+        } catch (e: SessionLockedException) {
+            return PasskeyRegistrationOutcome.Unavailable
+        } catch (e: NoPersonalVaultException) {
+            return PasskeyRegistrationOutcome.Unavailable
+        } catch (e: VaultPermissionException) {
+            return PasskeyRegistrationOutcome.Unavailable
+        } catch (e: Exception) {
+            return PasskeyRegistrationOutcome.Failed // 規則に合わない(長すぎる名前など)・書けない
+        } finally {
+            created.wipe()
+            Wipe.wipe(item.privateKey)
+        }
+    }
+
+    private class StoredPasskey(val recordId: String, val item: PasskeyItem)
+
+    /**
+     * 保管庫のパスキーと、受け渡し領域にあってまだ取り込まれていないパスキーを集めて [block] に渡し、終わったら秘密鍵の写しをゼロ化する。
+     * 同じアイテム ID が両方にあれば保管庫の側だけ([PasskeyHandoff.pending] が除く)。閉じた後は [fallback]。
+     */
+    private inline fun <T> withPasskeys(fallback: T, block: (List<StoredPasskey>) -> T): T {
+        val all = ArrayList<StoredPasskey>()
+        try {
+            for (v in items.list()) {
+                val passkey = v.content as? PasskeyItem ?: continue
+                all += StoredPasskey(AutoFillIdentity.recordId(v.vaultId, v.itemId), passkey)
+            }
+            for (p in passkeyHandoff.pending()) all += StoredPasskey(AutoFillIdentity.recordId(p.vaultId, p.itemId), p.item)
+            return block(all)
+        } catch (e: SessionLockedException) {
+            return fallback
+        } finally {
+            for (p in all) Wipe.wipe(p.item.privateKey)
+        }
+    }
 
     /** 鍵をゼロ化する。何度呼んでもよい。 */
     fun close() = session.lock()
