@@ -11,6 +11,8 @@ import gkx.app.vault.TestDirs
 import gkx.crypto.Hashes
 import gkx.crypto.P256
 import gkx.domain.PasskeyItem
+import gkx.storage.LocalDb
+import gkx.storage.createSqlDriver
 import gkx.sync.SyncStatus
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -176,6 +178,209 @@ class AutoFillPasskeyTest {
         assertTrue(passkeyInboxAt(dir).scan().entries.isEmpty())
         vault.lock()
         rt.close()
+    }
+
+    // ---- 性質ごとの確認(落ちたときに、どの性質が壊れたかが名前で分かるようにする) ----
+
+    /** 導入を終えて本体を閉じた置き場と、拡張・本体の開き直し。[synced] が false なら個人保管庫が端末にまだ無い。 */
+    private inner class Fixture(synced: Boolean = true) {
+        val dir = TestDirs.newTempDir()
+        val server = WiringServer()
+        val bio = FakeBiometrics()
+        val deviceKeys = InMemoryDeviceKeyVault()
+
+        init {
+            val rt = testFactory(dir, server, deviceKeys, biometrics = bio).launch()
+            val vault = onboard(assertIs<AppState.NotEnrolled>(rt.currentState).setup, server)
+            if (synced) assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
+            vault.lock()
+            rt.close()
+        }
+
+        fun <T> extension(block: (AutoFillSession) -> T): T {
+            val (reader, session) = openExtension(dir, bio)
+            try {
+                return block(session)
+            } finally {
+                session.close()
+                reader.close()
+            }
+        }
+
+        /** 本体を開いて解錠し(受け渡し領域が取り込まれる)、[block] の後に閉じる。 */
+        fun <T> app(block: (UnlockedVault) -> T): T {
+            val rt = testFactory(dir, server, deviceKeys, biometrics = bio).launch()
+            val gate = assertIs<AppState.Locked>(rt.currentState).gate
+            val vault = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithBiometrics() }).value
+            try {
+                return block(vault)
+            } finally {
+                vault.lock()
+                rt.close()
+            }
+        }
+
+        fun inboxFiles(): Int = passkeyInboxAt(dir).scan().entries.size
+
+        /** 端末の DB の中身の数(アイテムの最新の版・送信待ち)。本体も拡張も開いていないときに呼ぶ。 */
+        fun dbCounts(): Pair<Int, Long> {
+            val db = LocalDb.openExisting(createSqlDriver(dir, AppFactory.DB_FILE_NAME))
+            try {
+                return db.listVaults().sumOf { db.latestItems(it.id).size } to db.outbox.size()
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    private fun contains(haystack: ByteArray, needle: ByteArray): Boolean =
+        (0..haystack.size - needle.size).any { i -> needle.indices.all { haystack[i + it] == needle[it] } }
+
+    @Test
+    fun rpIdMatchesExactlyOnly() {
+        val f = Fixture()
+        f.extension { s ->
+            val top = assertIs<PasskeyRegistrationOutcome.Registered>(s.registerPasskey("example.com", "top", handle, emptyList())).result
+            val sub = assertIs<PasskeyRegistrationOutcome.Registered>(s.registerPasskey("login.example.com", "sub", handle, emptyList())).result
+            assertEquals(listOf(top.recordId), s.passkeyCandidates("example.com", emptyList()).map { it.recordId })
+            assertEquals(listOf(sub.recordId), s.passkeyCandidates("login.example.com", emptyList()).map { it.recordId }, "上位ドメインのパスキーは下位に出ない。逆も")
+            for (other in listOf("EXAMPLE.COM", "Example.com", "example.com.", " example.com", "www.example.com", "com", "https://example.com", "")) {
+                assertTrue(s.passkeyCandidates(other, emptyList()).isEmpty(), "「$other」には出さない")
+            }
+        }
+        // 本体が取り込んだ後(保管庫のアイテム)でも同じ
+        f.app { }
+        f.extension { s ->
+            assertEquals(listOf("top"), s.passkeyCandidates("example.com", emptyList()).map { it.username })
+            assertEquals(listOf("sub"), s.passkeyCandidates("login.example.com", emptyList()).map { it.username })
+            assertTrue(s.passkeyCandidates("EXAMPLE.COM", emptyList()).isEmpty())
+        }
+    }
+
+    @Test
+    fun allowedCredentialIdsNarrowTheCandidates() {
+        val f = Fixture()
+        f.extension { s ->
+            val a = register(s, user = "a")
+            val b = register(s, user = "b")
+            assertEquals(listOf("a", "b"), s.passkeyCandidates(rp, emptyList()).map { it.username }, "空なら全部")
+            assertEquals(listOf(b.recordId), s.passkeyCandidates(rp, listOf(b.credentialId)).map { it.recordId }, "指定があればその ID だけ")
+            assertEquals(2, s.passkeyCandidates(rp, listOf(a.credentialId, ByteArray(32), b.credentialId)).size)
+            assertTrue(s.passkeyCandidates(rp, listOf(ByteArray(32), a.credentialId.copyOf(31))).isEmpty(), "該当なしなら空")
+            assertTrue(s.passkeyCandidates("other.example", listOf(a.credentialId)).isEmpty(), "ID が合ってもサイトが違えば出さない")
+        }
+    }
+
+    @Test
+    fun excludedCredentialInTheInboxIsNotRegisteredAgain() {
+        val f = Fixture()
+        f.extension { s ->
+            val r = register(s)
+            assertEquals(PasskeyRegistrationOutcome.Excluded, s.registerPasskey(rp, "alice", handle, listOf(ByteArray(8), r.credentialId)))
+            assertEquals(1, f.inboxFiles(), "ファイルは増えない")
+            // 別のサイトの登録には当たらない(除外はサイトごと)
+            assertIs<PasskeyRegistrationOutcome.Registered>(s.registerPasskey("other.example", "alice", handle, listOf(r.credentialId)))
+            assertEquals(2, f.inboxFiles())
+        }
+    }
+
+    @Test
+    fun excludedCredentialInTheVaultIsNotRegisteredAgain() {
+        val f = Fixture()
+        val r = f.extension { register(it) }
+        f.app { vault -> assertEquals(listOf(r.recordId), vault.passkeyIdentities().map { it.recordId }) }
+        assertEquals(0, f.inboxFiles(), "取り込み済み(保管庫のアイテムだけにある)")
+        f.extension { s ->
+            assertEquals(PasskeyRegistrationOutcome.Excluded, s.registerPasskey(rp, "alice", handle, listOf(r.credentialId)))
+            assertEquals(0, f.inboxFiles(), "ファイルは増えない")
+            assertIs<PasskeyRegistrationOutcome.Registered>(s.registerPasskey(rp, "alice", handle, listOf(ByteArray(32))))
+            assertEquals(1, f.inboxFiles())
+        }
+    }
+
+    @Test
+    fun registrationDoesNotTouchTheDatabaseOrTheOutbox() {
+        val f = Fixture()
+        val before = f.dbCounts()
+        f.extension { s ->
+            register(s, user = "a")
+            register(s, user = "b")
+            assertNotNull(s.passkeyAssertion(s.passkeyCandidates(rp, emptyList()).first().recordId, rp, hash))
+        }
+        assertEquals(before, f.dbCounts(), "拡張は端末の DB に書かない(アイテムも送信待ちも増えない)")
+        assertEquals(2, f.inboxFiles())
+        // 本体が取り込むと、2 件のアイテムと 2 件の送信待ちになる
+        f.app { }
+        assertEquals(before.first + 2 to before.second + 2, f.dbCounts())
+    }
+
+    @Test
+    fun assertionRefusesAnRpIdThatDiffersFromTheItem() {
+        val f = Fixture()
+        val r = f.extension { s ->
+            register(s).also { r ->
+                assertNotNull(s.passkeyAssertion(r.recordId, rp, hash))
+                for (other in listOf("login.example.com", "evil.example", "EXAMPLE.COM", "example.com.", "")) {
+                    assertNull(s.passkeyAssertion(r.recordId, other, hash), "「$other」には署名しない(受け渡し領域のパスキー)")
+                }
+            }
+        }
+        f.app { }
+        f.extension { s ->
+            assertNotNull(s.passkeyAssertion(r.recordId, rp, hash))
+            for (other in listOf("login.example.com", "evil.example", "EXAMPLE.COM")) {
+                assertNull(s.passkeyAssertion(r.recordId, other, hash), "「$other」には署名しない(保管庫のパスキー)")
+            }
+        }
+    }
+
+    @Test
+    fun closedSessionListsSignsAndRegistersNothing() {
+        val f = Fixture()
+        val (reader, session) = openExtension(f.dir, f.bio)
+        val r = register(session)
+        session.close()
+        assertTrue(session.passkeyCandidates(rp, emptyList()).isEmpty())
+        assertNull(session.passkeyAssertion(r.recordId, rp, hash))
+        assertEquals(PasskeyRegistrationOutcome.Unavailable, session.registerPasskey(rp, "x", handle, emptyList()))
+        assertEquals(1, f.inboxFiles(), "閉じた後は作らない")
+        reader.close()
+    }
+
+    @Test
+    fun withoutAPersonalVaultRegistrationIsUnavailable() {
+        // 導入の直後で、まだ一度も同期していない(個人保管庫が端末に届いていない)
+        val f = Fixture(synced = false)
+        f.extension { s ->
+            assertEquals(PasskeyRegistrationOutcome.Unavailable, s.registerPasskey(rp, "alice", handle, emptyList()))
+            assertTrue(s.passkeyCandidates(rp, emptyList()).isEmpty())
+        }
+        assertEquals(0, f.inboxFiles(), "置き場に何も残さない")
+    }
+
+    @Test
+    fun noPrivateKeyLeavesKotlinInAnyResult() {
+        val f = Fixture()
+        val (r, a) = f.extension { s -> register(s).let { it to assertNotNull(s.passkeyAssertion(it.recordId, rp, hash)) } }
+        val candidate = f.extension { s -> s.passkeyCandidates(rp, emptyList()).single() }
+        f.app { vault ->
+            val stored = vault.listItems().single { it.content is PasskeyItem }.content as PasskeyItem
+            val pkcs8 = stored.privateKey
+            val scalar = pkcs8.copyOfRange(36, 68) // 138 バイトの形の中の秘密の値(K)
+            assertEquals(P256.PKCS8_SIZE, pkcs8.size)
+            val outputs = mapOf(
+                "登録: attestationObject" to r.attestationObject, "登録: credentialId" to r.credentialId, "登録: recordId" to r.recordId.encodeToByteArray(),
+                "利用: authenticatorData" to a.authenticatorData, "利用: signature" to a.signature, "利用: userHandle" to a.userHandle, "利用: credentialId" to a.credentialId,
+                "候補" to "${candidate.recordId}|${candidate.name}|${candidate.username}|${candidate.relyingParty}".encodeToByteArray(),
+                "候補ストア向け" to vault.passkeyIdentities().single().let { it.credentialId + it.userHandle + "${it.recordId}|${it.relyingParty}|${it.username}".encodeToByteArray() },
+            )
+            for ((name, bytes) in outputs) {
+                assertFalse(contains(bytes, scalar), "$name に秘密の値が含まれない")
+                assertFalse(contains(bytes, pkcs8), "$name に秘密鍵が含まれない")
+            }
+            // 公開鍵は登録応答に入る(検出の仕方が正しいことの確認)
+            assertTrue(contains(r.attestationObject, pkcs8.copyOfRange(74, 106)))
+        }
     }
 
     /** 比べやすい形(件数だけ)。 */

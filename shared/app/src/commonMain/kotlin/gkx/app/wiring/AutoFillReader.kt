@@ -294,6 +294,10 @@ class AutoFillSession internal constructor(
      * 保存先は個人保管庫(本体が次に解錠したときにアイテムになる)。名前は [rpId]。[rpId]・[userName]・[userHandle] は OS が渡した値をそのまま渡す。
      * [excludedCredentialIds] のどれかを [rpId] のパスキーとしてすでに持っていれば作らない。受け渡し領域に書き終えてから戻るので、
      * [PasskeyRegistrationOutcome.Registered] 以外のときはサイトへ何も返さないこと。秘密鍵は戻り値に入らない。
+     *
+     * 【未解決】無効化された端末・承認待ちの端末でも登録できる。その状態は同期のメモリの中にしか無く、拡張は端末の DB から読めないため
+     * (T119 の Q9)。無効化された端末で作ったパスキーは、その端末の受け渡し領域と保管庫にだけ残り、サーバーへは送られない。
+     * 塞ぐには無効化を端末に書き残す仕組みが要る(自動入力の候補を出すかどうかにも関わるので、別タスク)。
      */
     fun registerPasskey(rpId: String, userName: String, userHandle: ByteArray, excludedCredentialIds: List<ByteArray>): PasskeyRegistrationOutcome {
         val excluded = withPasskeys<Boolean?>(null) { all ->
