@@ -73,5 +73,21 @@ final class AdminServerHealthBridgeTests: XCTestCase {
         await vm.reload()
         XCTAssertEqual(vm.loadState, .loaded)
         XCTAssertEqual(vm.health?.problems.count, 2)
+
+        // 管理画面の読み込みで、一覧の「管理」の入口の印(Kotlin の見張り)もそろう
+        let monitor = try XCTUnwrap((rt.currentState as? AppStateUnlocked)?.vault.admin?.health)
+        let alert = AdminAlertModel(source: KotlinServerHealthSource(monitor: monitor))
+        XCTAssertEqual(alert.entryLabel, "管理(サーバーの異常 2 件)")
+        server.selfCheckJson = #"{"checked_at":1800001200,"ok":true,"items":[]}"#
+        _ = await gateway.serverHealth()
+        await Task.yield()
+        XCTAssertEqual(monitor.current.problemCount, 0)
+
+        // ロックで消える
+        server.selfCheckJson = #"{"checked_at":1800001800,"ok":false,"items":[{"id":"disk","ok":false,"code":"disk_low","message":"空きが少なくなっています。"}]}"#
+        _ = await gateway.serverHealth()
+        XCTAssertEqual(monitor.current.problemCount, 1)
+        (rt.currentState as? AppStateUnlocked)?.vault.lock()
+        XCTAssertEqual(monitor.current.problemCount, 0)
     }
 }

@@ -9,6 +9,7 @@ import SwiftUI
 /// | `-gkxLoopback 1` | 通信の代わりにプロセス内の模擬サーバー(`LoopbackServer`)を使う。端末鍵はメモリ、Face ID は本物の口(`FaceIDBiometricUnlock`)。データは起動ごとに新しい一時ディレクトリ。画面の端に操作パネル(`debug.loopback.*`)を出す |
 /// | `-gkxAutoLockSeconds <秒>` | 自動ロックの設定を書く(0 = 背面に移ったらすぐロック。解錠のシナリオ用) |
 /// | `-gkxSpikeS4 <件数>` | S-4 の計測の用意(`SpikeS4Setup.swift`)。合成のログインを計測用の置き場に作る。実データは開かない |
+/// | `-gkxSelfCheck bad` / `ok` | (`-gkxLoopback 1` と併用)模擬サーバーのセルフチェックの結果を、異常 1 件 / すべて正常にする。無ければ結果なし |
 /// | `-gkxFreshData 1` | 本番の組み立て(実サーバーと通信)のまま、データだけを起動ごとに新しい一時ディレクトリに置く(実サーバーの XCUITest 用) |
 ///
 /// `LoopbackServer` は端末署名を検証しない模擬なので、ここ以外(本番の経路)から作らない。
@@ -27,6 +28,7 @@ enum DebugLaunch {
         SpikeS4Setup.cleanUp()
         if let harness = loopback {
             let server = harness.server
+            applySelfCheckArgument(to: server)
             return .make(dataDirectory: newDataDirectory("app")) { dir in
                 AppFactory(dataDirectory: dir, loopback: server, biometrics: FaceIDBiometricUnlock.shared)
             }
@@ -43,6 +45,23 @@ enum DebugLaunch {
     }
 
     /// 起動ごとに新しい一時ディレクトリ(前回のテストのデータを持ち込まない)。
+    /// `-gkxSelfCheck bad`: 模擬サーバーの管理の状態に、異常が 1 件のセルフチェック(Tailscale)を入れる(FR-028 #3 の画面の確認用)。
+    /// `ok` はすべて正常。指定が無ければ項目を返さない(古いサーバーと同じ)。
+    @MainActor static func applySelfCheckArgument(to server: LoopbackServer) {
+        switch UserDefaults.standard.string(forKey: "gkxSelfCheck") {
+        case "bad":
+            server.selfCheckJson = #"""
+            {"checked_at":1800000000,"ok":false,"items":[
+              {"id":"disk","ok":true,"code":"ok","message":"ディスクの空きは十分です。"},
+              {"id":"tailscale","ok":false,"code":"tailscale_no_address","message":"サーバーが Tailscale につながっていません。","fix":"手順書 ops/tailscale.md の §7.2 を上から順に確かめてください。"}]}
+            """#
+        case "ok":
+            server.selfCheckJson = #"{"checked_at":1800000000,"ok":true,"items":[{"id":"disk","ok":true,"code":"ok","message":"ディスクの空きは十分です。"}]}"#
+        default:
+            break
+        }
+    }
+
     static func newDataDirectory(_ label: String) -> String {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("gkx-uitest-\(label)-\(UUID().uuidString)", isDirectory: true)

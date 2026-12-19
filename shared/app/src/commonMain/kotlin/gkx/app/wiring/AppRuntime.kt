@@ -246,10 +246,12 @@ class AppRuntime internal constructor(
         val seed = if (role == InviteRole.ADMIN) adminSeed else adminSeed?.let { Wipe.wipe(it); null }
         val admin = seed?.let {
             val adminApi = AdminApi(link.transport, signer, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
+            val members = MemberAdmin(adminApi, MemberRole.ADMIN, it, ServerIdentity(record.serverUrl, record.fingerprint, record.serverId))
             AdminTools(
-                MemberAdmin(adminApi, MemberRole.ADMIN, it, ServerIdentity(record.serverUrl, record.fingerprint, record.serverId)),
+                members,
                 DeviceAdmin(adminApi, MemberRole.ADMIN),
                 RestoreAdmin(adminApi, MemberRole.ADMIN, it, record.serverId, store, w.clock, engine),
+                ServerHealthMonitor(w.autoSyncOn, w.clock, { session.isLocked }) { members.serverHealth() },
             )
         }
         val vault = UnlockedVault(
@@ -265,6 +267,7 @@ class AppRuntime internal constructor(
         vault.importPendingPasskeys() // 拡張で作ったパスキーを先に保管庫へ入れる(画面が一覧を読む前に)
         _state.value = AppState.Unlocked(vault)
         vault.autoSync?.requestNow() // 解錠・導入の直後に同期する
+        refreshServerHealth(vault) // 管理者なら、サーバーの異常を「開いたとき」に知る(FR-028 #3)
         return AppResult.Ok(vault)
     }
 
@@ -302,6 +305,12 @@ class AppRuntime internal constructor(
         val vault = unlocked?.takeUnless { it.isLocked } ?: return
         vault.importPendingPasskeys() // 裏にいるあいだに拡張で作ったパスキー
         vault.autoSync?.requestNow()
+        refreshServerHealth(vault)
+    }
+
+    /** 自動で読むのは、自動同期が有効な組み立てのときだけ(JVM の既定では、利用者の操作なしに通信しない)。管理者でなければ何もしない。 */
+    private fun refreshServerHealth(vault: UnlockedVault) {
+        if (w.autoSync != null) vault.admin?.health?.refresh()
     }
 
     /** 接続が戻った(iOS の `NWPathMonitor` が使える経路を見つけた)。解錠中なら同期する。 */
@@ -311,6 +320,7 @@ class AppRuntime internal constructor(
 
     private fun onVaultLocked(vault: UnlockedVault, record: AccountRecord) {
         vault.autoSync?.stop()
+        vault.admin?.health?.stop()
         vault.wipeAdminSeed()
         if (unlocked === vault) unlocked = null
         if (!isClosed) _state.value = AppState.Locked(UnlockGate(this, record))
@@ -489,6 +499,8 @@ class AdminTools internal constructor(
     val members: MemberAdmin,
     val devices: DeviceAdmin,
     val restore: RestoreAdmin,
+    /** サーバーのセルフチェックの見張り(一覧の「管理」の入口の印と、管理画面の警告の元)。 */
+    val health: ServerHealthMonitor,
 )
 
 /**

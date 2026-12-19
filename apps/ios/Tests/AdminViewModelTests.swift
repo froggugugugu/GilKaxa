@@ -58,6 +58,55 @@ private enum Fx {
     static let outcome = RestoreOutcome(declaredAt: Date(timeIntervalSince1970: 1_800_000_000), syncedThisDevice: true)
 }
 
+// MARK: - 「管理」の入口の印(FR-028 #3)
+
+@MainActor
+final class FakeServerHealthSource: ServerHealthSource {
+    var problemCount = 0
+    private var listener: (@MainActor (Int) -> Void)?
+    private(set) var cancelled = false
+
+    func watch(_ onChange: @escaping @MainActor (Int) -> Void) -> () -> Void {
+        listener = onChange
+        onChange(problemCount)
+        return { [weak self] in self?.cancelled = true; self?.listener = nil }
+    }
+
+    func emit(_ count: Int) { problemCount = count; listener?(count) }
+}
+
+@MainActor
+final class AdminAlertModelTests: XCTestCase {
+    func testNoMarkWithoutProblems() {
+        // 結果なし・すべて正常・読めなかった・管理者でない(見張りが無い)は、どれも件数 0
+        let model = AdminAlertModel(source: FakeServerHealthSource())
+        XCTAssertFalse(model.hasProblems)
+        XCTAssertEqual(model.entryLabel, "管理")
+    }
+
+    func testMarkFollowsTheMonitor() {
+        let source = FakeServerHealthSource()
+        source.problemCount = 2
+        let model = AdminAlertModel(source: source)
+        XCTAssertTrue(model.hasProblems)
+        XCTAssertEqual(model.entryLabel, "管理(サーバーの異常 2 件)")
+        source.emit(1)
+        XCTAssertEqual(model.entryLabel, "管理(サーバーの異常 1 件)")
+        // 直った・読めなくなった・ロックで消えた
+        source.emit(0)
+        XCTAssertFalse(model.hasProblems)
+        XCTAssertEqual(model.entryLabel, "管理")
+    }
+
+    func testStopsWatchingWhenReleased() {
+        let source = FakeServerHealthSource()
+        var model: AdminAlertModel? = AdminAlertModel(source: source)
+        XCTAssertNotNil(model)
+        model = nil
+        XCTAssertTrue(source.cancelled)
+    }
+}
+
 // MARK: - 家族と端末・招待・無効化
 
 @MainActor

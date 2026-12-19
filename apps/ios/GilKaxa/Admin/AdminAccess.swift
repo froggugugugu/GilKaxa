@@ -1,3 +1,4 @@
+import GkxApp
 import SwiftUI
 
 /// 管理者かどうかの判定と、管理画面への入口。`vault.admin` が null でないときだけ使える。
@@ -9,6 +10,11 @@ enum AdminAccess {
     }
 
     static func isAdmin(_ container: AppContainer) -> Bool { gateway(for: container) != nil }
+
+    /// 解錠中の管理者なら、サーバーのセルフチェックの見張り(Kotlin が解錠の直後と前面への復帰で読む)。
+    static func healthMonitor(for container: AppContainer) -> ServerHealthMonitor? {
+        (container.app?.state as? AppStateUnlocked)?.vault.admin?.health
+    }
 }
 
 /// 管理画面への入口(ツールバー用)。管理者のときだけ表示する。一覧画面(T53)のツールバーに置く。
@@ -18,9 +24,44 @@ struct AdminEntryButton: View {
 
     var body: some View {
         if AdminAccess.isAdmin(container) {
-            Button("管理", systemImage: "person.2.badge.gearshape") { router.push(.admin) }
-                .accessibilityIdentifier(AdminID.entry)
+            if let monitor = AdminAccess.healthMonitor(for: container) {
+                // 解錠のたびに見張りが作り直されるので、印の状態もそれに合わせて作り直す
+                AdminEntryBadgedButton(source: KotlinServerHealthSource(monitor: monitor)) { router.push(.admin) }
+                    .id(ObjectIdentifier(monitor))
+            } else {
+                Button("管理", systemImage: "person.2.badge.gearshape") { router.push(.admin) }
+                    .accessibilityIdentifier(AdminID.entry)
+            }
         }
+    }
+}
+
+/// 「管理」の入口。サーバーのセルフチェックに異常があれば、警告の印を重ねる(FR-028 #3)。
+struct AdminEntryBadgedButton: View {
+    @StateObject private var model: AdminAlertModel
+    private let action: () -> Void
+
+    init(source: ServerHealthSource, action: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: AdminAlertModel(source: source))
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            // ツールバーは Label のアイコンだけを描き、重ねた印を落とす。Image に重ねる(文言は下の accessibilityLabel)
+            Image(systemName: "person.2.badge.gearshape")
+                .overlay(alignment: .topTrailing) {
+                    if model.hasProblems {
+                        Image(systemName: Theme.Symbol.failure)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.Palette.warning)
+                            .offset(x: Theme.Spacing.xs / 2, y: -Theme.Spacing.xs) // ボタンの丸の内側に収める(外に出すと切れる)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+        .accessibilityLabel(model.entryLabel)
+        .accessibilityIdentifier(AdminID.entry)
     }
 }
 

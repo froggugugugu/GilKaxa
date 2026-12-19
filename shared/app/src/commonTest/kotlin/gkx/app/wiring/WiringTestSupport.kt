@@ -34,6 +34,10 @@ class WiringServer : Transport {
 
     /** `/v1/sync` を受けた回数(自動同期が走った回数の確認に使う)。 */
     var syncCalls = 0
+
+    /** `/v1/admin/status` を受けた回数と、応答に入れる `self_check` の JSON(null なら項目なし)。 */
+    var adminStatusCalls = 0
+    var selfCheckJson: String? = null
     var linksOpened = 0
     var linksClosed = 0
 
@@ -106,6 +110,16 @@ class WiringServer : Transport {
                 val member = caller(request) ?: return err(401, "bad_signature")
                 if (auth.members[member]?.role != "admin") return err(403, "not_admin")
                 resp(201, "{\"token\":\"tok_abcdefghijklmnopqrstuvwxyz0123456789ABC-1\",\"expires_at\":1800086400}")
+            }
+            path == "/v1/admin/status" && request.method == "GET" -> {
+                adminStatusCalls++
+                val member = caller(request) ?: return err(401, "bad_signature")
+                if (auth.members[member]?.role != "admin") return err(403, "not_admin")
+                resp(
+                    200,
+                    "{\"server_id\":\"$WIRING_SID\",\"server_version\":\"test\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
+                        (selfCheckJson?.let { "\"self_check\":$it," } ?: "") + "\"members\":[],\"devices\":[]}",
+                )
             }
             path.startsWith("/v1/invites/") -> {
                 val res = auth.send(request)

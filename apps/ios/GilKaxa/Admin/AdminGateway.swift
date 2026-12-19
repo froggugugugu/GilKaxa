@@ -111,8 +111,9 @@ final class KotlinAdminGateway: AdminGateway {
     }
 
     func serverHealth() async -> Result<ServerHealthInfo?, AdminFailure> {
-        // 判定(異常の項目・件数・結果の有無)は Kotlin の `ServerHealth` が済ませている。ここは値を写すだけ
-        await unwrap({ try await tools.members.serverHealth() }) { v -> ServerHealthInfo?? in
+        // 判定(異常の項目・件数・結果の有無)は Kotlin の `ServerHealth` が済ませている。ここは値を写すだけ。
+        // 見張り(`ServerHealthMonitor`)を通して読むので、一覧の「管理」の入口の印もそろう
+        await unwrap({ try await tools.health.read() }) { v -> ServerHealthInfo?? in
             guard let h = v as? ServerHealth else { return nil }
             guard h.reported, let at = h.checkedAt else { return .some(nil) }
             return ServerHealthInfo(
