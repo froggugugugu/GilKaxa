@@ -34,6 +34,9 @@ enum AdminID {
     static let pendingSection = "admin.pending.section"
     static func pendingRow(_ id: String) -> String { "admin.pending.row.\(id)" }
     static let deviceSection = "admin.devices.section"
+    static let healthWarning = "admin.health.warning"
+    static func healthProblem(_ index: Int) -> String { "admin.health.problem.\(index)" }
+    static let healthChecked = "admin.health.checked"
     static let recoverySection = "admin.recovery.section"
     static let recoveryRow = "admin.recovery.row"
     static let recoveryError = "admin.recovery.error"

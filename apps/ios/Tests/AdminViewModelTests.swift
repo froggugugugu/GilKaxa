@@ -10,6 +10,7 @@ final class FakeAdminGateway: AdminGateway {
     var pendingResult: Result<[PendingMemberInfo], AdminFailure> = .success([])
     var devicesResult: Result<[DeviceInfo], AdminFailure> = .success([])
     var recoveriesResult: Result<[RecoveryRecordInfo], AdminFailure> = .success([])
+    var healthResult: Result<ServerHealthInfo?, AdminFailure> = .success(nil)
     var inviteResult: Result<InviteInfo, AdminFailure> = .failure(.unexpected)
     var approveResult: Result<Void, AdminFailure> = .success(())
     var revokeResult: Result<RevocationInfo, AdminFailure> = .failure(.unexpected)
@@ -28,6 +29,7 @@ final class FakeAdminGateway: AdminGateway {
     }
     func devices() async -> Result<[DeviceInfo], AdminFailure> { devicesResult }
     func recentRecoveries() async -> Result<[RecoveryRecordInfo], AdminFailure> { recoveriesResult }
+    func serverHealth() async -> Result<ServerHealthInfo?, AdminFailure> { healthResult }
     func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure> { revokeCalls.append(deviceId); return revokeResult }
     func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure> { prepareCount += 1; return prepareResult }
     func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure> {
@@ -75,6 +77,48 @@ final class AdminViewModelTests: XCTestCase {
         XCTAssertEqual(vm.loadState, .loaded)
         XCTAssertEqual(vm.recoveryError, .communication)
         XCTAssertEqual(vm.recoveries, [])
+    }
+
+    // FR-028 #3: サーバーのセルフチェック
+    func testReloadShowsServerProblemsAllOkAndNothingWithoutAResult() async {
+        let g = FakeAdminGateway()
+        let vm = AdminViewModel(gateway: g)
+        // 結果の無いサーバー(古いサーバー・未確認): 何も出さない
+        await vm.reload()
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertNil(vm.health)
+        // 異常あり: 項目・状態・直し方をそのまま持つ(未知の項目も)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        let problems = [
+            ServerHealthProblemInfo(id: "tailscale", title: "Tailscale の接続", code: "tailscale_no_address", message: "つながっていません。", fix: "手順書を見てください。"),
+            ServerHealthProblemInfo(id: "memory", title: "memory", code: "memory_low", message: "メモリが足りません。", fix: nil),
+        ]
+        g.healthResult = .success(ServerHealthInfo(checkedAt: at, problems: problems))
+        await vm.reload()
+        XCTAssertEqual(vm.health?.problems, problems)
+        XCTAssertEqual(vm.health?.checkedAt, at)
+        // すべて正常: 時刻だけ
+        g.healthResult = .success(ServerHealthInfo(checkedAt: at, problems: []))
+        await vm.reload()
+        XCTAssertEqual(vm.health, ServerHealthInfo(checkedAt: at, problems: []))
+        // 取り直して結果が無くなったら、前の警告を残さない
+        g.healthResult = .success(nil)
+        await vm.reload()
+        XCTAssertNil(vm.health)
+    }
+
+    func testServerHealthFailureClearsTheWarningAndKeepsTheLists() async {
+        let g = FakeAdminGateway()
+        g.devicesResult = .success([Fx.device("d1")])
+        g.healthResult = .success(ServerHealthInfo(checkedAt: Date(timeIntervalSince1970: 1_800_000_000), problems: []))
+        let vm = AdminViewModel(gateway: g)
+        await vm.reload()
+        XCTAssertNotNil(vm.health)
+        g.healthResult = .failure(.communication)
+        await vm.reload()
+        XCTAssertNil(vm.health, "読めなかった結果を、最新の状態のように残さない")
+        XCTAssertEqual(vm.loadState, .loaded)
+        XCTAssertEqual(vm.devices.count, 1)
     }
 
     func testReloadLoadsPendingMembersAndDevices() async {

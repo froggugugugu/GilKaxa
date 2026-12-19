@@ -17,6 +17,9 @@ final class AdminViewModel: ObservableObject {
     @Published private(set) var recoveries: [RecoveryRecordInfo] = []
     /// 直近の復旧を読めなかった(補助の情報なので、承認待ち・端末の一覧は出したまま、この節だけ失敗を出す)。
     @Published private(set) var recoveryError: AdminFailure?
+    /// サーバーのセルフチェックの結果(FR-028)。nil は「出すものが無い」(結果の無いサーバー・読めなかった)。
+    /// 読めなかったときは、同じ応答から作る承認待ち・端末の一覧の失敗が画面に出る。
+    @Published private(set) var health: ServerHealthInfo?
 
     // 招待
     @Published private(set) var invite: InviteInfo?
@@ -46,6 +49,10 @@ final class AdminViewModel: ObservableObject {
         switch r {
         case .success(let recs): recoveries = recs; recoveryError = nil
         case .failure(let e): recoveries = []; recoveryError = e
+        }
+        switch await gateway.serverHealth() {
+        case .success(let h): health = h
+        case .failure: health = nil
         }
         switch (p, d) {
         case (.success(let members), .success(let devs)):

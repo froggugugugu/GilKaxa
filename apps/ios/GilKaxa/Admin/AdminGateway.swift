@@ -12,6 +12,8 @@ protocol AdminGateway {
     func devices() async -> Result<[DeviceInfo], AdminFailure>
     /// 直近の復旧(0 件か 1 件)。
     func recentRecoveries() async -> Result<[RecoveryRecordInfo], AdminFailure>
+    /// サーバーのセルフチェックの結果(FR-028)。結果の無いサーバー(古いサーバー・未確認)では nil。
+    func serverHealth() async -> Result<ServerHealthInfo?, AdminFailure>
     func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure>
     func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure>
     func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure>
@@ -105,6 +107,18 @@ final class KotlinAdminGateway: AdminGateway {
             return list.map { r in
                 RecoveryRecordInfo(at: r.at.map { self.date($0.int64Value) }, memberDisplayName: r.memberDisplayName, deviceName: r.deviceName)
             }
+        }
+    }
+
+    func serverHealth() async -> Result<ServerHealthInfo?, AdminFailure> {
+        // 判定(異常の項目・件数・結果の有無)は Kotlin の `ServerHealth` が済ませている。ここは値を写すだけ
+        await unwrap({ try await tools.members.serverHealth() }) { v -> ServerHealthInfo?? in
+            guard let h = v as? ServerHealth else { return nil }
+            guard h.reported, let at = h.checkedAt else { return .some(nil) }
+            return ServerHealthInfo(
+                checkedAt: self.date(at.int64Value),
+                problems: h.problems.map { ServerHealthProblemInfo(id: $0.id, title: $0.title, code: $0.code, message: $0.message, fix: $0.fix) }
+            )
         }
     }
 

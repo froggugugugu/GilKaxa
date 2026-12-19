@@ -66,6 +66,7 @@ class AdminApi(
                 RecoverySummary(r["ts"] as? Long, r.obj("last_recovery").uuidOrNull("member_id"), r.obj("last_recovery").uuidOrNull("device_id"))
             },
             restore = o["restore"]?.let { restoreStatus(it.obj("restore")) },
+            selfCheck = selfCheck(o["self_check"]),
         )
     }
 
@@ -97,6 +98,27 @@ class AdminApi(
     // ---- 内部 ----
 
     private fun list(o: Map<String, Any?>, k: String): List<Any?> = o[k].list(k)
+
+    /**
+     * `self_check`(FR-028)。補助の情報なので、形が合わなくても管理画面の全体を失敗にしない: 無い・null・オブジェクトでない・
+     * `checked_at` が無いときは null(結果なし)。項目は欠けた値を空文字で受け、`ok` が true と明示されたものだけを正常とする
+     * (読めない項目を正常として隠さない)。`id` と `code` は未知の値もそのまま通す。
+     */
+    private fun selfCheck(v: Any?): SelfCheckInfo? {
+        val o = v as? Map<*, *> ?: return null
+        val checkedAt = o["checked_at"] as? Long ?: return null
+        val items = (o["items"] as? List<*>).orEmpty().map { raw ->
+            val m = raw as? Map<*, *>
+            SelfCheckItemInfo(
+                id = m?.get("id") as? String ?: "",
+                ok = m?.get("ok") == true,
+                code = m?.get("code") as? String ?: "",
+                message = m?.get("message") as? String ?: "",
+                fix = m?.get("fix") as? String,
+            )
+        }
+        return SelfCheckInfo(checkedAt, o["ok"] == true && items.all { it.ok }, items)
+    }
 
     /** `RestoreStatus`。一度も復元していなければ `restore_epoch` = 0 で、`base_restore_id` / `head_seq` / `restored_at` は null。 */
     private fun restoreStatus(r: Map<String, Any?>): RestoreStatusInfo {

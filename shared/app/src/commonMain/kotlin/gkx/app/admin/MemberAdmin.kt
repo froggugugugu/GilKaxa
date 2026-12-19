@@ -82,6 +82,15 @@ class MemberAdmin(
         }
     }
 
+    /**
+     * サーバーのセルフチェックの結果を画面向けの形で返す(`GET /v1/admin/status` の `self_check`。FR-028 #3)。
+     * 結果の無いサーバーでは [ServerHealth.NOT_REPORTED]。
+     */
+    suspend fun serverHealth(): AdminResult<ServerHealth> {
+        guard()?.let { return it }
+        return api.status().toAdminResult { ServerHealth.from(it.selfCheck) }
+    }
+
     /** 承認待ち(status = pending)のメンバーと、その公開鍵の指紋の単語列。 */
     suspend fun pendingMembers(): AdminResult<List<PendingMember>> {
         guard()?.let { return it }

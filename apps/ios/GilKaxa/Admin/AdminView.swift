@@ -40,6 +40,7 @@ struct AdminHomeView: View {
                     Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload() } }
                 }
             }
+            healthWarningSection
             pendingSection
             devicesSection
             recoverySection
@@ -63,6 +64,7 @@ struct AdminHomeView: View {
             } footer: {
                 Text("サーバーをバックアップから復元したあとに、管理者が 1 回だけ行います。")
             }
+            healthOkSection
         }
         .navigationTitle("管理")
         .navigationBarTitleDisplayMode(.inline)
@@ -137,6 +139,49 @@ struct AdminHomeView: View {
                     .accessibilityIdentifier(AdminID.pendingSection)
             }
         }
+    }
+
+    /// サーバーのセルフチェックの警告(FR-028 #3)。異常があるときだけ、画面の先頭に項目・状態・直し方を出す。
+    @ViewBuilder private var healthWarningSection: some View {
+        if let h = model.health, !h.problems.isEmpty {
+            Section {
+                ForEach(Array(h.problems.enumerated()), id: \.offset) { i, p in
+                    VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                        Text(p.title).font(.headline).foregroundStyle(Theme.Palette.primaryText)
+                        Text(p.message).foregroundStyle(Theme.Palette.primaryText)
+                        if let fix = p.fix {
+                            Text("直し方: \(fix)").font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                        }
+                    }
+                    .listRowBackground(Theme.Palette.warning.opacity(0.12))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(AdminID.healthProblem(i))
+                }
+            } header: {
+                // 識別子は見出しに付ける(Section 全体に付けると中の行の識別子を上書きする)。アイコン付きの Label は combine してから
+                Label("サーバーの異常 \(h.problems.count) 件", systemImage: Theme.Symbol.failure)
+                    .foregroundStyle(Theme.Palette.warning)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier(AdminID.healthWarning)
+            } footer: {
+                Text(healthCheckedText(h))
+            }
+        }
+    }
+
+    /// すべて正常なら、最後に確かめた時刻だけを出す。結果の無いサーバーでは何も出さない。
+    @ViewBuilder private var healthOkSection: some View {
+        if let h = model.health, h.problems.isEmpty {
+            Section("サーバーの状態") {
+                Text(healthCheckedText(h))
+                    .foregroundStyle(Theme.Palette.secondaryText)
+                    .accessibilityIdentifier(AdminID.healthChecked)
+            }
+        }
+    }
+
+    private func healthCheckedText(_ h: ServerHealthInfo) -> String {
+        "最後の確認: " + h.checkedAt.formatted(date: .abbreviated, time: .shortened)
     }
 
     /// 直近の復旧(パスワード忘却からの復旧。FR-009)。承認は要らないので、管理者はここで知る。

@@ -84,6 +84,8 @@ class AdminStatusInfo(
     val lastRecovery: RecoverySummary?,
     /** 直近の復元(契約の `restore`。付録 B.3a)。古いサーバーの応答に無ければ null。 */
     val restore: RestoreStatusInfo? = null,
+    /** セルフチェックの最新の結果(契約の `self_check`。FR-028)。古いサーバー・未確認なら null。 */
+    val selfCheck: SelfCheckInfo? = null,
 )
 
 /**

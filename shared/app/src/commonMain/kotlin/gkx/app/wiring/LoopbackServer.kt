@@ -32,6 +32,9 @@ class LoopbackServer(
     /** false にすると、すべての要求を通信失敗にする(オフラインの再現)。 */
     var online: Boolean = true
 
+    /** `GET /v1/admin/status` の `self_check` に入れる JSON(FR-028 の画面の確認用)。null なら項目を返さない(古いサーバーと同じ)。 */
+    var selfCheckJson: String? = null
+
     /** 受け取った要求の数(テストの確認用)。 */
     var requestCount: Int = 0
         private set
@@ -226,6 +229,7 @@ class LoopbackServer(
             200,
             "{\"server_id\":\"$serverId\",\"server_version\":\"loopback\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
                 "\"last_backup\":null,\"last_recovery\":null," +
+                (selfCheckJson?.let { "\"self_check\":$it," } ?: "") +
                 "\"restore\":{\"restore_epoch\":0,\"restore_id\":\"$RESTORE_ID\",\"base_restore_id\":null,\"head_seq\":null,\"restored_at\":null,\"declared\":false}," +
                 "\"members\":[${members.values.joinToString(",") { memberJson(it) }}],\"devices\":[${devices.values.joinToString(",") { deviceJson(it) }}]}",
         )

@@ -96,6 +96,23 @@ struct RecoveryRecordInfo: Equatable {
     let deviceName: String?
 }
 
+/// サーバーのセルフチェックで見つかった異常の 1 件(FR-028)。項目の名前・状態・直し方は Kotlin(とサーバー)が作った文言をそのまま出す。
+struct ServerHealthProblemInfo: Equatable {
+    /// 項目(`disk` / `backup` / `cert` / `tailscale`。未知の値もそのまま)。
+    let id: String
+    let title: String
+    let code: String
+    let message: String
+    let fix: String?
+}
+
+/// サーバーのセルフチェックの結果。`problems` が空ならすべて正常。
+struct ServerHealthInfo: Equatable {
+    /// 最後に確かめた時刻。
+    let checkedAt: Date
+    let problems: [ServerHealthProblemInfo]
+}
+
 struct RevocationInfo: Equatable {
     let deviceName: String
     let memberDisplayName: String?

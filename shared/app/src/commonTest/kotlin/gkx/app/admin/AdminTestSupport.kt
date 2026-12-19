@@ -35,6 +35,9 @@ class FakeAdminServer : Transport {
     val members = LinkedHashMap<String, SrvMember>()
     val devices = LinkedHashMap<String, SrvDevice>()
     var lastRecoveryJson: String? = null
+
+    /** admin status の `self_check` の値(JSON。`null` の文字列も可)。null なら項目を出さない(古いサーバー)。 */
+    var selfCheckJson: String? = null
     var invitesIssued = 0
     var serverId = "srv-1"
 
@@ -99,6 +102,7 @@ class FakeAdminServer : Transport {
                 "{\"server_id\":\"$serverId\"," + (restoreJson?.let { "\"restore\":$it," } ?: "") + "\"server_version\":\"0.1.0\",\"schema_version\":1,\"proto\":1,\"checks\":[]," +
                     "\"last_backup\":{\"ts\":1700000100,\"ok\":true}," +
                     (lastRecoveryJson?.let { "\"last_recovery\":$it," } ?: "") +
+                    (selfCheckJson?.let { "\"self_check\":$it," } ?: "") +
                     "\"members\":[${members.values.joinToString(",") { memberJson(it) }}]," +
                     "\"devices\":[${devices.values.joinToString(",") { deviceJson(it) }}]}",
             )
