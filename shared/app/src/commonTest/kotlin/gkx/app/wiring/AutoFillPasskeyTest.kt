@@ -6,7 +6,18 @@ import gkx.app.onboarding.OnboardingState
 import gkx.app.onboarding.TOKEN
 import gkx.app.onboarding.inviteQr
 import gkx.app.onboarding.runSync
+import gkx.app.passkey.MemoryInboxFiles
 import gkx.app.passkey.PasskeyAuthenticator
+import gkx.app.passkey.PasskeyInbox
+import gkx.app.passkey.PasskeyInboxFiles
+import gkx.app.passkey.newTestPasskey
+import gkx.app.vault.Device
+import gkx.app.vault.M_A
+import gkx.app.vault.MockServer
+import gkx.app.vault.PasskeyHandoff
+import gkx.app.vault.SHARED
+import gkx.app.vault.vaultKeyFrom
+import gkx.domain.KeyHierarchy
 import gkx.app.vault.TestDirs
 import gkx.crypto.Hashes
 import gkx.crypto.P256
@@ -381,6 +392,50 @@ class AutoFillPasskeyTest {
             // 公開鍵は登録応答に入る(検出の仕方が正しいことの確認)
             assertTrue(contains(r.attestationObject, pkcs8.copyOfRange(74, 106)))
         }
+    }
+
+    @Test
+    fun entriesTheAppWouldNotImportAreNeitherListedNorSigned() {
+        // 端末が鍵を持つ共有の保管庫あてのエントリ(鍵は合う。本体は個人保管庫あてしか取り込まない)
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val files = MemoryInboxFiles()
+        val inbox = PasskeyInbox(files, d.keys)
+        val sharedId = "00000000-0000-4000-8000-000000000a01"
+        val shared = newTestPasskey(rp, "shared")
+        inbox.put(assertNotNull(d.session.vaultKeyFrom(d.db, SHARED)), SHARED, sharedId, shared, 100)
+
+        val session = AutoFillSession(d.session, d.repo, d.clock, PasskeyHandoff(d.db, d.session, d.repo, inbox, d.clock))
+        assertTrue(session.passkeyCandidates(rp, emptyList()).isEmpty(), "本体が取り込まないものは候補に出さない")
+        assertNull(session.passkeyAssertion(AutoFillIdentity.recordId(SHARED, sharedId), rp, hash), "署名もしない")
+        // 除外の判定にも使わない(本体が取り込まないものを理由に登録を断らない)
+        val made = assertIs<PasskeyRegistrationOutcome.Registered>(session.registerPasskey(rp, "new", handle, listOf(shared.credentialId))).result
+        assertEquals(listOf(made.recordId), session.passkeyCandidates(rp, emptyList()).map { it.recordId })
+        assertEquals(2, files.files.size, "取り込まないものは消さない")
+    }
+
+    @Test
+    fun failuresUnderneathNeverEscapeTheExtensionEntryPoints() {
+        val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
+        val files = MemoryInboxFiles()
+        var broken = false
+        val flaky = object : PasskeyInboxFiles by files {
+            override fun list(): List<String> = if (broken) throw RuntimeException("置き場が読めない") else files.list()
+        }
+        val session = AutoFillSession(d.session, d.repo, d.clock, PasskeyHandoff(d.db, d.session, d.repo, PasskeyInbox(flaky, d.keys), d.clock))
+        val r = register(session)
+        assertNotNull(session.passkeyAssertion(r.recordId, rp, hash))
+
+        // 置き場が読めない: どの入口も例外を出さず、「無い」「保存できない」を返す(Kotlin/Native では、外へ出た例外で拡張が落ちる)
+        broken = true
+        assertTrue(session.passkeyCandidates(rp, emptyList()).isEmpty())
+        assertNull(session.passkeyAssertion(r.recordId, rp, hash))
+        assertEquals(PasskeyRegistrationOutcome.Unavailable, session.registerPasskey(rp, "x", handle, emptyList()))
+
+        // 置き場に書けない: 作らなかったと答える(登録済みと答えない)
+        broken = false
+        files.failWrites = true
+        assertEquals(PasskeyRegistrationOutcome.Failed, session.registerPasskey(rp, "x", handle, emptyList()))
+        assertEquals(1, files.files.size)
     }
 
     /** 比べやすい形(件数だけ)。 */

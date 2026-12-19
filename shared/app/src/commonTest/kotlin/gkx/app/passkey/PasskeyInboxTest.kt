@@ -146,4 +146,46 @@ class PasskeyInboxTest {
         other.remove(id1)
         assertEquals(listOf(id2), passkeyInboxAt(dir).scan().entries.map { it.itemId })
     }
+
+    @Test
+    fun scanReadsAtMostTheEntryLimitAndCountsTheRest() {
+        val files = MemoryInboxFiles()
+        val inbox = PasskeyInbox(files, keys)
+        val item = newTestPasskey()
+        fun id(n: Int) = "00000000-0000-4000-8000-" + n.toString().padStart(12, '0')
+        inbox.put(vk, vault, id(1), item, 1)
+        val one = files.files.getValue(id(1) + ".json")
+        // 同じ中身を別の名前で置く(上限の確認には中身の形だけあればよい。開けるかは別のテスト)
+        for (n in 2..PasskeyInbox.MAX_ENTRIES + 5) files.files[id(n) + ".json"] = one.replace(id(1), id(n))
+        var reads = 0
+        val counting = object : PasskeyInboxFiles by files {
+            override fun read(name: String): String? = files.read(name).also { reads++ }
+        }
+        val scan = PasskeyInbox(counting, keys).scan()
+        assertEquals(PasskeyInbox.MAX_ENTRIES, scan.entries.size)
+        assertEquals(5, scan.unreadable, "上限を超えた分は残りに数える")
+        assertEquals(PasskeyInbox.MAX_ENTRIES, reads, "上限を超えた分は中身を読まない")
+        assertEquals(id(1), scan.entries.first().itemId)
+        // 取り込まれて減れば、次の回に残りが読まれる
+        for (n in 1..10) inbox.remove(id(n))
+        assertEquals(0, inbox.scan().unreadable)
+    }
+
+    @Test
+    fun oversizedFileIsNotReadIntoMemory() {
+        val dir = TestDirs.newTempDir()
+        val inbox = passkeyInboxAt(dir)
+        inbox.put(vk, vault, id1, newTestPasskey(), 100)
+        inbox.put(vk, vault, id2, newTestPasskey(), 100)
+        assertEquals(2, inbox.scan().entries.size)
+        // 2 件目を、形は正しいまま(JSON の後ろに空白を足して)上限より大きくする。大きさで断るので、形が正しくても読まない
+        val path = "$dir/${PasskeyInbox.DIRECTORY_NAME}/$id2.json"
+        val padded = assertNotNull(gkx.app.wiring.readAppFile(path)) + " ".repeat(PasskeyInbox.MAX_FILE_BYTES.toInt())
+        gkx.app.wiring.writeAppFileAtomically(path, padded)
+        val scan = passkeyInboxAt(dir).scan()
+        assertEquals(listOf(id1), scan.entries.map { it.itemId })
+        assertEquals(1, scan.unreadable, "大きすぎるファイルは残りに数え、消さない")
+        assertEquals(padded.length.toLong(), gkx.app.wiring.appFileSize(path))
+        assertNull(gkx.app.wiring.appFileSize("$dir/none"))
+    }
 }

@@ -134,4 +134,63 @@ class PasskeyHandoffTest {
         d.clock.advanceBy(2000)
         assertTrue(d.session.checkAutoLock(), "期限どおりにロックされる")
     }
+
+    /**
+     * 共有の保管庫あて(鍵は持っている)と、中身がパスキーでないもの(鍵は合う)のエントリを置く。
+     * 規則に合わないパスキーは、正しい鍵の経路では封じられない(封じるときに検査される)ので、ここでは作れない。
+     */
+    private fun stageWhatTheAppWouldNotImport(): Set<String> {
+        val inbox = PasskeyInbox(files, d.keys)
+        val sharedVk = assertNotNull(d.session.vaultKeyFrom(d.db, SHARED))
+        inbox.put(sharedVk, SHARED, uuid(11), newTestPasskey("shared.example"), 100)
+        val personalVk = assertNotNull(d.session.vaultKeyFrom(d.db, d.personalVault))
+        val login = gkx.domain.LoginItem("ログイン", "u", "p", "https://login.example", "")
+        files.files[uuid(12) + ".json"] = sealedEntry(personalVk, d.personalVault, uuid(12), login)
+        // 規則に合わないパスキーは封じる時点で断られる
+        val valid = newTestPasskey("invalid.example")
+        val invalid = PasskeyItem("", valid.relyingParty, valid.username, null, valid.userHandle, valid.credentialId, valid.privateKey, null)
+        assertFailsWith<IllegalArgumentException> { inbox.put(personalVk, d.personalVault, uuid(13), invalid, 100) }
+        return setOf(uuid(11) + ".json", uuid(12) + ".json")
+    }
+
+    /** 受け渡し領域のファイルの形で、任意のアイテムを封じる(パスキーでない中身を置くため)。 */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    private fun sealedEntry(vk: gkx.domain.VaultKey, vaultId: String, itemId: String, content: gkx.domain.ItemContent): String {
+        val sealed = d.keys.sealItem(vk, vaultId, itemId, 1, content)
+        val blob = kotlin.io.encoding.Base64.encode(sealed.blob)
+        return """{"v":1,"vault_id":"$vaultId","item_id":"$itemId","version":1,"schema_ver":${sealed.schemaVer},"blob_b64":"$blob","created_at":100}"""
+    }
+
+    @Test
+    fun pendingReturnsOnlyWhatImportWouldTake() {
+        val leftovers = stageWhatTheAppWouldNotImport()
+        // 本体が取り込まないものは、拡張にも見せない(見せると、同期されないまま使えるパスキーになる)
+        assertTrue(handoff.pending().isEmpty())
+        val (_, good) = handoff.stage(newTestPasskey("good.example"))
+        assertEquals(listOf(good), handoff.pending().map { it.itemId })
+        assertEquals(PendingPasskeyImport(1, 2), handoff.importAll())
+        assertEquals(leftovers, files.files.keys, "取り込まないものは消さずに残す")
+        assertTrue(handoff.pending().isEmpty())
+        assertEquals(listOf("good.example"), d.repo.list().map { (it.content as PasskeyItem).relyingParty })
+    }
+
+    @Test
+    fun wipingOnFailureZeroesWhatWasOpenedAndRethrows() {
+        val a = PendingPasskey(d.personalVault, uuid(21), newTestPasskey("a.example"))
+        val b = PendingPasskey(d.personalVault, uuid(22), newTestPasskey("b.example"))
+        val opened = ArrayList<PendingPasskey>()
+        val thrown = assertFailsWith<IllegalStateException> {
+            wipingOnFailure(opened) {
+                opened += a
+                opened += b
+                error("途中で失敗")
+            }
+        }
+        assertEquals("途中で失敗", thrown.message)
+        assertTrue(a.item.privateKey.all { it == 0.toByte() } && b.item.privateKey.all { it == 0.toByte() }, "開いた秘密鍵を残さない")
+        // 例外が無ければ触らない(呼び出し側が使ってからゼロ化する)
+        val c = PendingPasskey(d.personalVault, uuid(23), newTestPasskey("c.example"))
+        wipingOnFailure(listOf(c)) { }
+        assertTrue(c.item.privateKey.any { it != 0.toByte() })
+    }
 }

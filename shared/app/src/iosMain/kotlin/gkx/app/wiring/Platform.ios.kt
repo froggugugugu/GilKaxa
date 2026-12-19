@@ -6,6 +6,8 @@ import gkx.app.device.DeviceKeyVault
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSFileSize
+import platform.Foundation.NSNumber
 import platform.Foundation.NSString
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.create
@@ -27,8 +29,11 @@ internal actual fun readAppFile(path: String): String? = NSString.stringWithCont
 
 internal actual fun writeAppFileAtomically(path: String, text: String) {
     val ok = NSString.create(string = text).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
-    check(ok) { "接続情報を保存できない" }
+    check(ok) { "ファイルを保存できない" }
 }
+
+internal actual fun appFileSize(path: String): Long? =
+    (NSFileManager.defaultManager.attributesOfItemAtPath(path, null)?.get(NSFileSize) as? NSNumber)?.longLongValue
 
 internal actual fun listAppFiles(directory: String): List<String> =
     NSFileManager.defaultManager.contentsOfDirectoryAtPath(directory, null)?.filterIsInstance<String>() ?: emptyList()

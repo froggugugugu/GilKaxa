@@ -4,6 +4,7 @@ import gkx.app.common.Percent
 import gkx.app.common.b64
 import gkx.app.passkey.PasskeyAuthenticator
 import gkx.crypto.KdfParams
+import gkx.crypto.Wipe
 import gkx.domain.PasskeyItem
 import gkx.sync.HttpRequestData
 import gkx.sync.HttpResponseData
@@ -98,12 +99,13 @@ class LoopbackServer(
      */
     fun stageSamplePasskey(vault: UnlockedVault, rpId: String, userName: String): String {
         val created = PasskeyAuthenticator.create(rpId)
+        val item = PasskeyItem(rpId, rpId, userName, null, userName.encodeToByteArray(), created.credentialId, created.privateKey, null)
         try {
-            val item = PasskeyItem(rpId, rpId, userName, null, userName.encodeToByteArray(), created.credentialId, created.privateKey, null)
             val (vaultId, itemId) = vault.stagePasskeyLikeTheExtension(item)
             return AutoFillIdentity.recordId(vaultId, itemId)
         } finally {
             created.wipe()
+            Wipe.wipe(item.privateKey) // PasskeyItem は鍵の写しを持つ
         }
     }
 

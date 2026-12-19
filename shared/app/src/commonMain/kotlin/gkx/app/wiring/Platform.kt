@@ -28,11 +28,14 @@ internal expect val callbackDispatcher: CoroutineDispatcher
  */
 internal expect val autoSyncDispatcher: CoroutineDispatcher?
 
-/** アプリのディレクトリ内の小さなテキストファイル(接続情報 [AccountRecord])を読む。無ければ null。 */
+/** アプリのディレクトリ内の小さなテキストファイル(接続情報 [AccountRecord]、パスキーの受け渡し領域)を読む。無ければ null。 */
 internal expect fun readAppFile(path: String): String?
 
 /** 一時ファイルに書いてから置き換える(途中で落ちても古い内容か新しい内容のどちらかが残る)。 */
 internal expect fun writeAppFileAtomically(path: String, text: String)
+
+/** ファイルの大きさ(バイト)。無い・分からなければ null。中身は読まない。 */
+internal expect fun appFileSize(path: String): Long?
 
 /** ディレクトリの中のファイル名(下の階層は見ない)。ディレクトリが無ければ空。 */
 internal expect fun listAppFiles(directory: String): List<String>
@@ -48,7 +51,12 @@ internal fun passkeyInboxAt(dataDirectory: String): PasskeyInbox {
     val directory = "$dataDirectory/${PasskeyInbox.DIRECTORY_NAME}"
     return PasskeyInbox(object : PasskeyInboxFiles {
         override fun list(): List<String> = listAppFiles(directory)
-        override fun read(name: String): String? = readAppFile("$directory/$name")
+        override fun read(name: String): String? {
+            val path = "$directory/$name"
+            // 中身をメモリに載せる前に大きさで断る
+            val size = appFileSize(path) ?: return null
+            return if (size > PasskeyInbox.MAX_FILE_BYTES) null else readAppFile(path)
+        }
         override fun write(name: String, text: String) {
             ensureAppDirectory(directory)
             writeAppFileAtomically("$directory/$name", text)

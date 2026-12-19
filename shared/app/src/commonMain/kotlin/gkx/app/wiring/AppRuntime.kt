@@ -30,6 +30,7 @@ import gkx.app.vault.ItemRepository
 import gkx.app.vault.ItemView
 import gkx.app.vault.NoPersonalVaultException
 import gkx.app.vault.PasskeyHandoff
+import gkx.app.vault.PasskeyImportStatus
 import gkx.app.vault.PasswordChangeReview
 import gkx.app.vault.PendingPasskeyImport
 import gkx.app.vault.PreRestoreVersion
@@ -603,8 +604,23 @@ class UnlockedVault internal constructor(
      * 解錠の直後と前面への復帰で自動的に呼ばれる。同じものを繰り返し取り込んでも増えない。開けないファイルは消さずに残し、
      * その数を [PendingPasskeyImport.remaining] で返す。個人保管庫がまだ無ければ [AppError.NoPersonalVault](何も消さない)。
      */
-    fun importPendingPasskeys(): AppResult<PendingPasskeyImport> = guarded { passkeyHandoff.importAll() }
-        .also { if (it is AppResult.Ok && it.value.imported > 0) autoSync?.requestSoon() }
+    fun importPendingPasskeys(): AppResult<PendingPasskeyImport> = guarded { passkeyHandoff.importAll() }.also {
+        when (it) {
+            is AppResult.Ok -> {
+                passkeyImportStatus = PasskeyImportStatus(it.value.remaining, failed = false)
+                if (it.value.imported > 0) autoSync?.requestSoon()
+            }
+            // ロック中は何もしていないので、前の状態のまま。それ以外の失敗は捨てずに残す(解錠・前面への復帰の呼び出しは戻り値を見ない)
+            is AppResult.Err -> if (it.error != AppError.Locked) passkeyImportStatus = passkeyImportStatus.copy(failed = true)
+        }
+    }
+
+    /**
+     * 直近の [importPendingPasskeys] のあとに受け渡し領域に残っているものの状態。まだ取り込みを試していなければ [PasskeyImportStatus.NONE]。
+     * 画面は [PasskeyImportStatus.needsAttention] のときに「取り込めていないパスキーがある」と知らせる(中身は読めないので件数だけ)。
+     */
+    var passkeyImportStatus: PasskeyImportStatus = PasskeyImportStatus.NONE
+        private set
 
     /** 拡張と同じ手順で、受け渡し領域にパスキーを 1 件置く(保管庫には書かない)。[LoopbackServer.stageSamplePasskey] 専用。 */
     internal fun stagePasskeyLikeTheExtension(item: PasskeyItem): Pair<String, String> = passkeyHandoff.stage(item)

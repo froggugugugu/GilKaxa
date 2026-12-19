@@ -20,7 +20,7 @@ interface PasskeyInboxFiles {
     /** ディレクトリの中のファイル名。ディレクトリが無ければ空。 */
     fun list(): List<String>
 
-    /** 無い・読めないは null。 */
+    /** 無い・読めない・[PasskeyInbox.MAX_FILE_BYTES] より大きい(中身を読む前に大きさで断る)は null。 */
     fun read(name: String): String?
 
     /** 一時ファイルに書いてから置き換える。ディレクトリが無ければ作る。書けなければ例外。 */
@@ -42,7 +42,10 @@ class PasskeyInboxEntry internal constructor(
     override fun toString(): String = "PasskeyInboxEntry($vaultId/$itemId)"
 }
 
-/** 受け渡し領域を見た結果。[unreadable] は形が違って読めなかったファイルの数(消さずに残す)。 */
+/**
+ * 受け渡し領域を見た結果。[unreadable] は読まなかったファイルの数(形が違う・大きすぎる・[PasskeyInbox.MAX_ENTRIES] を超えた分。
+ * 消さずに残す)。
+ */
 class PasskeyInboxScan(val entries: List<PasskeyInboxEntry>, val unreadable: Int)
 
 /**
@@ -76,8 +79,13 @@ class PasskeyInbox(private val files: PasskeyInboxFiles, private val keys: KeyHi
     fun scan(): PasskeyInboxScan {
         val entries = ArrayList<PasskeyInboxEntry>()
         var unreadable = 0
+        var seen = 0
         for (name in files.list().sorted()) {
             if (!name.endsWith(SUFFIX)) continue
+            if (++seen > MAX_ENTRIES) {
+                unreadable++ // 上限を超えた分は中身を読まない(次の回に、取り込まれて減った後で読む)
+                continue
+            }
             val entry = parse(name)
             if (entry == null) unreadable++ else entries += entry
         }
@@ -116,6 +124,18 @@ class PasskeyInbox(private val files: PasskeyInboxFiles, private val keys: KeyHi
     companion object {
         /** 置き場のディレクトリ名(端末のデータのディレクトリの下)。 */
         const val DIRECTORY_NAME: String = "passkey-inbox"
+
+        /**
+         * 1 回に読むファイルの数の上限。置くのは利用者の承認つきの登録だけで、本体が解錠するたびに空になるので、普通は数件。
+         * 上限は、置き場に大量のファイルを置かれても解錠と拡張の起動が止まらないようにするため(超えた分は取り込まれて減った次の回に読む)。
+         */
+        const val MAX_ENTRIES: Int = 100
+
+        /**
+         * 1 ファイルの大きさの上限(バイト)。中身を読む前に確かめる。パスキー 1 件は Base64 と JSON の枠を入れても 2 KiB に満たず、
+         * 規則いっぱいの長さの値でも [MAX_BLOB] の Base64(約 86 KiB)を超えない。それより大きいファイルはメモリに載せない。
+         */
+        const val MAX_FILE_BYTES: Long = 128 * 1024
 
         private const val SUFFIX = ".json"
         private const val FORMAT_VERSION = 1L

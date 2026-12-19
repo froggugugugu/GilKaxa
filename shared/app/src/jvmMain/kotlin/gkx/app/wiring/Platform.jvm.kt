@@ -26,6 +26,8 @@ internal actual fun writeAppFileAtomically(path: String, text: String) {
     Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
 }
 
+internal actual fun appFileSize(path: String): Long? = File(path).takeIf { it.isFile }?.length()
+
 internal actual fun listAppFiles(directory: String): List<String> =
     File(directory).listFiles()?.filter { it.isFile }?.map { it.name } ?: emptyList()
 

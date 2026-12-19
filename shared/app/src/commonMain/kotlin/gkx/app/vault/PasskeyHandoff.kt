@@ -1,9 +1,11 @@
 package gkx.app.vault
 
 import gkx.app.passkey.PasskeyInbox
+import gkx.app.passkey.PasskeyInboxEntry
 import gkx.crypto.Wipe
 import gkx.domain.ItemSchema
 import gkx.domain.PasskeyItem
+import gkx.domain.VaultKey
 import gkx.platform.Clock
 import gkx.storage.LocalDb
 
@@ -14,9 +16,23 @@ class PendingPasskey(val vaultId: String, val itemId: String, val item: PasskeyI
 
 /**
  * 取り込みの結果。[imported] は保管庫のアイテムにした数、[remaining] は受け渡し領域に残した数
- * (形が違う・鍵が合わない・この端末の個人保管庫のものでない。消さない)。
+ * (形が違う・大きすぎる・鍵が合わない・この端末の個人保管庫のものでない・規則に合わない・件数の上限を超えた。消さない)。
  */
 data class PendingPasskeyImport(val imported: Int, val remaining: Int)
+
+/**
+ * 直近の取り込みのあとに、受け渡し領域に残っているものの状態(画面が「取り込めていないパスキーがある」と知らせるため)。
+ * [remaining] は残っているファイルの数(取り込めないもの。その端末にしか無く、同期されない)。[failed] は取り込み自体が
+ * できなかった(個人保管庫がまだ無い・その鍵が開けない・置き場が読めない)。件数とフラグだけで、中身は持たない。
+ */
+data class PasskeyImportStatus(val remaining: Int, val failed: Boolean) {
+    /** 利用者に知らせることがあるか。 */
+    val needsAttention: Boolean get() = remaining > 0 || failed
+
+    companion object {
+        val NONE = PasskeyImportStatus(0, false)
+    }
+}
 
 /**
  * 拡張で作ったパスキーの受け渡し(ADR-018 (f))。
@@ -51,17 +67,43 @@ class PasskeyHandoff(
     }
 
     /**
-     * 受け渡し領域にあって開けるもの(アイテム ID 順)。すでに保管庫にあるアイテム ID のもの(取り込みは済んだがファイルが残った)は含めない。
-     * 開けないものは黙って飛ばす(消さない)。
+     * 受け渡し領域の 1 件を「この端末の個人保管庫へ取り込めるパスキー」として開く。取り込めないものは null。
+     * 拡張が候補に出す([pending])のも、本体が保管庫へ入れる([importAll])のも、ここを通ったものだけにする
+     * (条件が食い違うと「本体は取り込まないのに拡張では使えるパスキー」ができ、同期されないまま端末と一緒に失われる)。
+     * 条件: 個人保管庫あて・個人保管庫の鍵で開ける・中身がパスキー・[ItemSchema.validate] に通る。
+     */
+    private fun openImportable(entry: PasskeyInboxEntry, personalVaultId: String, vk: VaultKey): PasskeyItem? {
+        if (entry.vaultId != personalVaultId) return null
+        val item = inbox.open(vk, entry) ?: return null
+        if (ItemSchema.validate(item).isNotEmpty()) {
+            Wipe.wipe(item.privateKey)
+            return null
+        }
+        return item
+    }
+
+    /**
+     * 受け渡し領域にあって、まだ保管庫のアイテムになっていないパスキー(アイテム ID 順)。[importAll] が取り込めるものだけを返す。
+     * すでに保管庫にあるアイテム ID のもの(取り込みは済んだがファイルが残った)は含めない。取り込めないものは黙って飛ばす(消さない)。
+     * 個人保管庫がまだ無い・その鍵が開けないときは空。途中で例外が出たら、それまでに開いた秘密鍵をゼロ化してから投げ直す。
      */
     fun pending(): List<PendingPasskey> {
         session.ensureUnlocked()
+        val entries = inbox.scan().entries
+        if (entries.isEmpty()) return emptyList()
+        val vaultId = try {
+            items.personalVaultId()
+        } catch (e: NoPersonalVaultException) {
+            return emptyList()
+        }
+        val vk = session.vaultKeyFrom(db, vaultId) ?: return emptyList()
         val out = ArrayList<PendingPasskey>()
-        for (e in inbox.scan().entries) {
-            val vk = session.vaultKeyFrom(db, e.vaultId) ?: continue
-            if (db.itemHistory(e.vaultId, e.itemId).isNotEmpty()) continue
-            val item = inbox.open(vk, e) ?: continue
-            out += PendingPasskey(e.vaultId, e.itemId, item)
+        wipingOnFailure(out) {
+            for (e in entries) {
+                if (db.itemHistory(e.vaultId, e.itemId).isNotEmpty()) continue
+                val item = openImportable(e, vaultId, vk) ?: continue
+                out += PendingPasskey(e.vaultId, e.itemId, item)
+            }
         }
         return out
     }
@@ -80,16 +122,12 @@ class PasskeyHandoff(
         var imported = 0
         var remaining = scan.unreadable
         for (e in scan.entries) {
-            val item = if (e.vaultId == vaultId) inbox.open(vk, e) else null
+            val item = openImportable(e, vaultId, vk)
             if (item == null) {
                 remaining++
                 continue
             }
             try {
-                if (ItemSchema.validate(item).isNotEmpty()) {
-                    remaining++
-                    continue
-                }
                 if (items.createWithId(vaultId, e.itemId, item)) imported++
                 inbox.remove(e.itemId)
             } finally {
@@ -97,5 +135,15 @@ class PasskeyHandoff(
             }
         }
         return PendingPasskeyImport(imported, remaining)
+    }
+}
+
+/** [block] が例外で終わったら、それまでに [opened] に入った秘密鍵をゼロ化してから投げ直す(開いた鍵を例外の経路に残さない)。 */
+internal inline fun wipingOnFailure(opened: List<PendingPasskey>, block: () -> Unit) {
+    try {
+        block()
+    } catch (e: Throwable) {
+        for (p in opened) Wipe.wipe(p.item.privateKey)
+        throw e
     }
 }

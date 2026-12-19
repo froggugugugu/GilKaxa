@@ -265,7 +265,7 @@ class AutoFillSession internal constructor(
     /**
      * [rpId] のパスキーの候補(保管庫のアイテムと、受け渡し領域にあってまだ取り込まれていないもの)。名前・ユーザー名順。
      * サイトの照合は RP ID の文字列の完全一致だけ(下位ドメインも別のサイト。URL の照合は使わない)。
-     * [allowedCredentialIds] が空でなければ、そのクレデンシャル ID のものだけ。閉じた後は空。
+     * [allowedCredentialIds] が空でなければ、そのクレデンシャル ID のものだけ。閉じた後・DB や置き場が読めないときは空。例外は投げない。
      */
     fun passkeyCandidates(rpId: String, allowedCredentialIds: List<ByteArray>): List<PasskeyCandidate> = withPasskeys(emptyList()) { all ->
         all.filter { p ->
@@ -277,15 +277,15 @@ class AutoFillSession internal constructor(
     /**
      * 選ばれたパスキーで署名して、認証応答を作る。**生体で本人確認した直後にだけ呼ぶ**(応答は本人確認済みを申告する)。
      * [rpId] は OS が渡した値をそのまま渡す。パスキーのサイトと完全一致しなければ署名しない。
-     * 無い・サイトが違う・[clientDataHash] が 32 バイトでない・鍵として使えない・閉じた後は null。
+     * 無い・サイトが違う・[clientDataHash] が 32 バイトでない・鍵として使えない・閉じた後・DB が読めないは null。例外は投げない。
      */
     fun passkeyAssertion(recordId: String, rpId: String, clientDataHash: ByteArray): PasskeyAssertionResult? = withPasskeys(null) { all ->
         val p = all.firstOrNull { it.recordId == recordId && it.item.relyingParty == rpId } ?: return@withPasskeys null
         try {
             val a = PasskeyAuthenticator.assertion(rpId, p.item.privateKey, clientDataHash)
             PasskeyAssertionResult(p.item.userHandle.copyOf(), p.item.credentialId.copyOf(), a.authenticatorData, a.signature)
-        } catch (e: IllegalArgumentException) {
-            null
+        } catch (e: Exception) {
+            null // 入力の形が違う・鍵として使えない・OS の署名が失敗した。Swift の境界へ例外を出さない(拡張が落ちる)
         }
     }
 
@@ -293,7 +293,7 @@ class AutoFillSession internal constructor(
      * 新しいパスキーを作って受け渡し領域に置き、登録応答を返す。**生体で本人確認し、利用者が保存を承認した直後にだけ呼ぶ**。
      * 保存先は個人保管庫(本体が次に解錠したときにアイテムになる)。名前は [rpId]。[rpId]・[userName]・[userHandle] は OS が渡した値をそのまま渡す。
      * [excludedCredentialIds] のどれかを [rpId] のパスキーとしてすでに持っていれば作らない。受け渡し領域に書き終えてから戻るので、
-     * [PasskeyRegistrationOutcome.Registered] 以外のときはサイトへ何も返さないこと。秘密鍵は戻り値に入らない。
+     * [PasskeyRegistrationOutcome.Registered] 以外のときはサイトへ何も返さないこと。秘密鍵は戻り値に入らない。例外は投げない。
      *
      * 【未解決】無効化された端末・承認待ちの端末でも登録できる。その状態は同期のメモリの中にしか無く、拡張は端末の DB から読めないため
      * (T119 の Q9)。無効化された端末で作ったパスキーは、その端末の受け渡し領域と保管庫にだけ残り、サーバーへは送られない。
@@ -306,8 +306,8 @@ class AutoFillSession internal constructor(
         if (excluded) return PasskeyRegistrationOutcome.Excluded
         val created = try {
             PasskeyAuthenticator.create(rpId)
-        } catch (e: IllegalArgumentException) {
-            return PasskeyRegistrationOutcome.Failed
+        } catch (e: Exception) {
+            return PasskeyRegistrationOutcome.Failed // サイトの名前が規則に合わない・OS が鍵を作れなかった
         }
         val item = PasskeyItem(rpId, rpId, userName, null, userHandle, created.credentialId, created.privateKey, clock.nowEpochMillis() / 1000)
         try {
@@ -344,7 +344,8 @@ class AutoFillSession internal constructor(
             }
             for (p in passkeyHandoff.pending()) all += StoredPasskey(AutoFillIdentity.recordId(p.vaultId, p.itemId), p.item)
             return block(all)
-        } catch (e: SessionLockedException) {
+        } catch (e: Exception) {
+            // 閉じた後・DB が読めない・置き場が読めない。どれも「無い」として返す(Kotlin/Native では、外へ出た例外で拡張が落ちる)
             return fallback
         } finally {
             for (p in all) Wipe.wipe(p.item.privateKey)

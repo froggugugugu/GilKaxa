@@ -16,6 +16,7 @@ import gkx.app.passkey.PasskeyInbox
 import gkx.app.passkey.newTestPasskey
 import gkx.app.vault.Device
 import gkx.app.vault.PasskeyHandoff
+import gkx.app.vault.PasskeyImportStatus
 import gkx.app.vault.PendingPasskeyImport
 import gkx.app.vault.M_A
 import gkx.app.vault.MockServer
@@ -259,7 +260,9 @@ class SwiftBridgeApiTest {
         val d = Device(M_A, MockServer(), KeyHierarchy().newVaultKey())
         val inbox = MemoryInboxFiles()
         val v = vaultOf(d, inbox)
+        assertEquals(PasskeyImportStatus.NONE, v.passkeyImportStatus, "取り込みを試す前")
         assertEquals(PendingPasskeyImport(0, 0), assertIs<AppResult.Ok<PendingPasskeyImport>>(v.importPendingPasskeys()).value)
+        assertFalse(v.passkeyImportStatus.needsAttention)
         assertTrue(v.passkeyIdentities().isEmpty())
 
         // 拡張に相当する側が 2 件置く(同じ置き場・同じ鍵)
@@ -272,6 +275,9 @@ class SwiftBridgeApiTest {
 
         assertEquals(PendingPasskeyImport(2, 1), assertIs<AppResult.Ok<PendingPasskeyImport>>(v.importPendingPasskeys()).value)
         assertEquals(setOf("broken.json"), inbox.files.keys)
+        // 取り込めずに残った件数を捨てない(画面が知らせる)
+        assertEquals(PasskeyImportStatus(remaining = 1, failed = false), v.passkeyImportStatus)
+        assertTrue(v.passkeyImportStatus.needsAttention)
         assertEquals(2, d.db.outbox.size())
         val identities = v.passkeyIdentities()
         assertEquals(listOf("a.example", "b.example"), identities.map { it.relyingParty }.sorted())
@@ -289,6 +295,7 @@ class SwiftBridgeApiTest {
         extension.stage(newTestPasskey("c.example"))
         v.lock()
         assertIs<AppError.Locked>(assertIs<AppResult.Err>(v.importPendingPasskeys()).error)
+        assertEquals(PasskeyImportStatus(1, false), v.passkeyImportStatus, "ロック中は何もしていないので、前の状態のまま")
         assertTrue(v.passkeyIdentities().isEmpty())
         assertEquals(2, inbox.files.size)
     }
@@ -299,7 +306,10 @@ class SwiftBridgeApiTest {
         val inbox = MemoryInboxFiles()
         PasskeyHandoff(owner.db, owner.session, owner.repo, PasskeyInbox(inbox, owner.keys), owner.clock).stage(newTestPasskey())
         val bare = Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), seeded = false)
-        assertIs<AppError.NoPersonalVault>(assertIs<AppResult.Err>(vaultOf(bare, inbox).importPendingPasskeys()).error)
+        val v = vaultOf(bare, inbox)
+        assertIs<AppError.NoPersonalVault>(assertIs<AppResult.Err>(v.importPendingPasskeys()).error)
+        assertEquals(PasskeyImportStatus(remaining = 0, failed = true), v.passkeyImportStatus, "取り込めなかったことを捨てない")
+        assertTrue(v.passkeyImportStatus.needsAttention)
         assertEquals(1, inbox.files.size)
     }
 
