@@ -15,6 +15,14 @@ private final class StubAutoFillVault: AutoFillVault {
     var codes: [String: String] = [:]
     func oneTimeCode(vaultId: String, itemId: String) -> String? { codes[vaultId + "/" + itemId] }
     func oneTimeCode(recordId: String) -> String? { codes[recordId] }
+    var passkeyList: [PasskeyCandidateModel] = []
+    var assertions: [String: PasskeyAssertionValue] = [:]
+    var askedPasskeys: [PasskeyRequest] = []
+    func passkeyCandidates(relyingParty: String, allowed: [Data]) -> [PasskeyCandidateModel] {
+        askedPasskeys.append(PasskeyRequest(relyingParty: relyingParty, clientDataHash: Data(), allowedCredentialIds: allowed))
+        return passkeyList
+    }
+    func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue? { assertions[recordId] }
     func close() { closed += 1 }
 }
 
@@ -157,6 +165,83 @@ final class AutoFillViewModelTests: XCTestCase {
     }
 }
 
+/// 拡張のパスキーの利用(T119。FR-017)。生体が通るまで候補も署名も出さない。
+@MainActor
+final class AutoFillPasskeyViewModelTests: XCTestCase {
+    private let request = PasskeyRequest(relyingParty: "example.com", clientDataHash: Data(repeating: 9, count: 32), allowedCredentialIds: [Data([1])])
+    private let p1 = PasskeyCandidateModel(recordId: "v/1", name: "example.com", username: "hanako", relyingParty: "example.com")
+    private let p2 = PasskeyCandidateModel(recordId: "v/2", name: "仕事用", username: "taro", relyingParty: "example.com")
+    private func assertion(_ id: UInt8) -> PasskeyAssertionValue {
+        PasskeyAssertionValue(userHandle: Data([id]), relyingParty: "example.com", signature: Data([0x30, id]), clientDataHash: Data(repeating: 9, count: 32), authenticatorData: Data([id]), credentialId: Data([id]))
+    }
+
+    func testListShowsPasskeysOfTheSiteNextToLoginsAndSelectionReturnsTheAssertion() async {
+        let vault = StubAutoFillVault()
+        vault.list = [AutoFillCandidateModel(vaultId: "v", itemId: "9", name: "銀行", username: "hanako", url: "https://example.com", matchesSite: true)]
+        vault.passkeyList = [p1, p2]
+        vault.assertions["v/1"] = assertion(1)
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        XCTAssertNil(m.select(passkey: p1), "生体が通る前は署名しない")
+        await m.unlock(sites: ["https://example.com"], passkey: request)
+        XCTAssertEqual(m.state, .list)
+        XCTAssertEqual(vault.askedPasskeys.map(\.relyingParty), ["example.com"], "サイトは OS が渡した RP ID のまま")
+        XCTAssertEqual(vault.askedPasskeys.first?.allowedCredentialIds, [Data([1])])
+        XCTAssertEqual(m.passkeys, [p1, p2])
+        XCTAssertEqual(m.matching.map(\.name), ["銀行"], "ログインも並ぶ")
+        XCTAssertEqual(m.select(passkey: p1), .passkeyAssertion(assertion(1)))
+        XCTAssertNil(m.select(passkey: p2), "署名できないパスキーは何も返さない")
+        m.query = "仕事"
+        XCTAssertEqual(m.filteredPasskeys, [p2])
+        m.query = "EXAMPLE hanako"
+        XCTAssertEqual(m.filteredPasskeys, [p1])
+        m.close()
+        XCTAssertTrue(m.passkeys.isEmpty)
+        XCTAssertNil(m.select(passkey: p1), "閉じた後は署名しない")
+    }
+
+    func testWithoutAPasskeyRequestNoPasskeysAreListed() async {
+        let vault = StubAutoFillVault()
+        vault.passkeyList = [p1]
+        vault.assertions["v/1"] = assertion(1)
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        await m.unlock(sites: ["https://example.com"])
+        XCTAssertTrue(m.passkeys.isEmpty)
+        XCTAssertTrue(vault.askedPasskeys.isEmpty)
+        XCTAssertNil(m.select(passkey: p1))
+    }
+
+    func testProvidePasskeyNeedsBiometricsAndReturnsOnlyTheRequestedAssertion() async {
+        let vault = StubAutoFillVault()
+        vault.list = [AutoFillCandidateModel(vaultId: "v", itemId: "9", name: "銀行", username: "hanako", url: "https://example.com", matchesSite: true)]
+        vault.passkeyList = [p1]
+        vault.assertions["v/1"] = assertion(1)
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        let out = await m.providePasskey(recordId: "v/1", request: request)
+        XCTAssertEqual(out, .passkeyAssertion(assertion(1)))
+        XCTAssertTrue(m.candidates.isEmpty, "パスキーの依頼にログインは並べない")
+        XCTAssertNil(m.select(vault.list[0]))
+
+        // 見つからない(削除された候補など)・識別子が無い: 何も返さず、そのサイトのパスキーの一覧へ
+        for missing in ["v/404", nil] as [String?] {
+            let m2 = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+            let none = await m2.providePasskey(recordId: missing, request: request)
+            XCTAssertNil(none)
+            XCTAssertEqual(m2.state, .list)
+            XCTAssertEqual(m2.passkeys, [p1])
+            XCTAssertEqual(m2.select(passkey: p1), .passkeyAssertion(assertion(1)))
+        }
+
+        // 生体が通らない・開けない: 署名に届かない
+        for (result, state) in [(AutoFillUnlockResult.failed, AutoFillViewModel.State.retry), (.cancelled, .retry), (.needsApp, .needsApp)] {
+            let m3 = AutoFillViewModel(backend: StubAutoFillBackend(result))
+            let none = await m3.providePasskey(recordId: "v/1", request: request)
+            XCTAssertNil(none)
+            XCTAssertEqual(m3.state, state)
+            XCTAssertTrue(m3.passkeys.isEmpty)
+        }
+    }
+}
+
 /// 拡張の本番の口を、本物の保管庫(Loopback で導入した置き場)と差し替えた生体の口で通す。
 @MainActor
 final class KotlinAutoFillBackendTests: XCTestCase {
@@ -208,6 +293,9 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         XCTAssertEqual(vault.credentialIdentities.map(\.site).sorted(), ["https://bank.example/login", "https://shop.example"])
         let record = try XCTUnwrap(vault.credentialIdentities.first { $0.site.contains("bank") }?.recordId)
         XCTAssertTrue(record.hasSuffix("/" + bankId))
+        // パスキー(T119): 拡張が登録したのと同じ状態(受け渡し領域に 1 件。保管庫にはまだ無い)を作っておく
+        let staged = server.stageSamplePasskey(vault: vault, rpId: "example.com", userName: "hanako")
+        XCTAssertTrue(vault.passkeyCredentialIdentities.isEmpty, "取り込むまでは保管庫に無い")
         runtime.close()
         XCTAssertEqual(store.items.count, 1, "生体の口に預かっている")
 
@@ -223,6 +311,28 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         XCTAssertNil(opened.value(recordId: "x"))
         opened.close()
         XCTAssertNil(opened.value(recordId: record), "閉じた後は値を返さない")
+
+        // パスキー(T119): 受け渡し領域に置いたばかりのもの(本体がまだ取り込んでいない)を、拡張が候補に出して署名できる
+        let hash = Data(repeating: 9, count: 32)
+        guard case .unlocked(let forPasskey) = await backend.unlock() else { return XCTFail("生体が通れば開く") }
+        let passkeys = forPasskey.passkeyCandidates(relyingParty: "example.com", allowed: [])
+        XCTAssertEqual(passkeys, [PasskeyCandidateModel(recordId: staged, name: "example.com", username: "hanako", relyingParty: "example.com")])
+        XCTAssertTrue(forPasskey.passkeyCandidates(relyingParty: "login.example.com", allowed: []).isEmpty, "サイトは完全一致だけ")
+        XCTAssertTrue(forPasskey.passkeyCandidates(relyingParty: "example.com", allowed: [Data([1, 2, 3])]).isEmpty, "許可の一覧に無い")
+        let request = PasskeyRequest(relyingParty: "example.com", clientDataHash: hash)
+        let assertion = try XCTUnwrap(forPasskey.passkeyAssertion(recordId: staged, request: request))
+        XCTAssertEqual(assertion.authenticatorData.count, 37)
+        XCTAssertEqual(assertion.authenticatorData[32], 0x1D, "本人確認済み・同期できるパスキー")
+        XCTAssertEqual(assertion.signature.first, 0x30, "DER の署名")
+        XCTAssertEqual(assertion.userHandle, Data("hanako".utf8))
+        XCTAssertEqual(assertion.credentialId.count, 32)
+        XCTAssertEqual(assertion.clientDataHash, hash)
+        XCTAssertEqual(assertion.relyingParty, "example.com")
+        XCTAssertEqual(forPasskey.passkeyCandidates(relyingParty: "example.com", allowed: [assertion.credentialId]).count, 1)
+        XCTAssertNil(forPasskey.passkeyAssertion(recordId: staged, request: PasskeyRequest(relyingParty: "evil.example", clientDataHash: hash)), "別のサイトには署名しない")
+        XCTAssertNil(forPasskey.passkeyAssertion(recordId: record, request: request), "ログインはパスキーではない")
+        forPasskey.close()
+        XCTAssertNil(forPasskey.passkeyAssertion(recordId: staged, request: request), "閉じた後は署名しない")
 
         // 生体の失敗・取り消し・未登録・無効化: 値に届かない
         auth.result = .failed

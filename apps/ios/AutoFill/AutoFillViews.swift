@@ -9,6 +9,8 @@ struct AutoFillRootView: View {
     let recordId: String?
     /// 何を求められているか(パスワードか、ワンタイムコードか)。
     var kind: AutoFillKind = .password
+    /// サイトがパスキーを求めているときの依頼(求めていなければ nil)。
+    var passkey: PasskeyRequest?
     let onFill: (AutoFillOutput) -> Void
     let onCancel: () -> Void
 
@@ -27,11 +29,14 @@ struct AutoFillRootView: View {
     }
 
     private func start() async {
-        if let recordId {
+        if kind == .passkey, let passkey {
+            // パスキーの候補から来た: 見つかればそのまま署名して返す。見つからなければそのサイトのパスキーの一覧を見せる
+            if let value = await model.providePasskey(recordId: recordId, request: passkey) { onFill(value) }
+        } else if let recordId {
             // 選ばれた 1 件が見つかればそのまま入力する。見つからなければ(削除された候補など)一覧を見せる
             if let value = await model.provide(recordId: recordId, sites: sites, kind: kind) { onFill(value) }
         } else {
-            await model.unlock(sites: sites, kind: kind)
+            await model.unlock(sites: sites, kind: kind, passkey: passkey)
         }
     }
 
@@ -58,7 +63,16 @@ struct AutoFillRootView: View {
 
     private var list: some View {
         List {
-            if model.filtered.isEmpty {
+            if !model.filteredPasskeys.isEmpty {
+                Section("このサイトのパスキー") { passkeyRows(model.filteredPasskeys) }
+            }
+            if kind == .passkey {
+                if model.filteredPasskeys.isEmpty {
+                    Text(model.passkeys.isEmpty ? "このサイトのパスキーがありません" : "一致するパスキーがありません")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("autofill.empty")
+                }
+            } else if model.filtered.isEmpty {
                 Text(model.candidates.isEmpty ? (kind == .oneTimeCode ? "ワンタイムコードを設定したログインがありません" : "ログインがありません") : "一致するログインがありません")
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("autofill.empty")
@@ -77,6 +91,26 @@ struct AutoFillRootView: View {
             #endif
         }
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "名前・ユーザー名・URL")
+    }
+
+    private func passkeyRows(_ items: [PasskeyCandidateModel]) -> some View {
+        ForEach(items) { c in
+            Button {
+                if let value = model.select(passkey: c) { onFill(value) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.badge.key.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(c.name).font(.body).foregroundStyle(.primary)
+                        Text(c.username.isEmpty ? c.relyingParty : c.username).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("autofill.passkey.\(c.recordId)")
+        }
     }
 
     private func rows(_ items: [AutoFillCandidateModel]) -> some View {

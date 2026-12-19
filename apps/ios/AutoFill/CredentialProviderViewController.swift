@@ -13,6 +13,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         show(sites: serviceIdentifiers.map(\.identifier), recordId: nil)
     }
 
+    /// サイトがパスキーでのサインインを求めているときに、一覧を開いたとき(FR-017)。そのサイトのパスキーとログインを並べる。
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier], requestParameters: ASPasskeyCredentialRequestParameters) {
+        let passkey = PasskeyRequest(
+            relyingParty: requestParameters.relyingPartyIdentifier, clientDataHash: requestParameters.clientDataHash,
+            allowedCredentialIds: requestParameters.allowedCredentials
+        )
+        show(sites: serviceIdentifiers.map(\.identifier), recordId: nil, passkey: passkey)
+    }
+
     /// コードの欄で、キーボードの「パスワード」から一覧を開いたとき(iOS 18 以降。FR-016)。
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -26,6 +35,17 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// 上で「画面が要る」と答えた後に呼ばれる。生体が通ったら、選ばれた 1 件の値だけを返す。
     override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+        // パスキーの候補が選ばれたとき(FR-017)。サイト(RP ID)は OS が渡した値をそのまま使う
+        if credentialRequest.type == .passkeyAssertion {
+            guard let request = credentialRequest as? ASPasskeyCredentialRequest,
+                  let passkeyIdentity = request.credentialIdentity as? ASPasskeyCredentialIdentity
+            else { return extensionContext.cancelRequest(withError: ASExtensionError(.failed)) }
+            let passkey = PasskeyRequest(
+                relyingParty: passkeyIdentity.relyingPartyIdentifier, clientDataHash: request.clientDataHash,
+                allowedCredentialIds: [passkeyIdentity.credentialID]
+            )
+            return show(sites: [], recordId: passkeyIdentity.recordIdentifier, kind: .passkey, passkey: passkey)
+        }
         let identity = credentialRequest.credentialIdentity
         var kind = AutoFillKind.password
         if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode { kind = .oneTimeCode }
@@ -42,12 +62,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         model.close() // 鍵をゼロ化する
     }
 
-    private func show(sites: [String], recordId: String?, kind: AutoFillKind = .password) {
+    private func show(sites: [String], recordId: String?, kind: AutoFillKind = .password, passkey: PasskeyRequest? = nil) {
         #if DEBUG
         SpikeS4.Recorder.shared.begin() // S-4 の計測(`SpikeS4.swift`)
         #endif
         embed(AutoFillRootView(
-            model: model, sites: sites, recordId: recordId, kind: kind,
+            model: model, sites: sites, recordId: recordId, kind: kind, passkey: passkey,
             onFill: { [weak self] value in self?.complete(value) },
             onCancel: { [weak self] in self?.cancel() }
         ))
@@ -65,6 +85,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } else {
                 extensionContext.cancelRequest(withError: ASExtensionError(.failed))
             }
+        case .passkeyAssertion(let a):
+            extensionContext.completeAssertionRequest(using: ASPasskeyAssertionCredential(
+                userHandle: a.userHandle, relyingParty: a.relyingParty, signature: a.signature,
+                clientDataHash: a.clientDataHash, authenticatorData: a.authenticatorData, credentialID: a.credentialId
+            ), completionHandler: nil)
         }
     }
 

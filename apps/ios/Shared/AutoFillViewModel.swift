@@ -22,18 +22,49 @@ struct AutoFillValue: Equatable {
     let password: String
 }
 
+/// パスキーの候補の 1 件(Kotlin の `PasskeyCandidate` の写し。秘密は含まない。FR-017)。
+struct PasskeyCandidateModel: Identifiable, Equatable {
+    let recordId: String
+    let name: String
+    let username: String
+    let relyingParty: String
+    var id: String { recordId }
+}
+
+/// サイトがパスキーでのサインインを求めている、という依頼(OS が渡した値のまま。作り変えない)。
+struct PasskeyRequest: Equatable {
+    /// RP ID(URL ではない)。パスキーの照合は、この文字列の完全一致だけ(判断は Kotlin)。
+    let relyingParty: String
+    let clientDataHash: Data
+    /// 空でなければ、このクレデンシャル ID のパスキーだけ。
+    var allowedCredentialIds: [Data] = []
+}
+
+/// パスキーの認証応答(サイトへ返すもの)。秘密鍵は Kotlin の外へ出ない。
+struct PasskeyAssertionValue: Equatable {
+    let userHandle: Data
+    let relyingParty: String
+    let signature: Data
+    let clientDataHash: Data
+    let authenticatorData: Data
+    let credentialId: Data
+}
+
 /// 拡張が何を求められているか。
 enum AutoFillKind: Equatable {
     /// ユーザー名とパスワード。
     case password
     /// ワンタイムコード(コードの欄。iOS 18 以降)。
     case oneTimeCode
+    /// パスキーだけ(QuickType バーのパスキーの候補から来たとき。パスワードは返せない)。
+    case passkey
 }
 
 /// 拡張が OS に返すもの。
 enum AutoFillOutput: Equatable {
     case password(AutoFillValue)
     case oneTimeCode(String)
+    case passkeyAssertion(PasskeyAssertionValue)
 }
 
 /// 生体で開いた後の読み取り(Kotlin の `AutoFillSession`)。
@@ -44,6 +75,10 @@ protocol AutoFillVault: AnyObject {
     /// いまのワンタイムコード(計算は Kotlin)。設定が無ければ nil。
     func oneTimeCode(vaultId: String, itemId: String) -> String?
     func oneTimeCode(recordId: String) -> String?
+    /// サイト(RP ID)のパスキーの候補。`allowed` が空でなければ、そのクレデンシャル ID のものだけ。
+    func passkeyCandidates(relyingParty: String, allowed: [Data]) -> [PasskeyCandidateModel]
+    /// 選ばれたパスキーで署名した認証応答(署名は Kotlin)。無い・サイトが違うときは nil。生体が通った直後にだけ呼ぶ。
+    func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue?
     /// 本体が最後に同期できた時刻(まだ同期していなければ nil)。拡張は同期しない。
     var lastSyncedAt: Date? { get }
     func close()
@@ -78,6 +113,8 @@ final class AutoFillViewModel: ObservableObject {
 
     @Published private(set) var state: State = .locked
     @Published private(set) var candidates: [AutoFillCandidateModel] = []
+    /// 開いているサイトのパスキー(サイトがパスキーを求めているときだけ)。
+    @Published private(set) var passkeys: [PasskeyCandidateModel] = []
     @Published var query = ""
     /// 本体が最後に同期できた時刻(候補がいつの時点のものか)。
     @Published private(set) var lastSyncedAt: Date?
@@ -88,11 +125,13 @@ final class AutoFillViewModel: ObservableObject {
     private let backend: AutoFillBackend
     private var vault: AutoFillVault?
     private var unlocking = false
+    private var passkeyRequest: PasskeyRequest?
 
     init(backend: AutoFillBackend) { self.backend = backend }
 
     /// 一覧の入口: 生体で開いて、開いているサイトの候補を先頭に並べる。
-    func unlock(sites: [String], kind: AutoFillKind = .password) async {
+    /// `passkey` があれば(サイトがパスキーを求めていれば)、そのサイトのパスキーも並べる。
+    func unlock(sites: [String], kind: AutoFillKind = .password, passkey: PasskeyRequest? = nil) async {
         guard vault == nil, !unlocking else { return }
         unlocking = true
         defer { unlocking = false }
@@ -100,8 +139,13 @@ final class AutoFillViewModel: ObservableObject {
         switch await backend.unlock() {
         case .unlocked(let v):
             vault = v
-            let all = v.candidates(for: sites)
-            candidates = kind == .oneTimeCode ? all.filter(\.hasOneTimeCode) : all
+            passkeyRequest = passkey
+            passkeys = passkey.map { v.passkeyCandidates(relyingParty: $0.relyingParty, allowed: $0.allowedCredentialIds) } ?? []
+            switch kind {
+            case .password: candidates = v.candidates(for: sites)
+            case .oneTimeCode: candidates = v.candidates(for: sites).filter(\.hasOneTimeCode)
+            case .passkey: candidates = [] // パスキーの依頼にパスワードは返せない
+            }
             lastSyncedAt = v.lastSyncedAt
             state = .list
         case .needsApp: state = .needsApp
@@ -115,7 +159,22 @@ final class AutoFillViewModel: ObservableObject {
         switch kind {
         case .password: return vault?.value(vaultId: candidate.vaultId, itemId: candidate.itemId).map(AutoFillOutput.password)
         case .oneTimeCode: return vault?.oneTimeCode(vaultId: candidate.vaultId, itemId: candidate.itemId).map(AutoFillOutput.oneTimeCode)
+        case .passkey: return nil
         }
+    }
+
+    /// パスキーの候補を選んだとき。生体が通っていなければ nil。署名は Kotlin が行い、秘密鍵はここへ来ない。
+    func select(passkey candidate: PasskeyCandidateModel) -> AutoFillOutput? {
+        guard state == .list, let request = passkeyRequest else { return nil }
+        return vault?.passkeyAssertion(recordId: candidate.recordId, request: request).map(AutoFillOutput.passkeyAssertion)
+    }
+
+    /// QuickType バーのパスキーの候補が選ばれたとき: 生体で開いて、その 1 件で署名した認証応答だけを返す。
+    /// 開けないときは nil(`state` が理由)。見つからない・識別子が無いときは、そのサイトのパスキーの一覧へ。
+    func providePasskey(recordId: String?, request: PasskeyRequest) async -> AutoFillOutput? {
+        await unlock(sites: [], kind: .passkey, passkey: request)
+        guard state == .list, let recordId else { return nil }
+        return vault?.passkeyAssertion(recordId: recordId, request: request).map(AutoFillOutput.passkeyAssertion)
     }
 
     /// QuickType バーの候補が選ばれたとき: 生体で開いて、その 1 件の値だけを返す。開けない・見つからないときは nil
@@ -126,6 +185,7 @@ final class AutoFillViewModel: ObservableObject {
         switch kind {
         case .password: return vault?.value(recordId: recordId).map(AutoFillOutput.password)
         case .oneTimeCode: return vault?.oneTimeCode(recordId: recordId).map(AutoFillOutput.oneTimeCode)
+        case .passkey: return nil
         }
     }
 
@@ -136,6 +196,17 @@ final class AutoFillViewModel: ObservableObject {
         return candidates.filter { c in
             tokens.allSatisfy { t in
                 [c.name, c.username, c.url].contains { $0.range(of: t, options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]) != nil }
+            }
+        }
+    }
+
+    /// 検索で絞ったパスキー(名前・ユーザー名・サイト)。
+    var filteredPasskeys: [PasskeyCandidateModel] {
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        if tokens.isEmpty { return passkeys }
+        return passkeys.filter { c in
+            tokens.allSatisfy { t in
+                [c.name, c.username, c.relyingParty].contains { $0.range(of: t, options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]) != nil }
             }
         }
     }
@@ -158,6 +229,8 @@ final class AutoFillViewModel: ObservableObject {
         vault?.close()
         vault = nil
         candidates = []
+        passkeys = []
+        passkeyRequest = nil
         if state == .list { state = .locked }
     }
 }

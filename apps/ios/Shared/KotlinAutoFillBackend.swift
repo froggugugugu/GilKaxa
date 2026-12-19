@@ -95,6 +95,22 @@ final class KotlinAutoFillVault: AutoFillVault {
 
     func oneTimeCode(recordId: String) -> String? { session.oneTimeCode(recordId: recordId) }
 
+    func passkeyCandidates(relyingParty: String, allowed: [Data]) -> [PasskeyCandidateModel] {
+        session.passkeyCandidates(rpId: relyingParty, allowedCredentialIds: allowed.map { KotlinByteArray(data: $0) }).map {
+            PasskeyCandidateModel(recordId: $0.recordId, name: $0.name, username: $0.username, relyingParty: $0.relyingParty)
+        }
+    }
+
+    func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue? {
+        // サイト(RP ID)と clientDataHash は OS が渡した値のまま Kotlin へ渡す。署名は Kotlin が行う
+        session.passkeyAssertion(recordId: recordId, rpId: request.relyingParty, clientDataHash: KotlinByteArray(data: request.clientDataHash)).map {
+            PasskeyAssertionValue(
+                userHandle: $0.userHandle.toData(), relyingParty: request.relyingParty, signature: $0.signature.toData(),
+                clientDataHash: request.clientDataHash, authenticatorData: $0.authenticatorData.toData(), credentialId: $0.credentialId.toData()
+            )
+        }
+    }
+
     var lastSyncedAt: Date? {
         reader.lastSyncedAtMillis.map { Date(timeIntervalSince1970: TimeInterval($0.int64Value) / 1000) }
     }
