@@ -336,6 +336,18 @@ struct LoopbackPanel {
         app.buttons["debug.loopback.close"].waitForDisappearance()
     }
 
+    /// 自動入力拡張がパスキーを登録したのと同じ状態を作る(受け渡し領域に合成の 1 件を置く)。`<件数>:<識別子>` を返す。
+    func stageSamplePasskey() -> String {
+        var staged = ""
+        with { _ in
+            app.buttons["debug.loopback.stagePasskey"].tapVisible(in: app)
+            let text = app.staticTexts["debug.loopback.stagedPasskey"]
+            text.waitForLabel("CONTAINS", "/")
+            staged = text.label.replacingOccurrences(of: "stagedPasskey=", with: "")
+        }
+        return staged
+    }
+
     /// パネルを開いて操作し、閉じる。
     func with(_ body: (LoopbackPanel) -> Void) {
         open()

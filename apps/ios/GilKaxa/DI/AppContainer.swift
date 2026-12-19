@@ -148,7 +148,7 @@ final class AppContainer: ObservableObject, SessionLocker {
             identityWatch = vault.watchSyncStatus { [weak self, weak vault] info in
                 MainActor.assumeIsolated {
                     guard let self, let vault, !vault.isLocked else { return }
-                    if SyncState(kotlin: info) == .deviceRevoked { self.identities.clear() } else { self.identities.update(vault.credentialIdentities) }
+                    if SyncState(kotlin: info) == .deviceRevoked { self.identities.clear() } else { self.identities.update(vault.credentialIdentities, passkeys: vault.passkeyCredentialIdentities) }
                 }
             }
         case is AppStateNotEnrolled, is AppStateDeviceKeyMissing:

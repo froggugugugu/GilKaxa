@@ -70,6 +70,18 @@ final class LoopbackHarness: ObservableObject {
     private var secondRuntime: AppRuntime?
     private var secondVault: UnlockedVault?
 
+    /// 置いた合成のパスキーの数と、最後に置いたものの識別子(`<件数>:<保管庫 ID/アイテム ID>`。解錠していなければ `locked`)。
+    @Published private(set) var stagedPasskey = ""
+    private var stagedPasskeys = 0
+
+    /// 自動入力拡張がパスキーを登録したのと同じ状態を作る(受け渡し領域に置くだけ。取り込むのは本体の解錠の直後・前面への復帰)。
+    func stageSamplePasskey(in vault: UnlockedVault?) {
+        guard let vault, !vault.isLocked else { stagedPasskey = "locked"; return }
+        stagedPasskeys += 1
+        let id = server.stageSamplePasskey(vault: vault, rpId: "passkey\(stagedPasskeys).example", userName: "hanako")
+        stagedPasskey = "\(stagedPasskeys):\(id)"
+    }
+
     func issueInvite(role: String) { lastInvite = server.issueInvite(role: role); refresh() }
 
     /// 主の端末(AppContainer)に接続の復帰を知らせる口。本物の端末では `NetworkMonitor`(経路の変化)が呼ぶ。
@@ -196,6 +208,7 @@ struct SampleImportSource: ImportSource {
 private struct LoopbackDebugPanel: View {
     @ObservedObject var harness: LoopbackHarness
     @EnvironmentObject private var imports: ImportCoordinator
+    @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -236,6 +249,15 @@ private struct LoopbackDebugPanel: View {
                     Button("2 台目の変更を促す一覧を読む") { harness.readSecondReview() }
                         .accessibilityIdentifier("debug.loopback.readSecondReview")
                     Text("secondReview=\(harness.secondReview)").accessibilityIdentifier("debug.loopback.secondReview")
+                }
+                Section("パスキー(拡張の代わり)") {
+                    // 既存のシナリオはこの上の行を画面内にある前提で押すので、節は最後に足す(List は画面の外の行を作らない)
+                    // 拡張は XCUITest から動かせないので、拡張が登録したのと同じ状態(受け渡し領域に 1 件)を作る
+                    Button("合成のパスキーを受け渡し領域に置く") {
+                        harness.stageSamplePasskey(in: (container.app?.runtime?.currentState as? AppStateUnlocked)?.vault)
+                    }
+                    .accessibilityIdentifier("debug.loopback.stagePasskey")
+                    Text("stagedPasskey=\(harness.stagedPasskey)").accessibilityIdentifier("debug.loopback.stagedPasskey")
                 }
             }
             .navigationTitle("Loopback(DEBUG)")

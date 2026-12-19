@@ -594,6 +594,9 @@ class UnlockedVault internal constructor(
     fun importPendingPasskeys(): AppResult<PendingPasskeyImport> = guarded { passkeyHandoff.importAll() }
         .also { if (it is AppResult.Ok && it.value.imported > 0) autoSync?.requestSoon() }
 
+    /** 拡張と同じ手順で、受け渡し領域にパスキーを 1 件置く(保管庫には書かない)。[LoopbackServer.stageSamplePasskey] 専用。 */
+    internal fun stagePasskeyLikeTheExtension(item: PasskeyItem): Pair<String, String> = passkeyHandoff.stage(item)
+
     // ---- 他のアプリからの取り込み(FR-027) ----
 
     /**

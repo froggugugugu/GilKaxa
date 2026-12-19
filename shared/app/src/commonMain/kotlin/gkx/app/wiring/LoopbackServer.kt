@@ -2,7 +2,9 @@ package gkx.app.wiring
 
 import gkx.app.common.Percent
 import gkx.app.common.b64
+import gkx.app.passkey.PasskeyAuthenticator
 import gkx.crypto.KdfParams
+import gkx.domain.PasskeyItem
 import gkx.sync.HttpRequestData
 import gkx.sync.HttpResponseData
 import gkx.sync.Json
@@ -87,6 +89,22 @@ class LoopbackServer(
     /** 承認待ちのメンバーを承認済みにする(管理者の承認操作の代わり)。 */
     fun approveMember(memberId: String) {
         members[memberId]?.let { it.status = "active"; it.approvalSig = b64(ByteArray(64) { 7 }) }
+    }
+
+    /**
+     * 自動入力拡張がパスキーを登録したのと同じ状態を作る(XCUITest 用。拡張は XCUITest から動かせないため)。
+     * 端末の中で作った合成のパスキー(どのサイトにも登録していない)を、[vault] と同じ置き場の受け渡し領域に置く。
+     * 保管庫には書かない(取り込むのは本体の解錠の直後・前面への復帰)。戻り値は `保管庫 ID/アイテム ID`。
+     */
+    fun stageSamplePasskey(vault: UnlockedVault, rpId: String, userName: String): String {
+        val created = PasskeyAuthenticator.create(rpId)
+        try {
+            val item = PasskeyItem(rpId, rpId, userName, null, userName.encodeToByteArray(), created.credentialId, created.privateKey, null)
+            val (vaultId, itemId) = vault.stagePasskeyLikeTheExtension(item)
+            return AutoFillIdentity.recordId(vaultId, itemId)
+        } finally {
+            created.wipe()
+        }
     }
 
     /** 登録済みのメンバーの ID(登録順)。 */

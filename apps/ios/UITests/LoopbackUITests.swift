@@ -218,6 +218,35 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertTrue(items.row(named: "GitHub").exists)
     }
 
+    // MARK: 3d. 拡張で作ったパスキーの取り込み(T119。合成の値)
+
+    /// 拡張が受け渡し領域に置いたパスキーは、次の解錠の直後に保管庫のアイテムになり、繰り返しても増えない。
+    /// (XCUITest は背面に移るとすぐロックする設定なので、解錠の側を通す。前面への復帰の側は Kotlin の `AutoFillPasskeyTest`)
+    func testPasskeyStagedByTheExtensionIsImportedOnTheNextUnlock() {
+        let kit = onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let panel = LoopbackPanel(app: app)
+        let unlock = UnlockScreen(app: app)
+        items.list.wait()
+
+        // 置いただけでは一覧に出ない(保管庫には書かれていない)
+        XCTAssertTrue(panel.stageSamplePasskey().hasPrefix("1:"))
+        XCTAssertEqual(app.count(prefix: "items.row."), 0)
+
+        // ロック → 解錠の直後に取り込まれる(名前は RP ID)
+        unlock.lockByBackgrounding()
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: password)
+        items.row(named: "passkey1.example").wait(UIWait.slow, "解錠の直後に取り込まれる")
+        XCTAssertEqual(app.count(prefix: "items.row."), 1)
+
+        // もう 1 件置いて、もう一度。1 件目は増えない
+        XCTAssertTrue(panel.stageSamplePasskey().hasPrefix("2:"))
+        unlock.lockByBackgrounding()
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: password)
+        items.row(named: "passkey2.example").wait(UIWait.slow)
+        XCTAssertEqual(app.count(prefix: "items.row."), 2)
+    }
+
     // MARK: 3c. 他のアプリからの取り込み(T113。合成の値)
 
     func testImportConfirmCancelThenApproveAndSecondImportAddsNothing() {

@@ -16,19 +16,36 @@ struct CredentialIdentity: Equatable {
     var hasOneTimeCode = false
 }
 
+/// パスキーの候補の 1 件(Kotlin の `PasskeyIdentity` の写し。FR-017)。秘密鍵は含まない。
+/// サイトは RP ID(URL ではない)。`recordId` は拡張へ戻ってくる識別子。
+struct PasskeyCredentialIdentity: Equatable {
+    let recordId: String
+    let relyingParty: String
+    let username: String
+    let credentialId: Data
+    let userHandle: Data
+}
+
+/// OS の候補ストアに預ける一式(入れ替えは全部まとめて行う)。
+struct CredentialIdentitySet: Equatable {
+    var logins: [CredentialIdentity] = []
+    var passkeys: [PasskeyCredentialIdentity] = []
+}
+
 /// OS の候補ストアの口(テストでは差し替える)。
 protocol CredentialIdentityStoring {
     /// 設定アプリで GilKaxa が自動入力に選ばれているか(選ばれていなければ、預けても使われない)。
     func isEnabled() async -> Bool
     /// 全部を入れ替える。失敗したら false。
-    func replaceAll(_ identities: [CredentialIdentity]) async -> Bool
+    func replaceAll(_ set: CredentialIdentitySet) async -> Bool
     func removeAll() async
 }
 
 struct SystemCredentialIdentityStore: CredentialIdentityStoring {
     func isEnabled() async -> Bool { await ASCredentialIdentityStore.shared.state().isEnabled }
 
-    func replaceAll(_ identities: [CredentialIdentity]) async -> Bool {
+    func replaceAll(_ set: CredentialIdentitySet) async -> Bool {
+        let identities = set.logins
         var list: [any ASCredentialIdentity] = identities.map {
             ASPasswordCredentialIdentity(
                 serviceIdentifier: ASCredentialServiceIdentifier(identifier: $0.site, type: .URL),
@@ -43,6 +60,13 @@ struct SystemCredentialIdentityStore: CredentialIdentityStoring {
                     label: $0.username.isEmpty ? $0.site : $0.username, recordIdentifier: $0.recordId
                 )
             }
+        }
+        // パスキーの候補(FR-017)。預けるのはサイト(RP ID)・ユーザー名・クレデンシャル ID・ユーザーハンドルで、秘密鍵は預けない
+        list += set.passkeys.map {
+            ASPasskeyCredentialIdentity(
+                relyingPartyIdentifier: $0.relyingParty, userName: $0.username,
+                credentialID: $0.credentialId, userHandle: $0.userHandle, recordIdentifier: $0.recordId
+            )
         }
         do {
             try await ASCredentialIdentityStore.shared.replaceCredentialIdentities(list)
@@ -62,7 +86,7 @@ struct SystemCredentialIdentityStore: CredentialIdentityStoring {
 @MainActor
 final class CredentialIdentitySync {
     private let store: CredentialIdentityStoring
-    private var lastSent: [CredentialIdentity]?
+    private var lastSent: CredentialIdentitySet?
     private var running: Task<Void, Never>?
 
     init(store: CredentialIdentityStoring = SystemCredentialIdentityStore()) { self.store = store }
@@ -76,10 +100,11 @@ final class CredentialIdentitySync {
         }
     }
 
-    func update(_ identities: [CredentialIdentity]) {
+    func update(_ identities: [CredentialIdentity], passkeys: [PasskeyCredentialIdentity] = []) {
+        let set = CredentialIdentitySet(logins: identities, passkeys: passkeys)
         enqueue { [self] in
-            guard identities != lastSent, await store.isEnabled() else { return }
-            if await store.replaceAll(identities) { lastSent = identities }
+            guard set != lastSent, await store.isEnabled() else { return }
+            if await store.replaceAll(set) { lastSent = set }
         }
     }
 
@@ -98,5 +123,15 @@ extension UnlockedVault {
     /// OS の候補ストアに載せる一覧(Kotlin が決める)。
     var credentialIdentities: [CredentialIdentity] {
         autoFillIdentities().map { CredentialIdentity(recordId: $0.recordId, site: $0.site, username: $0.username, hasOneTimeCode: $0.hasOneTimeCode) }
+    }
+
+    /// OS の候補ストアに載せるパスキーの一覧(Kotlin が決める。拡張から取り込んだものを含む)。
+    var passkeyCredentialIdentities: [PasskeyCredentialIdentity] {
+        passkeyIdentities().map {
+            PasskeyCredentialIdentity(
+                recordId: $0.recordId, relyingParty: $0.relyingParty, username: $0.username,
+                credentialId: $0.credentialId.toData(), userHandle: $0.userHandle.toData()
+            )
+        }
     }
 }
