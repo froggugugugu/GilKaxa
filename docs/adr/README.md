@@ -21,7 +21,7 @@
 | ADR-015 | [承認待ち・無効なメンバーの書き込みはクライアントで保留する](ADR_015_hold-pending-writes.md) | Accepted(人間の決定。M1 で新規) |
 | ADR-016 | [復旧の包み(recovery_wrap)の鍵にシークレットキーを混ぜる](ADR_016_recovery-wrap-binds-secret-key.md) | Accepted(人間の決定。2026-11-29) |
 | ADR-017 | [iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける](ADR_017_ats-exception-tsnet.md) | Accepted(人間の決定。2026-12-05) |
-| ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定) |
+| ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定)。改訂案あり(Proposed。2026-12-19。ログインの保存の提案) |
 | ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。AAGUID と flags は T117 で具体化。取り込みは S-7 で確定) |
 | ADR-020 | [共有の保管庫は署名つきの名簿と送り主つきの鍵の包みで配り、鍵の世代は保管庫とアイテム版に番号で持つ](ADR_020_vault-sharing.md) | Proposed(案。2026-12-19。人間の承認待ち) |
 
