@@ -52,6 +52,27 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         show(sites: [identity.serviceIdentifier.identifier], recordId: identity.recordIdentifier, kind: kind)
     }
 
+    /// サイトでパスキーを作るときに、保存先として GilKaxa が選ばれたとき(FR-017。Info.plist の `ProvidesPasskeys`)。
+    /// 生体の後に保存の確認を出し、承認されたら鍵を作って受け渡し領域に置く(保管庫に入れるのは本体。ADR-018 (f))。
+    /// 本人確認の希望が「不要」の依頼でも生体を通す(登録応答は本人確認済みを申告する)。
+    override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+        guard let request = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
+        else { return extensionContext.cancelRequest(withError: ASExtensionError(.failed)) }
+        var excluded: [Data] = []
+        if #available(iOS 18.0, *) { excluded = (request.excludedCredentials ?? []).map(\.credentialID) }
+        let registration = PasskeyRegistrationRequest(
+            relyingParty: identity.relyingPartyIdentifier, userName: identity.userName, userHandle: identity.userHandle,
+            clientDataHash: request.clientDataHash, supportsES256: request.supportedAlgorithms.contains(.ES256),
+            excludedCredentialIds: excluded
+        )
+        embed(PasskeyRegistrationView(
+            model: model, request: registration,
+            onDone: { [weak self] value in self?.complete(value) },
+            onCancel: { [weak self] in self?.cancel() }
+        ))
+    }
+
     /// 設定アプリで GilKaxa を自動入力に選んだ直後に呼ばれる。
     override func prepareInterfaceForExtensionConfiguration() {
         embed(AutoFillConfiguredView { [weak self] in self?.extensionContext.completeExtensionConfigurationRequest() })
@@ -90,12 +111,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 userHandle: a.userHandle, relyingParty: a.relyingParty, signature: a.signature,
                 clientDataHash: a.clientDataHash, authenticatorData: a.authenticatorData, credentialID: a.credentialId
             ), completionHandler: nil)
+        case .passkeyRegistration(let r):
+            // 【Q3。人間の確認待ち】作ったパスキーをすぐ QuickType バーの候補に出すなら、ここに次の 1 行を足す
+            //(いまは足さない。拡張から OS の候補ストアへ書かず、本体が次の解錠で取り込んだ後に `CredentialIdentitySync` が預ける):
+            // ASCredentialIdentityStore.shared.saveCredentialIdentities([ASPasskeyCredentialIdentity(relyingPartyIdentifier: r.relyingParty, userName: r.userName, credentialID: r.credentialId, userHandle: r.userHandle, recordIdentifier: r.recordId)])
+            extensionContext.completeRegistrationRequest(using: ASPasskeyRegistrationCredential(
+                relyingParty: r.relyingParty, clientDataHash: r.clientDataHash, credentialID: r.credentialId, attestationObject: r.attestationObject
+            ), completionHandler: nil)
         }
     }
 
+    /// 画面を閉じる。登録を断ったときは、その理由を OS に返す(エラーの種類は SDK の `ASExtensionErrors.h` の値):
+    /// 除外の一覧に当たった = `matchedExcludedCredential`(102。iOS 18 以降)、ES256 が無い・作れない・書けない = `failed`(0)、
+    /// それ以外(利用者が閉じた。本体を開く案内を読んで閉じたときを含む)= `userCanceled`(1)。
     private func cancel() {
+        let refusal: PasskeyRefusal? = if case .refused(let r) = model.state { r } else { nil }
         model.close()
-        extensionContext.cancelRequest(withError: ASExtensionError(.userCanceled))
+        var code = ASExtensionError.Code.userCanceled
+        switch refusal {
+        case .alreadyRegistered:
+            // 除外の一覧は iOS 18 以降にしか届かないので、それより前でここへは来ない
+            if #available(iOS 18.0, *) { code = .matchedExcludedCredential } else { code = .failed }
+        case .unsupportedAlgorithm, .failed: code = .failed
+        case nil: break
+        }
+        extensionContext.cancelRequest(withError: ASExtensionError(code))
     }
 
     private func embed<V: View>(_ root: V) {

@@ -111,6 +111,24 @@ final class KotlinAutoFillVault: AutoFillVault {
         }
     }
 
+    func registerPasskey(_ request: PasskeyRegistrationRequest) -> PasskeySaveResult {
+        // サイト(RP ID)・ユーザー名・ユーザーハンドルは OS が渡した値のまま Kotlin へ渡す。鍵を作るのも置くのも Kotlin
+        let outcome = session.registerPasskey(
+            rpId: request.relyingParty, userName: request.userName, userHandle: KotlinByteArray(data: request.userHandle),
+            excludedCredentialIds: request.excludedCredentialIds.map { KotlinByteArray(data: $0) }
+        )
+        switch outcome {
+        case let ok as PasskeyRegistrationOutcomeRegistered:
+            return .registered(PasskeyRegistrationValue(
+                recordId: ok.result.recordId, relyingParty: request.relyingParty, userName: request.userName, userHandle: request.userHandle,
+                clientDataHash: request.clientDataHash, credentialId: ok.result.credentialId.toData(), attestationObject: ok.result.attestationObject.toData()
+            ))
+        case is PasskeyRegistrationOutcomeExcluded: return .excluded
+        case is PasskeyRegistrationOutcomeUnavailable: return .unavailable
+        default: return .failed
+        }
+    }
+
     var lastSyncedAt: Date? {
         reader.lastSyncedAtMillis.map { Date(timeIntervalSince1970: TimeInterval($0.int64Value) / 1000) }
     }

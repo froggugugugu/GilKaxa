@@ -58,6 +58,8 @@ struct AutoFillRootView: View {
             )
         case .list:
             list
+        case .confirmRegistration, .refused:
+            EmptyView() // 登録の画面(PasskeyRegistrationView)だけが使う
         }
     }
 
@@ -145,6 +147,89 @@ struct AutoFillMessageView: View {
             if let actionTitle {
                 Button(actionTitle, action: action).buttonStyle(.borderedProminent).accessibilityIdentifier("autofill.retry")
             }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// パスキーの登録(FR-017): 生体 → 保存の確認 → 承認されたら作る。断るときは理由を出す。
+struct PasskeyRegistrationView: View {
+    @ObservedObject var model: AutoFillViewModel
+    let request: PasskeyRegistrationRequest
+    let onDone: (AutoFillOutput) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            content
+                .navigationTitle("GilKaxa")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("キャンセル", action: onCancel).accessibilityIdentifier("autofill.cancel")
+                    }
+                }
+        }
+        .task { await model.prepareRegistration(request) }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.state {
+        case .locked, .list:
+            ProgressView("Face ID で解錠しています").accessibilityIdentifier("autofill.unlocking")
+        case .retry:
+            AutoFillMessageView(
+                symbol: "faceid", title: "解錠できませんでした",
+                message: "Face ID が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
+                actionTitle: "再試行", action: { Task { await model.prepareRegistration(request) } }
+            )
+        case .needsApp:
+            AutoFillMessageView(
+                symbol: "lock.fill", title: "GilKaxa を開いて解錠してください",
+                message: "パスキーを保存する準備ができていません。GilKaxa のアプリを開いて解錠してから、もう一度お試しください。",
+                actionTitle: nil, action: {}
+            )
+        case .confirmRegistration:
+            confirm
+        case .refused(.alreadyRegistered):
+            AutoFillMessageView(
+                symbol: "person.badge.key.fill", title: "このサイトのパスキーは保存済みです",
+                message: "\(request.relyingParty) のパスキーは、すでに GilKaxa に保存されています。新しく作りません。",
+                actionTitle: "閉じる", action: onCancel
+            )
+        case .refused(.unsupportedAlgorithm):
+            AutoFillMessageView(
+                symbol: "exclamationmark.triangle.fill", title: "このサイトのパスキーは保存できません",
+                message: "\(request.relyingParty) が求める方式に、GilKaxa は対応していません。",
+                actionTitle: "閉じる", action: onCancel
+            )
+        case .refused(.failed):
+            AutoFillMessageView(
+                symbol: "exclamationmark.triangle.fill", title: "パスキーを保存できませんでした",
+                message: "パスキーは作られていません。GilKaxa のアプリを開いて解錠してから、もう一度お試しください。",
+                actionTitle: "閉じる", action: onCancel
+            )
+        }
+    }
+
+    private var confirm: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "person.badge.key.fill").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("パスキーを保存しますか?").font(.headline).multilineTextAlignment(.center)
+            VStack(spacing: 4) {
+                Text(request.relyingParty).font(.body).accessibilityIdentifier("autofill.passkey.site")
+                if !request.userName.isEmpty {
+                    Text(request.userName).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("autofill.passkey.user")
+                }
+            }
+            Text("個人保管庫に保存します。次に GilKaxa のアプリを開いて解錠すると、一覧に出て同期されます。")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button("保存") {
+                if let value = model.confirmRegistration() { onDone(value) }
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("autofill.passkey.save")
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

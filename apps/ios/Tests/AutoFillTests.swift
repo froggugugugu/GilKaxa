@@ -23,6 +23,9 @@ private final class StubAutoFillVault: AutoFillVault {
         return passkeyList
     }
     func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue? { assertions[recordId] }
+    var registrationResult: PasskeySaveResult = .failed
+    var registrations: [PasskeyRegistrationRequest] = []
+    func registerPasskey(_ request: PasskeyRegistrationRequest) -> PasskeySaveResult { registrations.append(request); return registrationResult }
     func close() { closed += 1 }
 }
 
@@ -242,6 +245,92 @@ final class AutoFillPasskeyViewModelTests: XCTestCase {
     }
 }
 
+/// 拡張のパスキーの登録(T119。FR-017)。生体が通り、利用者が承認するまで作らない。
+@MainActor
+final class AutoFillPasskeyRegistrationViewModelTests: XCTestCase {
+    private func request(es256: Bool = true, excluded: [Data] = []) -> PasskeyRegistrationRequest {
+        PasskeyRegistrationRequest(relyingParty: "example.com", userName: "hanako", userHandle: Data([7]), clientDataHash: Data(repeating: 9, count: 32), supportsES256: es256, excludedCredentialIds: excluded)
+    }
+    private let value = PasskeyRegistrationValue(recordId: "v/1", relyingParty: "example.com", userName: "hanako", userHandle: Data([7]), clientDataHash: Data(repeating: 9, count: 32), credentialId: Data([1]), attestationObject: Data([2]))
+
+    func testNothingIsCreatedUntilBiometricsPassAndTheUserApproves() async {
+        let vault = StubAutoFillVault()
+        vault.registrationResult = .registered(value)
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        XCTAssertNil(m.confirmRegistration(), "生体が通る前は作らない")
+        await m.prepareRegistration(request())
+        XCTAssertEqual(m.state, .confirmRegistration)
+        XCTAssertEqual(m.registration?.relyingParty, "example.com")
+        XCTAssertTrue(vault.registrations.isEmpty, "確認を出しただけでは作らない")
+        XCTAssertTrue(vault.askedPasskeys.isEmpty, "除外の指定が無ければ調べない")
+        XCTAssertEqual(m.confirmRegistration(), .passkeyRegistration(value))
+        XCTAssertEqual(vault.registrations, [request()], "OS が渡した値のまま渡す")
+        m.close()
+        XCTAssertEqual(m.state, .locked)
+        XCTAssertNil(m.confirmRegistration(), "閉じた後は作らない")
+        XCTAssertEqual(vault.registrations.count, 1)
+    }
+
+    func testFailedBiometricsOrUnavailableDataNeverCreate() async {
+        for (result, state) in [(AutoFillUnlockResult.failed, AutoFillViewModel.State.retry), (.cancelled, .retry), (.needsApp, .needsApp)] {
+            let m = AutoFillViewModel(backend: StubAutoFillBackend(result))
+            await m.prepareRegistration(request())
+            XCTAssertEqual(m.state, state)
+            XCTAssertNil(m.confirmRegistration())
+        }
+        // 失敗の後にもう一度試せる
+        let vault = StubAutoFillVault()
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.failed, .unlocked(vault)))
+        await m.prepareRegistration(request())
+        XCTAssertEqual(m.state, .retry)
+        await m.prepareRegistration(request())
+        XCTAssertEqual(m.state, .confirmRegistration)
+    }
+
+    func testUnsupportedAlgorithmIsRefusedBeforeBiometrics() async {
+        let backend = StubAutoFillBackend(.unlocked(StubAutoFillVault()))
+        let m = AutoFillViewModel(backend: backend)
+        await m.prepareRegistration(request(es256: false))
+        XCTAssertEqual(m.state, .refused(.unsupportedAlgorithm))
+        XCTAssertEqual(backend.calls, 0, "作れない方式なら生体を求めない")
+        XCTAssertNil(m.confirmRegistration())
+    }
+
+    func testExcludedCredentialIsRefusedWithoutCreating() async {
+        // 開いた時点で分かる場合
+        let vault = StubAutoFillVault()
+        vault.passkeyList = [PasskeyCandidateModel(recordId: "v/1", name: "example.com", username: "hanako", relyingParty: "example.com")]
+        let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+        await m.prepareRegistration(request(excluded: [Data([1])]))
+        XCTAssertEqual(m.state, .refused(.alreadyRegistered))
+        XCTAssertEqual(vault.askedPasskeys.first?.allowedCredentialIds, [Data([1])])
+        XCTAssertEqual(vault.closed, 1, "断ったら鍵を閉じる")
+        XCTAssertNil(m.confirmRegistration())
+        XCTAssertTrue(vault.registrations.isEmpty)
+
+        // 作るときに Kotlin が断った場合
+        let vault2 = StubAutoFillVault()
+        vault2.registrationResult = .excluded
+        let m2 = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault2)))
+        await m2.prepareRegistration(request(excluded: [Data([1])]))
+        XCTAssertEqual(m2.state, .confirmRegistration)
+        XCTAssertNil(m2.confirmRegistration())
+        XCTAssertEqual(m2.state, .refused(.alreadyRegistered))
+    }
+
+    func testUnavailableAndFailedOutcomesReturnNothing() async {
+        for (result, state) in [(PasskeySaveResult.unavailable, AutoFillViewModel.State.needsApp), (.failed, .refused(.failed))] {
+            let vault = StubAutoFillVault()
+            vault.registrationResult = result
+            let m = AutoFillViewModel(backend: StubAutoFillBackend(.unlocked(vault)))
+            await m.prepareRegistration(request())
+            XCTAssertNil(m.confirmRegistration(), "サイトへは何も返さない")
+            XCTAssertEqual(m.state, state)
+            XCTAssertEqual(vault.closed, 1)
+        }
+    }
+}
+
 /// 拡張の本番の口を、本物の保管庫(Loopback で導入した置き場)と差し替えた生体の口で通す。
 @MainActor
 final class KotlinAutoFillBackendTests: XCTestCase {
@@ -331,7 +420,21 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         XCTAssertEqual(forPasskey.passkeyCandidates(relyingParty: "example.com", allowed: [assertion.credentialId]).count, 1)
         XCTAssertNil(forPasskey.passkeyAssertion(recordId: staged, request: PasskeyRequest(relyingParty: "evil.example", clientDataHash: hash)), "別のサイトには署名しない")
         XCTAssertNil(forPasskey.passkeyAssertion(recordId: record, request: request), "ログインはパスキーではない")
+        // 登録(本物の Kotlin): 受け渡し領域に置かれ、すぐ利用でき、同じものを除外に指定されたら作らない
+        let newRequest = PasskeyRegistrationRequest(relyingParty: "new.example", userName: "taro", userHandle: Data([5, 6]), clientDataHash: hash, supportsES256: true)
+        guard case .registered(let made) = forPasskey.registerPasskey(newRequest) else { return XCTFail("登録できる") }
+        XCTAssertEqual(made.relyingParty, "new.example")
+        XCTAssertEqual(made.credentialId.count, 32)
+        XCTAssertEqual(made.attestationObject.first, 0xA3, "attestationObject(CBOR の 3 要素の map)")
+        XCTAssertEqual(forPasskey.passkeyCandidates(relyingParty: "new.example", allowed: []).map(\.recordId), [made.recordId])
+        XCTAssertNotNil(forPasskey.passkeyAssertion(recordId: made.recordId, request: PasskeyRequest(relyingParty: "new.example", clientDataHash: hash)))
+        var again = newRequest
+        again.excludedCredentialIds = [made.credentialId]
+        XCTAssertEqual(forPasskey.registerPasskey(again), .excluded)
+        let inbox = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("passkey-inbox").path)
+        XCTAssertEqual(inbox.count, 2, "受け渡し領域に 1 件 1 ファイル(合成の 1 件 + いまの 1 件)")
         forPasskey.close()
+        XCTAssertEqual(forPasskey.registerPasskey(newRequest), .unavailable, "閉じた後は作らない")
         XCTAssertNil(forPasskey.passkeyAssertion(recordId: staged, request: request), "閉じた後は署名しない")
 
         // 生体の失敗・取り消し・未登録・無効化: 値に届かない

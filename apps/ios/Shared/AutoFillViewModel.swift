@@ -50,6 +50,49 @@ struct PasskeyAssertionValue: Equatable {
     let credentialId: Data
 }
 
+/// サイトがパスキーの登録を求めている、という依頼(OS が渡した値のまま。作り変えない)。
+struct PasskeyRegistrationRequest: Equatable {
+    let relyingParty: String
+    let userName: String
+    let userHandle: Data
+    let clientDataHash: Data
+    /// サイトが ES256(P-256)を受け付けるか。受け付けなければ作らない(GilKaxa が作れるのは ES256 だけ)。
+    let supportsES256: Bool
+    /// サイトが「すでに登録済みなら作らない」と指定したクレデンシャル ID(iOS 18 以降。それより前は空)。
+    var excludedCredentialIds: [Data] = []
+}
+
+/// パスキーの登録応答(サイトへ返すもの)と、作ったパスキーの識別子。秘密鍵は Kotlin の外へ出ない。
+struct PasskeyRegistrationValue: Equatable {
+    let recordId: String
+    let relyingParty: String
+    let userName: String
+    let userHandle: Data
+    let clientDataHash: Data
+    let credentialId: Data
+    let attestationObject: Data
+}
+
+/// 登録の結果(Kotlin の `PasskeyRegistrationOutcome` の写し)。
+enum PasskeySaveResult: Equatable {
+    case registered(PasskeyRegistrationValue)
+    /// 除外の一覧のパスキーをすでに持っている(作っていない)。
+    case excluded
+    /// 拡張だけでは保存できない(個人保管庫がまだ無いなど)。本体を開いてもらう。
+    case unavailable
+    case failed
+}
+
+/// 登録を断った理由(画面の文と、OS へ返すエラーの種類を決める)。
+enum PasskeyRefusal: Equatable {
+    /// サイトが ES256 を受け付けない。
+    case unsupportedAlgorithm
+    /// このサイトのパスキーをすでに持っている(除外の一覧に当たった)。
+    case alreadyRegistered
+    /// 作れなかった・受け渡し領域に書けなかった。
+    case failed
+}
+
 /// 拡張が何を求められているか。
 enum AutoFillKind: Equatable {
     /// ユーザー名とパスワード。
@@ -65,6 +108,7 @@ enum AutoFillOutput: Equatable {
     case password(AutoFillValue)
     case oneTimeCode(String)
     case passkeyAssertion(PasskeyAssertionValue)
+    case passkeyRegistration(PasskeyRegistrationValue)
 }
 
 /// 生体で開いた後の読み取り(Kotlin の `AutoFillSession`)。
@@ -79,6 +123,8 @@ protocol AutoFillVault: AnyObject {
     func passkeyCandidates(relyingParty: String, allowed: [Data]) -> [PasskeyCandidateModel]
     /// 選ばれたパスキーで署名した認証応答(署名は Kotlin)。無い・サイトが違うときは nil。生体が通った直後にだけ呼ぶ。
     func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue?
+    /// 新しいパスキーを作って受け渡し領域に置く(保管庫に入れるのは本体)。生体が通り、利用者が保存を承認した直後にだけ呼ぶ。
+    func registerPasskey(_ request: PasskeyRegistrationRequest) -> PasskeySaveResult
     /// 本体が最後に同期できた時刻(まだ同期していなければ nil)。拡張は同期しない。
     var lastSyncedAt: Date? { get }
     func close()
@@ -109,6 +155,10 @@ final class AutoFillViewModel: ObservableObject {
         case needsApp
         /// Face ID が通らなかった・取り消された。もう一度試せる。
         case retry
+        /// 生体が通り、パスキーの保存の確認を出している(承認するまで作らない)。
+        case confirmRegistration
+        /// パスキーの登録を断った(作っていない)。
+        case refused(PasskeyRefusal)
     }
 
     @Published private(set) var state: State = .locked
@@ -126,6 +176,8 @@ final class AutoFillViewModel: ObservableObject {
     private var vault: AutoFillVault?
     private var unlocking = false
     private var passkeyRequest: PasskeyRequest?
+    /// 登録の依頼(確認画面に出すサイトとユーザー名)。
+    @Published private(set) var registration: PasskeyRegistrationRequest?
 
     init(backend: AutoFillBackend) { self.backend = backend }
 
@@ -175,6 +227,52 @@ final class AutoFillViewModel: ObservableObject {
         await unlock(sites: [], kind: .passkey, passkey: request)
         guard state == .list, let recordId else { return nil }
         return vault?.passkeyAssertion(recordId: recordId, request: request).map(AutoFillOutput.passkeyAssertion)
+    }
+
+    // MARK: パスキーの登録(FR-017)
+
+    /// 登録の入口: 生体で開いて、保存の確認を出す。作るのは `confirmRegistration()`(利用者が承認したとき)。
+    /// サイトが ES256 を受け付けないとき・除外の一覧のパスキーをすでに持っているときは、作らずに断る。
+    func prepareRegistration(_ request: PasskeyRegistrationRequest) async {
+        guard vault == nil, !unlocking else { return }
+        registration = request
+        kind = .passkey
+        // 作れない方式なら、生体を求める前に断る
+        guard request.supportsES256 else { state = .refused(.unsupportedAlgorithm); return }
+        unlocking = true
+        defer { unlocking = false }
+        switch await backend.unlock() {
+        case .unlocked(let v):
+            vault = v
+            lastSyncedAt = v.lastSyncedAt
+            // 早めに知らせる(作るときにも Kotlin がもう一度確かめる)
+            if !request.excludedCredentialIds.isEmpty,
+               !v.passkeyCandidates(relyingParty: request.relyingParty, allowed: request.excludedCredentialIds).isEmpty {
+                closeVault()
+                state = .refused(.alreadyRegistered)
+            } else {
+                state = .confirmRegistration
+            }
+        case .needsApp: state = .needsApp
+        case .cancelled, .failed: state = .retry
+        }
+    }
+
+    /// 利用者が保存を承認したとき。作って受け渡し領域に置けたら登録応答を返す。それ以外は nil(`state` が理由)で、サイトへは何も返さない。
+    func confirmRegistration() -> AutoFillOutput? {
+        guard state == .confirmRegistration, let request = registration, let vault else { return nil }
+        switch vault.registerPasskey(request) {
+        case .registered(let value): return .passkeyRegistration(value)
+        case .excluded: closeVault(); state = .refused(.alreadyRegistered)
+        case .unavailable: closeVault(); state = .needsApp
+        case .failed: closeVault(); state = .refused(.failed)
+        }
+        return nil
+    }
+
+    private func closeVault() {
+        vault?.close()
+        vault = nil
     }
 
     /// QuickType バーの候補が選ばれたとき: 生体で開いて、その 1 件の値だけを返す。開けない・見つからないときは nil
@@ -231,6 +329,6 @@ final class AutoFillViewModel: ObservableObject {
         candidates = []
         passkeys = []
         passkeyRequest = nil
-        if state == .list { state = .locked }
+        if state == .list || state == .confirmRegistration { state = .locked }
     }
 }
