@@ -8,6 +8,7 @@ kotlin {
     jvm()
     iosSimulatorArm64()
     iosArm64()
+    macosArm64()
 
     sourceSets {
         commonMain.dependencies {
@@ -18,7 +19,7 @@ kotlin {
         jvmMain.dependencies {
             implementation(libs.sqldelight.sqlite.driver)
         }
-        iosMain.dependencies {
+        appleMain.dependencies {
             implementation(libs.sqldelight.native.driver)
         }
         commonTest.dependencies {

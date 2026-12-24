@@ -40,6 +40,7 @@ kotlin {
     jvm()
     iosSimulatorArm64()
     iosArm64()
+    macosArm64()
 
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")

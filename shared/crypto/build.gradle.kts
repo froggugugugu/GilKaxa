@@ -1,5 +1,5 @@
 // L1 暗号コア。libsodium は公式 tarball を native/build-libsodium.sh で自前ビルドし、
-// JVM は JNA、iOS は cinterop(静的リンク)で呼ぶ(S-1b / ADR-002 新方針)。
+// JVM は JNA、iOS と macOS は cinterop(静的リンク)で呼ぶ(S-1b / ADR-002 新方針)。
 // 先に shared/crypto/native/build-libsodium.sh を実行して native/out/<target>/ を作ること。
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
@@ -56,6 +56,8 @@ kotlin {
     }
     iosSimulatorArm64 { sodium("ios-sim-arm64") }
     iosArm64 { sodium("ios-arm64") }
+    // Mac アプリ用(ADR-021)。JVM のテストが読む dylib(macos-arm64)とは別の静的ライブラリ
+    macosArm64 { sodium("macos-arm64-static") }
 
     compilerOptions {
         // expect object の Beta 警告を抑える(動作に影響しない)

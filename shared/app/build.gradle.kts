@@ -46,7 +46,7 @@ val generateVectorSources = tasks.register("generateVectorSources") {
 kotlin {
     jvmToolchain(21)
     jvm()
-    listOf(iosSimulatorArm64(), iosArm64()).forEach { target ->
+    listOf(iosSimulatorArm64(), iosArm64(), macosArm64()).forEach { target ->
         target.binaries.framework {
             baseName = "GkxApp"
             isStatic = true
@@ -72,7 +72,7 @@ kotlin {
     }
 }
 
-// iOS テストリンク: storage の SQLite ドライバが libsqlite3 を要求する
+// iOS / macOS のテストリンク: storage の SQLite ドライバが libsqlite3 を要求する
 kotlin.targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
     binaries.all { linkerOpts("-lsqlite3") }
 }

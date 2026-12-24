@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 
 /**
  * 実 Darwin エンジンで、自己署名 HTTPS サーバーに対する SPKI 固定を確かめる(一致は成功、不一致は拒否)。
- * サーバーはホスト側で Gradle が起動する(`shared/platform/build.gradle.kts` の `KotlinNativeSimulatorTest` の設定。
+ * サーバーはホスト側で Gradle が起動する(`shared/platform/build.gradle.kts` の `KotlinNativeTest` の設定。macOS のテストにも同じように渡す。
  * `./gradlew :shared:platform:iosSimulatorArm64Test` で手作業なしに走る)。URL と指紋は環境変数 `GKX_TLS_URL` / `GKX_TLS_FP`。
  * 環境変数が無いときは**失敗**にする(何も検証せずに成功させない)。外部ネットワークは使わない(127.0.0.1 のみ)。
  */

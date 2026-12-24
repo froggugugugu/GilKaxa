@@ -8,7 +8,7 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
-import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -19,6 +19,7 @@ kotlin {
     jvm()
     iosSimulatorArm64()
     iosArm64()
+    macosArm64()
 
     compilerOptions {
         // expect/actual class・object の Beta 警告を抑える(動作に影響しない)
@@ -33,7 +34,7 @@ kotlin {
         jvmMain.dependencies {
             api(libs.ktor.client.okhttp)
         }
-        iosMain.dependencies {
+        appleMain.dependencies {
             implementation(libs.ktor.client.darwin)
         }
         commonTest.dependencies {
@@ -59,21 +60,19 @@ tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
 }
 
-// iOS の SPKI 固定を実 Darwin エンジンで検証する(PinnedTlsIosServerTest)。iOS のテストは同一プロセスに TLS サーバーを
-// 立てられないので、シミュレータのテストの直前にホスト側(この Gradle の JVM)で自己署名の HTTPS サーバーを起動し、
+// SPKI 固定を実 Darwin エンジンで検証する(PinnedTlsIosServerTest。iOS のシミュレータと macOS の両方)。iOS のテストは同一プロセスに
+// TLS サーバーを立てられないので、Kotlin/Native のテストの直前にホスト側(この Gradle の JVM)で自己署名の HTTPS サーバーを起動し、
 // URL と SPKI 指紋を環境変数で渡す。シミュレータはホストのループバックを共有する。外部ネットワークは使わない。
 // 指紋の計算(SHA-256)はビルドスクリプト内だけ(製品コードではない。製品側は shared/crypto を使う)。
-var pinTestServer: HttpsServer? = null
+// サーバーはテストのタスクごとに 1 つ(同じビルドで iOS と macOS の両方が走るので、止めるタスクもテストのタスクごとに作る)。
+val pinTestServers = mutableMapOf<String, HttpsServer>()
 
-val stopPinTestServer = tasks.register("stopPinTestServer") {
-    doLast {
-        pinTestServer?.stop(0)
-        pinTestServer = null
+tasks.withType<KotlinNativeTest>().all {
+    val testTask = name
+    val stop = tasks.register("stopPinTestServerFor${testTask.replaceFirstChar { it.uppercase() }}") {
+        doLast { pinTestServers.remove(testTask)?.stop(0) }
     }
-}
-
-tasks.withType<KotlinNativeSimulatorTest>().configureEach {
-    finalizedBy(stopPinTestServer) // テストが失敗しても止める
+    finalizedBy(stop) // テストが失敗しても止める
     doFirst {
         val dir = temporaryDir.also { it.deleteRecursively(); it.mkdirs() }
         val ks = dir.resolve("server.p12")
@@ -103,8 +102,7 @@ tasks.withType<KotlinNativeSimulatorTest>().configureEach {
             }
             start()
         }
-        pinTestServer?.stop(0)
-        pinTestServer = server
+        pinTestServers.put(testTask, server)?.stop(0)
         // simctl は SIMCTL_CHILD_ を外して子プロセスへ渡す。プラグインが接頭辞を足す版でも届くよう両方の名前で渡す
         // (テスト側は GKX_TLS_URL / SIMCTL_CHILD_GKX_TLS_URL のどちらでも読む)。
         for (prefix in listOf("", "SIMCTL_CHILD_")) {

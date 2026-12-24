@@ -7,6 +7,7 @@ kotlin {
     jvm()
     iosSimulatorArm64()
     iosArm64()
+    macosArm64()
 
     sourceSets {
         commonTest.dependencies {
