@@ -820,7 +820,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: 版が今の版以下(`recovery_config_version_conflict`。本文は `RecoveryConfigConflictError`)、または承認者が `active` でない(`member_not_active`)
+          description: |
+            版が今の版以下(`recovery_config_version_conflict`。本文は `RecoveryConfigConflictError`)、承認者が `active` でない(`member_not_active`)、
+            または名簿がまだ無いか、本人か承認者が名簿に `active` で載っていない(`not_in_roster`。新しい端末は材料を名簿で確かめるので、
+            載っていない組み合わせは 48 時間後に必ず失敗する。管理者が名簿を出し直した後にやり直す。サーバーは名簿の署名を確かめない)
           content:
             application/json:
               schema:
@@ -891,7 +894,9 @@ paths:
               schema: { $ref: "#/components/schemas/RecoveryRequest" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409":
-          description: 同じ本人への要求がすでにある(`recovery_request_exists`)、または要求 ID の重複(`already_exists`)
+          description: |
+            名簿がまだ無いか、本人か承認者が名簿に `active` で載っていない(`not_in_roster`。権限 `not_approver` の後、ほかの 409 より先に判定する)、
+            同じ本人への要求がすでにある(`recovery_request_exists`)、または要求 ID の重複(`already_exists`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1250,7 +1255,8 @@ paths:
       operationId: listOwnerlessVaults
       summary: 持ち主の居ない共有の保管庫の一覧(持ち主を指名するため)
       description: |
-        持ち主が家族から削除された共有の保管庫と、そのメンバーの ID を返す。保管庫の名前(暗号文)・鍵の包み・アイテムは返さない
+        持ち主が家族から削除された共有の保管庫と、そのメンバーの ID を返す。メンバーが 1 人も残っていない保管庫は返さない
+        (持ち主に指名できる人が居ない。データは残る)。保管庫の名前(暗号文)・鍵の包み・アイテムは返さない
         (管理者は保管庫のメンバーでなければ中身を得られない)。【仮定】管理者が指名の相手を選べるよう、メンバーの ID だけを見せる。
       parameters:
         - $ref: "#/components/parameters/Proto"
@@ -2030,7 +2036,15 @@ components:
           type: array
           items: { $ref: "#/components/schemas/RecoveryPending" }
         family_recovered_at:
-          description: 自分のアカウントが最後に家族リカバリーで復旧された時刻(無ければ null)。本人のほかの端末が「家族リカバリーで復旧されました」を出すきっかけ。任意の項目
+          description: |
+            自分のアカウントが最後に家族リカバリーで復旧された時刻(無ければ null)。本人のほかの端末が「家族リカバリーで復旧されました」を出すきっかけ。任意の項目。
+            取り消した後も、要求の記録が保持期間で消えた後も残る(メンバーの行に持つ)
+          type: [integer, "null"]
+          format: int64
+        family_recovery_undone_at:
+          description: |
+            `family_recovered_at` の復旧が取り消された時刻(`POST /v1/recovery/undo`。取り消されていなければ null)。任意の項目(この項目の無いサーバーは返さない)。
+            null でなければ、端末は「復旧されました」ではなく「復旧は取り消されました」を出す。次に復旧が完了すると null に戻る
           type: [integer, "null"]
           format: int64
     RecoveryConfig:
@@ -2413,6 +2427,10 @@ components:
             member_id: { $ref: "#/components/schemas/Uuid" }
             device_id: { $ref: "#/components/schemas/Uuid" }
             ts: { type: integer, format: int64 }
+            undone_at:
+              description: その完了が取り消された時刻(取り消されていなければ null)。任意の項目
+              type: [integer, "null"]
+              format: int64
         recovery_requests:
           description: 進行中の家族リカバリーの要求(本人・承認者・時刻だけ)。任意の項目
           type: array
