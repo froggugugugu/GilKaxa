@@ -16,10 +16,12 @@ import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
 import gkx.storage.LocalDb
 import gkx.storage.OrphanState
+import gkx.storage.OutboxEntry
 import gkx.storage.OutboxKind
 import gkx.storage.RestoreOrphanRecord
 import gkx.storage.VaultKind
 import gkx.sync.PendingKind
+import gkx.sync.RejectReason
 
 /** 書き込み権限が無い(閲覧のみのメンバー、またはメンバーでない)。 */
 class VaultPermissionException(message: String) : IllegalStateException(message)
@@ -216,8 +218,52 @@ class ItemRepository(
      *
      * キューの末尾に積み直す(【仮定】storage に「エラーを消す」口が無いため)。同じアイテムの後続の変更も順序を保って
      * 積み直すので、アイテム内の送信順は変わらない。**変更の id は変わる**([rejectedChanges] を取り直すこと)。
+     *
+     * 理由が [RejectReason.DELETED_ON_SERVER](削除済みのアイテムへの新規作成。T142)のときは、削除の次の版として作り直して積む
+     * (解錠中で、書き込める保管庫であること。そうでなければ [SessionLockedException] / [VaultPermissionException])。
      */
-    fun retryRejected(id: Long): Boolean = db.transaction {
+    fun retryRejected(id: Long): Boolean {
+        val rejected = db.outbox.all().firstOrNull { it.id == id && it.lastError != null } ?: return false
+        return if (rejected.lastError == RejectReason.DELETED_ON_SERVER) reviveOnDeleted(rejected) else requeueRejected(id)
+    }
+
+    /**
+     * 「削除済みのアイテムへの新規作成」([RejectReason.DELETED_ON_SERVER])の再送(T142)。利用者が復活を選んだので、
+     * 確定済みの最新版(削除)の次の版として作り直して積む。土台 0 のまま戻すと同じ 409 で止まり続けるため。
+     * 同じ理由で一緒に退避された後続の変更も、順序を保って作り直す。開けない暗号文があれば [IllegalStateException](何も書かない)。
+     */
+    private fun reviveOnDeleted(target: OutboxEntry): Boolean {
+        requireWritable(target.vaultId, VaultAction.WRITE)
+        val vk = session.vaultKeyFrom(db, target.vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
+        val chain = db.outbox.all().filter {
+            it.id >= target.id && it.vaultId == target.vaultId && it.itemId == target.itemId &&
+                it.lastError == RejectReason.DELETED_ON_SERVER
+        }
+        var base = db.itemHistory(target.vaultId, target.itemId).filter { it.seq != null }.maxOfOrNull { it.version } ?: 0L
+        class Planned(val old: OutboxEntry, val base: Long, val payload: ByteArray)
+        val plan = chain.map { e ->
+            val payload = if (e.kind == OutboxKind.ItemPut) {
+                when (val o = keys.openItem(vk, e.vaultId, e.itemId, e.baseVersion + 1, ItemSchema.CURRENT, e.payload)) {
+                    is ItemOpenResult.Opened -> keys.sealItem(vk, e.vaultId, e.itemId, base + 1, o.content).blob
+                    is ItemOpenResult.Failed -> throw IllegalStateException("送れなかった変更を開けない")
+                }
+            } else ByteArray(0)
+            Planned(e, base++, payload)
+        }
+        val now = nowSeconds()
+        db.transaction {
+            for (p in plan) {
+                db.putItemVersion(
+                    ItemVersionRecord(p.old.vaultId, p.old.itemId, p.base + 1, null, p.payload, p.old.kind == OutboxKind.ItemDelete, session.memberId, now),
+                )
+                db.outbox.enqueue(p.old.kind, p.old.vaultId, p.old.itemId, p.base, p.payload, p.old.createdAt)
+                db.outbox.ack(p.old.id)
+            }
+        }
+        return true
+    }
+
+    private fun requeueRejected(id: Long): Boolean = db.transaction {
         val all = db.outbox.all()
         val target = all.firstOrNull { it.id == id && it.lastError != null } ?: return@transaction false
         val chain = all.filter { it.id >= id && it.vaultId == target.vaultId && it.itemId == target.itemId }

@@ -125,6 +125,15 @@ sealed interface PutVersionResult {
 
 enum class PendingKind { PUT, DELETE }
 
+/** 同期エンジン自身が付ける「送れなかった変更」の理由(サーバーの応答のコードではないもの)。 */
+object RejectReason {
+    /**
+     * 新規作成(土台 0)の変更が、サーバーの最新が削除のアイテムに当たった。削除の上に封じ直さずに退避した。
+     * 利用者が再送を選んだら、app 層が削除の次の版として作り直してから送る(土台 0 のまま戻すと同じ理由で止まり続ける)。
+     */
+    const val DELETED_ON_SERVER = "deleted_on_server"
+}
+
 /** 未送信の変更(OutboxEntry の写し)。[payload] は暗号文(DELETE は空)。 */
 class PendingChange(
     val id: Long,

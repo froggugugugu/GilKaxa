@@ -462,6 +462,109 @@ class ItemRepositoryTest {
         assertEquals("after", (a.repo.get(SHARED, id)!!.content as LoginItem).password)
     }
 
+    // ---- T142: 削除したアイテムが、新規作成の 409 で復活しない ----
+
+    /**
+     * サーバーに 版 1(作成)・版 2(削除)があるアイテム ID に、別の端末(取り込み前のバックアップから戻した端末の模擬)が
+     * 新規作成(土台 0)を積んで同期した状態。[extraEdit] なら作成の後に編集も 1 つ積む。
+     */
+    private fun createOnDeletedSetup(extraEdit: Boolean = false): Triple<Device, MockServer, String> {
+        val server = MockServer()
+        val vk = gkx.domain.KeyHierarchy().newVaultKey()
+        val a = Device(M_A, server, vk)
+        val id = a.repo.create(login, SHARED)
+        a.sync()
+        a.repo.delete(SHARED, id)
+        a.sync()
+        assertEquals(listOf(2L, 1L), server.history(id).map { it.version })
+
+        val restored = Device(M_A, server, vk)
+        assertTrue(restored.repo.createWithId(SHARED, id, LoginItem("銀行", "taro", "from-backup")))
+        if (extraEdit) restored.repo.update(SHARED, id, LoginItem("銀行", "taro", "from-backup-2"))
+        return Triple(restored, server, id)
+    }
+
+    @Test
+    fun createOnDeletedItemIsNotResurrectedButListedAsRejected() {
+        val (d, server, id) = createOnDeletedSetup()
+        val r = d.sync()
+        assertEquals(1, r.rejected)
+        assertEquals(0, r.conflictsResolved, "削除の上に封じ直さない")
+        assertIs<SyncStatus.Incomplete>(r.status)
+        assertEquals(listOf(2L, 1L), server.history(id).map { it.version }, "サーバーに版 3 はできない")
+        assertTrue(server.history(id).first().deleted)
+        assertNull(d.repo.get(SHARED, id), "一覧に戻らない")
+        val rej = d.repo.rejectedChanges().single()
+        assertEquals("deleted_on_server", rej.reason)
+        assertEquals(PendingKind.PUT, rej.kind)
+
+        // 選ぶまでは送らない(同期のたびに 409 を繰り返さない)
+        val before = server.requests.count { it.method == "PUT" }
+        assertIs<SyncStatus.Incomplete>(d.sync().status)
+        assertEquals(before, server.requests.count { it.method == "PUT" })
+    }
+
+    @Test
+    fun retryOfCreateOnDeletedItemRevivesItOnTopOfTheTombstoneAndDoesNotStall() {
+        val (d, server, id) = createOnDeletedSetup()
+        d.sync()
+        assertTrue(d.repo.retryRejected(d.repo.rejectedChanges().single().id))
+        assertTrue(d.repo.rejectedChanges().isEmpty())
+        assertEquals(listOf(2L), d.db.outbox.all().map { it.baseVersion }, "削除(版 2)の次の版として積み直す")
+        assertEquals("from-backup", (d.repo.get(SHARED, id)!!.content as LoginItem).password)
+
+        val r = d.sync()
+        assertIs<SyncStatus.Idle>(r.status, "再送を選んだら止まり続けない")
+        assertEquals(1, r.pushed)
+        assertEquals(0, r.rejected)
+        assertEquals(listOf(3L, 2L, 1L), server.history(id).map { it.version })
+        val v = d.repo.get(SHARED, id)!!
+        assertEquals("from-backup", (v.content as LoginItem).password)
+        assertFalse(v.isPending)
+        assertEquals(0, d.db.outbox.size())
+    }
+
+    @Test
+    fun discardOfCreateOnDeletedItemKeepsItDeleted() {
+        val (d, server, id) = createOnDeletedSetup()
+        d.sync()
+        assertTrue(d.repo.discardRejected(d.repo.rejectedChanges().single().id))
+        assertIs<SyncStatus.Idle>(d.sync().status)
+        assertNull(d.repo.get(SHARED, id))
+        assertEquals(2, server.history(id).size)
+    }
+
+    @Test
+    fun followingEditsOfCreateOnDeletedItemAreRejectedTogetherAndRetriedInOrder() {
+        val (d, server, id) = createOnDeletedSetup(extraEdit = true)
+        val r = d.sync()
+        assertEquals(2, r.rejected, "後続の編集も削除の上に送らない")
+        assertEquals(2, server.history(id).size)
+        val rej = d.repo.rejectedChanges()
+        assertEquals(listOf("deleted_on_server", "deleted_on_server"), rej.map { it.reason })
+
+        assertTrue(d.repo.retryRejected(rej.first().id))
+        assertEquals(listOf(2L, 3L), d.db.outbox.all().map { it.baseVersion })
+        val r2 = d.sync()
+        assertIs<SyncStatus.Idle>(r2.status)
+        assertEquals(2, r2.pushed)
+        assertEquals(listOf(4L, 3L, 2L, 1L), server.history(id).map { it.version })
+        assertEquals(
+            listOf("from-backup-2", "from-backup"),
+            d.repo.history(SHARED, id).filter { it.version >= 3 }.map { (it.content as LoginItem).password },
+        )
+    }
+
+    @Test
+    fun retryOfCreateOnDeletedItemNeedsUnlockedSession() {
+        val (d, _, _) = createOnDeletedSetup()
+        d.sync()
+        val rejId = d.repo.rejectedChanges().single().id
+        d.session.lock()
+        assertFailsWith<SessionLockedException> { d.repo.retryRejected(rejId) }
+        assertEquals(listOf("deleted_on_server"), d.db.outbox.all().map { it.lastError }, "ロック中は何も書き換えない")
+    }
+
     // ---- 段 2 ----
 
     @Test

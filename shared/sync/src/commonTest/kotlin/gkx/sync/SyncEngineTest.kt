@@ -575,4 +575,65 @@ class SyncEngineTest {
         assertTrue(b.store.historyTexts(I2).isEmpty())
         assertEquals(listOf("known"), b.store.historyTexts(item(9)), "既存の版は上書きされない")
     }
+
+    // ---- T142: 新規作成(土台 0)が、最新が削除のアイテムに当たったら封じ直さない ----
+
+    @Test
+    fun createOnDeletedItemIsRejectedInsteadOfRebasedOntoTheTombstone() = runTest {
+        val server = MockServer()
+        val a = Client("dev-a", server)
+        a.store.localEdit(item(1), "v1")
+        a.sync()
+        a.store.localDelete(item(1))
+        a.sync()
+
+        val b = Client("dev-b", server)
+        b.store.pending += PendingChange(100, PendingKind.PUT, VAULT, item(1), 0, FakeBlob.seal("revived", 1))
+        b.store.pending += PendingChange(101, PendingKind.PUT, VAULT, item(1), 1, FakeBlob.seal("revived-2", 2))
+        b.store.pending += PendingChange(102, PendingKind.PUT, VAULT, item(2), 0, FakeBlob.seal("other", 1))
+        val r = b.sync()
+        assertEquals(2, r.rejected, "同じアイテムの後続も一緒に退避する")
+        assertEquals(1, r.pushed, "ほかのアイテムは送る")
+        assertEquals(0, r.conflictsResolved)
+        assertIs<SyncStatus.Incomplete>(r.status)
+        assertEquals(mapOf(100L to "deleted_on_server", 101L to "deleted_on_server"), b.store.failed.toMap())
+        assertEquals(2, server.ledger.history(item(1)).size, "版 3 はできない")
+        assertEquals(null, b.store.view(item(1)))
+    }
+
+    @Test
+    fun editWithNonZeroBaseOnDeletedItemStillFollowsLastWriterWins() = runTest {
+        // 人間の決定(T142 案 a)の範囲は土台 0 だけ。編集(土台 1 以上)と削除の競合は従来どおり後勝ち
+        val server = MockServer()
+        val a = Client("dev-a", server)
+        val b = Client("dev-b", server)
+        a.store.localEdit(item(1), "v1")
+        a.sync(); b.sync()
+        a.store.localDelete(item(1))
+        b.store.localEdit(item(1), "edited-offline")
+        a.sync()
+        val r = b.sync()
+        assertEquals(0, r.rejected)
+        assertEquals(1, r.pushed)
+        assertEquals("edited-offline", b.store.view(item(1)))
+    }
+
+    @Test
+    fun lostResponseOfCreateFollowedByDeleteIsNotReportedAsRejected() = runTest {
+        // 自分の作成が確定済み(応答を失った)で、その後に削除された: 確定済みとして外すだけ(退避しない)
+        val server = MockServer()
+        val a = Client("dev-a", server)
+        a.store.localEdit(item(1), "v1")
+        server.loseNextWriteResponse = true
+        a.sync()
+        assertEquals(1, a.store.pending.size)
+        val b = Client("dev-b", server)
+        b.sync()
+        b.store.localDelete(item(1))
+        b.sync()
+        val r = a.sync()
+        assertEquals(0, r.rejected)
+        assertEquals(0, a.store.pending.size)
+        assertTrue(a.store.failed.isEmpty())
+    }
 }

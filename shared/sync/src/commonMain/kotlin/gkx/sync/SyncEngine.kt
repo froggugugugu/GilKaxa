@@ -115,6 +115,8 @@ class SyncReport(
  * 送信の失敗の扱い:
  * - 一時的(通信・承認待ち・無効化・ロック中・競合の再試行の上限): キューに残し、次の同期で送る。
  * - 恒久的(`viewer_cannot_write` / `not_member` / 404 / 4xx): 「送れなかった変更」に退避する(再送・破棄は L4 の API)。
+ * - 新規作成(土台 0)の変更が、最新が削除のアイテムに 409 で当たったとき: 削除の上に封じ直さず、同じく退避する
+ *   ([RejectReason.DELETED_ON_SERVER]。削除したアイテムを黙って復活させない。利用者が再送を選べば削除の次の版として送る)。
  */
 class SyncEngine(
     private val api: ApiClient,
@@ -493,8 +495,9 @@ class SyncEngine(
      * 409 の処理(1 トランザクション)。再投稿するなら作り直した変更、この変更の処理を終えるなら null。
      * 1. 最新版を履歴として取り込む(上書きされる側の版は履歴に残る。FR-008)。
      * 2. 自分の変更がすでに確定していれば(応答を失った PUT / DELETE の再送)、確定済みとして外す。
-     * 3. 再試行が上限なら、キューに残して次回に回す(恒久退避にはしない)。
-     * 4. 未送信の変更(同じアイテムの後続も)を新しい版番号で作り直す。ロック中で作り直せなければ次回に回す。
+     * 3. 新規作成(土台 0)なのに最新が削除なら、封じ直さず「送れなかった変更」に回す([RejectReason.DELETED_ON_SERVER])。
+     * 4. 再試行が上限なら、キューに残して次回に回す(恒久退避にはしない)。
+     * 5. 未送信の変更(同じアイテムの後続も)を新しい版番号で作り直す。ロック中で作り直せなければ次回に回す。
      */
     private fun resolveConflict(
         change: PendingChange,
@@ -529,6 +532,20 @@ class SyncEngine(
         if (alreadyConfirmed) {
             store.ack(change.id)
             if (change.kind == PendingKind.PUT) c.pushed++
+            return null
+        }
+        // 新規作成(土台 0)が、最新が削除のアイテムに当たった(T142): 削除の上に封じ直さない(黙って復活させない)。
+        // 同じアイテムの後続の変更も一緒に「送れなかった変更」に回し、再送か破棄かを利用者に選んでもらう。
+        if (change.kind == PendingKind.PUT && change.baseVersion == 0L && latest.deleted) {
+            store.markFailed(change.id, RejectReason.DELETED_ON_SERVER)
+            c.rejected++
+            for (i in nextIdx until pending.size) {
+                val n = pending[i]
+                if (n.id in dropped || n.vaultId != change.vaultId || n.itemId != change.itemId) continue
+                store.markFailed(n.id, RejectReason.DELETED_ON_SERVER)
+                dropped += n.id
+                c.rejected++
+            }
             return null
         }
         if (retriesExceeded) {
