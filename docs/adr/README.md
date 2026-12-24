@@ -7,7 +7,7 @@
 | ADR-001 | [鍵導出と認証に 2SKD と署名認証を使う](ADR_001_key-derivation.md) | Accepted |
 | ADR-002 | [libsodium は公式 tarball を自前ビルドして使う(ionspin は採用しない)](ADR_002_libsodium-selfbuild.md) | Accepted(S-1 / S-1b で確定) |
 | ADR-003 | [端末鍵は Secure Enclave の P-256 で端末秘密を包む](ADR_003_device-key.md) | Proposed(S-2 / T32 の実機確認待ち。M1 は Keychain の暫定実装) |
-| ADR-004 | [家族リカバリーは 2-of-2 の XOR 分割にする](ADR_004_family-recovery.md) | Accepted(M1 では実装しない。M2)。改訂案あり(Proposed。2026-12-19。人間の承認待ち) |
+| ADR-004 | [家族リカバリーは 2-of-2 の XOR 分割にする](ADR_004_family-recovery.md) | Accepted(M1 では実装しない。M2)。M2 に向けた改訂も Accepted(人間の決定。2026-12-25。R-1〜R-8 は推奨どおり) |
 | ADR-005 | [TOTP の HMAC-SHA1 とパスキーの ES256 は OS 標準 API を使う](ADR_005_os-crypto.md) | Accepted(TOTP は実装済み。パスキーは M2 で実装) |
 | ADR-006 | [API は JSON + base64 で表現する](ADR_006_api-json.md) | Accepted |
 | ADR-007 | [サーバーは Tailscale のサイドカーでだけ公開し、TLS は自己署名 + SPKI 固定にする](ADR_007_server-exposure.md) | Accepted(S-6 で iPhone から到達を確認) |
@@ -23,6 +23,6 @@
 | ADR-017 | [iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける](ADR_017_ats-exception-tsnet.md) | Accepted(人間の決定。2026-12-05) |
 | ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定)。改訂案あり(Proposed。2026-12-19。ログインの保存の提案) |
 | ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。AAGUID と flags は T117 で具体化。取り込みは S-7 で確定) |
-| ADR-020 | [共有の保管庫は署名つきの名簿と送り主つきの鍵の包みで配り、鍵の世代は保管庫とアイテム版に番号で持つ](ADR_020_vault-sharing.md) | Proposed(案。2026-12-19。人間の承認待ち) |
+| ADR-020 | [共有の保管庫は署名つきの名簿と送り主つきの鍵の包みで配り、鍵の世代は保管庫とアイテム版に番号で持つ](ADR_020_vault-sharing.md) | Accepted(人間の決定。2026-12-25。D-1〜D-9 は推奨どおり) |
 
 新しい判断は `/adr` の雛形(`.agents/skills/adr/references/adr-template.md`)で足し、この表に 1 行足す。置き換えるときは旧 ADR を `Superseded by ADR-NNN` にする。
