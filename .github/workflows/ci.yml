@@ -33,6 +33,12 @@ jobs:
       - run: make test-tools
       - run: make protocol-validate
       - run: make vectors-check
+      # テスト用の口(時計を進める口)が配布するバイナリに無く、タグ gkxtest のバイナリにだけ有ること
+      - run: make server-check-testhooks
+      # Chrome 拡張(node --test。npm の依存なし)。node はランナーに入っているものを使う(版を出しておく。
+      # 拡張は版を指定していない。node:test と ES module が使える 20 以上で動く)。必須チェックの名前を増やさないため、このジョブに置く
+      - run: node --version
+      - run: make ext-test
 
   # 目安: 3〜6 分(ubuntu)。G3(FR-001 受け入れ基準 2): 本物の x86_64 でイメージをビルドし、起動して /v1/hello に
   # HTTPS で到達できることを確かめる(tailscale なし。一時ボリューム・一時ポート)。
