@@ -7,8 +7,11 @@ WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
 COPY . .
+# GKX_BUILD_TAGS は既定で空(配布するイメージ)。結合テスト用のイメージだけ gkxtest を渡す(時計を進める口が付く。T130)。
+# 配布するバイナリに口が入っていないことは scripts/check-testhooks.sh が確かめる。
+ARG GKX_BUILD_TAGS=""
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" -o /out/gilkaxad ./cmd/gilkaxad
+    go build -trimpath -ldflags="-s -w" -tags "$GKX_BUILD_TAGS" -o /out/gilkaxad ./cmd/gilkaxad
 RUN mkdir -p /out/data
 
 # distroless static(nonroot)は S-6 で使った digest(index)
