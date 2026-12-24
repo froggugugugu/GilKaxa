@@ -10,7 +10,7 @@
 | -------- | ------ | ---- |
 | `meta` | `id`(常に 1) | `schema_version`、`server_id`、`proto_version`、`age_recipient`(NULL 可)。`0002` で系統の識別子 `restore_id`(乱数 16 バイトの 16 進)・`restore_epoch`(復元の回数)・直近の復元の記録(`restore_base_id` / `restore_head_seq` / `restored_at`)を追加 |
 | `restore_declaration` | `restore_id` | 管理者の復元の宣言(`0002`)。署名は検証せず保存し、検証は端末が行う。再復元で `meta.restore_id` が変わると新しい ID の行は無い(= 未宣言)。過去の行は残る |
-| `member` | `id` | 管理者は `role = 'admin'` の部分一意インデックス `member_single_admin` で 1 人に限る。`recovery_wrap` と `recovery_auth_pk` を持つ |
+| `member` | `id` | 管理者は `role = 'admin'` の部分一意インデックス `member_single_admin` で 1 人に限る。`recovery_wrap` と `recovery_auth_pk` を持つ。`family_recovered_at` / `family_recovery_undone_at`(`0004`。NULL 可)は、最後に家族リカバリーで復旧された時刻と、その復旧が取り消された時刻(同期の同名の項目の元。要求の行は 90 日で消えるので、ここに持つ) |
 | `device` | `id` | `member_id` で索引。端末の署名公開鍵を持つ。`0004` で `created_at`(登録の時刻)と `revoked_at`(無効化の時刻)を追加。どちらも NULL 可(`0004` より前の端末。`created_at` が NULL = 前から有った端末、`revoked_at` が NULL = 復旧の確認と停止の例外を許さない) |
 | `invite` | `token_hash`(SHA-256 の 32 バイト) | 平文のトークンは保存しない。`role` は admin / member。未使用の admin 招待は部分一意インデックス `invite_single_open_admin` で 1 件に限る |
 | `vault` | `id` | 保管庫。`0003` で `owner_member`(持ち主。NULL = 持ち主が家族から外れ、管理者がまだ指名していない)・`key_generation`(鍵の今の世代の正)・`rotation_pending`(メンバーが外れた後、まだ鍵を作り直していない)を追加 |

@@ -29,7 +29,7 @@ make server-build        # dist/gilkaxad-linux-{amd64,arm64}
 make server-image        # buildx で amd64 / arm64 のイメージを OCI tar(server/dist/)に出力
 make server-image-load   # 単一アーキ(ARCH=arm64|amd64)をローカルに載せる
 make server-image-smoke  # ARCH=amd64|arm64。一時ボリューム・一時ポートで起動し /v1/hello と SPKI 指紋を確認(GKX_SMOKE_REQUIRE_NATIVE=1 でエミュレーションを禁止)
-make server-check-testhooks # 配布するバイナリに「時計を進める口」が無い・ビルドタグ gkxtest のバイナリには有る・その口のテストが通る(Docker)
+make server-check-testhooks # 配布するバイナリに「時計を進める口」が無く GILKAXA_TEST_CLOCK=1 では起動を拒む・ビルドタグ gkxtest のバイナリは同じ変数で起動して口が応える・その口のテストが通る(Docker)
 make server-up           # server/compose.yaml を起動(server/.env が必要)
 make server-fuzz         # FUZZ_PKG / FUZZ_TARGET で指定(既定は internal/auth の FuzzParseHeaders)
 make server-fuzz-all     # Makefile の FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ回す
@@ -110,9 +110,9 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | DELETE | `/v1/vaults/{vault_id}/items/{item_id}` | 端末署名 | アイテムの削除(tombstone) |
 | GET | `/v1/vaults/{vault_id}/items/{item_id}/versions` | 端末署名 | 版の履歴 |
 | GET | `/v1/recovery/config` | 端末署名 | 家族リカバリーの自分の設定と、自分が承認者になっている相手の一覧(ADR-004 改訂) |
-| PUT | `/v1/recovery/config` | 端末署名 + `current_auth_sig` | 家族リカバリーの設定・設定し直し(承認者は 1 人) |
+| PUT | `/v1/recovery/config` | 端末署名 + `current_auth_sig` | 家族リカバリーの設定・設定し直し(承認者は 1 人。本人と承認者が名簿に `active` で載っていなければ 409 `not_in_roster`) |
 | DELETE | `/v1/recovery/config` | 端末署名 | 家族リカバリーの設定をやめる |
-| POST | `/v1/recovery/requests` | 端末署名(承認者) | 復旧の要求を始める(48 時間の待機が始まる) |
+| POST | `/v1/recovery/requests` | 端末署名(承認者) | 復旧の要求を始める(48 時間の待機が始まる。名簿の条件は設定と同じ) |
 | GET | `/v1/recovery/status` | 端末署名(無効化された本人の端末も条件つきで可) | 要求の状態と、取り消せる完了(`undo`) |
 | POST | `/v1/recovery/requests/{request_id}/cancel` | 端末署名(本人・承認者・管理者。無効化された本人の端末も条件つきで可) | 要求を止める |
 | POST | `/v1/recovery/requests/{request_id}/collect` | なし(封は要求の一時公開鍵宛て) | 48 時間後に断片・封筒・名簿を受け取る |
@@ -121,7 +121,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | POST | `/v1/admin/invites` | 端末署名(管理者) | 招待の発行 |
 | POST | `/v1/admin/members/{member_id}/approve` | 端末署名(管理者) | メンバーの承認 |
 | POST | `/v1/admin/members/{member_id}/disable` | 端末署名(管理者) | 家族の削除(取り消せない。管理者は対象にできない) |
-| GET | `/v1/admin/ownerless-vaults` | 端末署名(管理者) | 持ち主の居ない共有の保管庫の一覧 |
+| GET | `/v1/admin/ownerless-vaults` | 端末署名(管理者) | 持ち主の居ない共有の保管庫の一覧(メンバーが 1 人も残っていない保管庫は出さない) |
 | PUT | `/v1/admin/vaults/{vault_id}/owner` | 端末署名(管理者) | 持ち主の居ない共有の保管庫に持ち主を指名する |
 | PUT | `/v1/admin/roster` | 端末署名(管理者) | 名簿を新しい版に置き換える(署名は検証せず保存。検証は端末) |
 | POST | `/v1/admin/devices/{device_id}/revoke` | 端末署名(管理者) | 端末の無効化 |
