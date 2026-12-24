@@ -44,9 +44,9 @@ class PasskeyInboxEntry internal constructor(
 
 /**
  * 受け渡し領域を見た結果。[unreadable] は読まなかったファイルの数(形が違う・大きすぎる・[PasskeyInbox.MAX_ENTRIES] を超えた分。
- * 消さずに残す)。
+ * 消さずに残す)。[alreadyImported] は、すでに保管庫のアイテムになっていると呼び出し側が答えたアイテム ID(中身は読んでいない)。
  */
-class PasskeyInboxScan(val entries: List<PasskeyInboxEntry>, val unreadable: Int)
+class PasskeyInboxScan(val entries: List<PasskeyInboxEntry>, val unreadable: Int, val alreadyImported: List<String> = emptyList())
 
 /**
  * 拡張で作ったパスキーの受け渡し領域(ADR-018 (f))。拡張は端末の DB に書かないので、作ったパスキーをここに暗号文で置き、
@@ -75,13 +75,24 @@ class PasskeyInbox(private val files: PasskeyInboxFiles, private val keys: KeyHi
         files.write(fileName(itemId), text)
     }
 
-    /** 置いてあるものの一覧(アイテム ID 順)。一時ファイルなど `.json` でない名前は数えない。 */
-    fun scan(): PasskeyInboxScan {
+    /**
+     * 置いてあるものの一覧(アイテム ID 順)。一時ファイルなど `.json` でない名前は数えない。
+     * [alreadyImported](アイテム ID → すでに保管庫のアイテムになっているか)が true の分は、中身を読まずに
+     * [PasskeyInboxScan.alreadyImported] へ入れ、件数の上限([MAX_ENTRIES])にも数えない(取り込みは済んだが、サーバーへ届くまで
+     * 消さずに置いてあるファイルが、新しく置かれた分を上限の外へ押し出さないように)。
+     */
+    fun scan(alreadyImported: (String) -> Boolean = { false }): PasskeyInboxScan {
         val entries = ArrayList<PasskeyInboxEntry>()
+        val imported = ArrayList<String>()
         var unreadable = 0
         var seen = 0
         for (name in files.list().sorted()) {
             if (!name.endsWith(SUFFIX)) continue
+            val id = name.removeSuffix(SUFFIX)
+            if (isCanonicalUuid(id) && alreadyImported(id)) {
+                imported += id
+                continue
+            }
             if (++seen > MAX_ENTRIES) {
                 unreadable++ // 上限を超えた分は中身を読まない(次の回に、取り込まれて減った後で読む)
                 continue
@@ -89,7 +100,7 @@ class PasskeyInbox(private val files: PasskeyInboxFiles, private val keys: KeyHi
             val entry = parse(name)
             if (entry == null) unreadable++ else entries += entry
         }
-        return PasskeyInboxScan(entries, unreadable)
+        return PasskeyInboxScan(entries, unreadable, imported)
     }
 
     /** [vk] で開く。鍵が違う・改ざん・中身がパスキーでないは null。戻り値の秘密鍵は呼び出し側がゼロ化する。 */
@@ -98,7 +109,7 @@ class PasskeyInbox(private val files: PasskeyInboxFiles, private val keys: KeyHi
         return (opened as? ItemOpenResult.Opened)?.content as? PasskeyItem
     }
 
-    /** 取り込みが済んだ 1 件を消す。 */
+    /** 取り込みが済み、サーバーへ届いた 1 件を消す。 */
     fun remove(itemId: String) {
         if (isCanonicalUuid(itemId)) files.delete(fileName(itemId))
     }

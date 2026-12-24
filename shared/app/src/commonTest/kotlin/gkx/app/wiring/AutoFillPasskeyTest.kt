@@ -158,7 +158,7 @@ class AutoFillPasskeyTest {
             is AppState.Locked -> assertIs<AppResult.Ok<UnlockedVault>>(runSync { state.gate.unlockWithBiometrics() }).value
             else -> error("解錠できる状態でない: $state")
         }
-        assertTrue(passkeyInboxAt(dir).scan().entries.isEmpty(), "取り込んだファイルは消える")
+        assertEquals(2, passkeyInboxAt(dir).scan().entries.size, "取り込んだファイルは、サーバーに届くまで置いておく")
         val passkeys = vault.listItems().filter { it.content is PasskeyItem }
         assertEquals(2, passkeys.size)
         assertTrue(passkeys.all { it.isPending }, "送信待ち")
@@ -186,9 +186,22 @@ class AutoFillPasskeyTest {
         rt.onForeground()
         assertEquals(3, vault.listItems().count { it.content is PasskeyItem })
         assertTrue(vault.passkeyIdentities().any { it.recordId == r3.recordId })
-        assertTrue(passkeyInboxAt(dir).scan().entries.isEmpty())
+        assertEquals(3, passkeyInboxAt(dir).scan().entries.size, "未送信のあいだは置いておく")
+
+        // ---- サーバーに届いたら、次の取り込み(前面への復帰)でファイルが消える。アイテムと候補はそのまま ----
+        assertIs<SyncStatus.Idle>(runSync { vault.syncNow() }.status)
+        assertTrue(vault.listItems().filter { it.content is PasskeyItem }.none { it.isPending })
+        assertEquals(3, passkeyInboxAt(dir).scan().entries.size, "消すのは取り込みの回")
+        rt.onForeground()
+        assertTrue(passkeyInboxAt(dir).scan().entries.isEmpty(), "届いた分のファイルは消える")
+        assertEquals(3, vault.passkeyIdentities().size)
+        assertFalse(vault.passkeyImportStatus.needsAttention)
         vault.lock()
         rt.close()
+        val (reader3, session3) = openExtension(dir, bio)
+        assertEquals(3, session3.passkeyCandidates(rp, emptyList()).size, "拡張は保管庫の側から読める")
+        session3.close()
+        reader3.close()
     }
 
     // ---- 性質ごとの確認(落ちたときに、どの性質が壊れたかが名前で分かるようにする) ----
@@ -300,12 +313,14 @@ class AutoFillPasskeyTest {
         val f = Fixture()
         val r = f.extension { register(it) }
         f.app { vault -> assertEquals(listOf(r.recordId), vault.passkeyIdentities().map { it.recordId }) }
-        assertEquals(0, f.inboxFiles(), "取り込み済み(保管庫のアイテムだけにある)")
+        assertEquals(1, f.inboxFiles(), "取り込み済み。ファイルはサーバーに届くまで置いてある")
         f.extension { s ->
+            assertEquals(1, s.passkeyCandidates(rp, emptyList()).size, "保管庫と受け渡し領域の両方にあっても、候補は 1 つ")
             assertEquals(PasskeyRegistrationOutcome.Excluded, s.registerPasskey(rp, "alice", handle, listOf(r.credentialId)))
-            assertEquals(0, f.inboxFiles(), "ファイルは増えない")
+            assertEquals(1, f.inboxFiles(), "ファイルは増えない")
             assertIs<PasskeyRegistrationOutcome.Registered>(s.registerPasskey(rp, "alice", handle, listOf(ByteArray(32))))
-            assertEquals(1, f.inboxFiles())
+            assertEquals(2, f.inboxFiles())
+            assertEquals(2, s.passkeyCandidates(rp, emptyList()).size)
         }
     }
 

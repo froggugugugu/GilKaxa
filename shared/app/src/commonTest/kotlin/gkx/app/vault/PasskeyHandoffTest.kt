@@ -36,52 +36,108 @@ class PasskeyHandoffTest {
         assertEquals("PendingPasskey($vaultId/$itemId)", pending.toString())
     }
 
+    /** その版がサーバーに届いた状態にする(`MockServer` は個人保管庫を持たないので、確定の印を直接付ける)。 */
+    private fun confirm(itemId: String, version: Long, seq: Long) = d.db.confirmItemSeq(d.personalVault, itemId, version, seq)
+
     @Test
-    fun importMakesTheSameItemOnceAndRemovesTheFile() {
+    fun importMakesTheSameItemOnceAndKeepsTheFileWhileUnsent() {
         val a = newTestPasskey("a.example")
         val b = newTestPasskey("b.example")
         val (vaultId, idA) = handoff.stage(a)
         val (_, idB) = handoff.stage(b)
 
         assertEquals(PendingPasskeyImport(2, 0), handoff.importAll())
-        assertTrue(files.files.isEmpty(), "取り込んだファイルは消える")
+        assertEquals(setOf("$idA.json", "$idB.json"), files.files.keys, "サーバーに届くまでファイルは消さない")
         assertEquals(2, d.db.outbox.size(), "送信待ちに 1 件ずつ")
         assertEquals(a, assertNotNull(d.repo.get(vaultId, idA)).content)
         assertEquals(b, assertNotNull(d.repo.get(vaultId, idB)).content)
         assertEquals(1, assertNotNull(d.repo.get(vaultId, idA)).version)
-        assertTrue(handoff.pending().isEmpty())
+        assertTrue(handoff.pending().isEmpty(), "保管庫にあるものは受け渡し領域の側から出さない(候補に 2 回出ない)")
 
-        // もう一度呼んでも増えない
+        // 未送信のあいだは、何度呼んでも増えず、残りにも数えない
+        repeat(2) {
+            assertEquals(PendingPasskeyImport(0, 0), handoff.importAll())
+            assertEquals(2, files.files.size)
+            assertEquals(2, d.repo.list().size)
+            assertEquals(2, d.db.outbox.size())
+            assertEquals(1, d.repo.history(vaultId, idA).size)
+        }
+    }
+
+    @Test
+    fun fileIsRemovedOnTheImportAfterTheVersionIsConfirmed() {
+        val (vaultId, idA) = handoff.stage(newTestPasskey("a.example"))
+        val (_, idB) = handoff.stage(newTestPasskey("b.example"))
+        handoff.importAll()
+        confirm(idA, 1, 10)
+        // 確定しただけでは消えない(消すのは次の取り込みの回)
+        assertEquals(2, files.files.size)
         assertEquals(PendingPasskeyImport(0, 0), handoff.importAll())
+        assertEquals(setOf("$idB.json"), files.files.keys, "届いた分だけ消す")
         assertEquals(2, d.repo.list().size)
-        assertEquals(2, d.db.outbox.size())
+        assertEquals(1, d.repo.history(vaultId, idA).size)
+        confirm(idB, 1, 11)
+        handoff.importAll()
+        assertTrue(files.files.isEmpty())
+        assertEquals(2, d.repo.list().size, "ファイルを消してもアイテムは残る")
     }
 
     @Test
-    fun crashBetweenCommitAndDeleteDoesNotDuplicate() {
-        val (vaultId, itemId) = handoff.stage(newTestPasskey())
-        val leftover = files.files.getValue("$itemId.json")
+    fun fileRebuildsTheItemWhenTheDatabaseLostIt() {
+        val item = newTestPasskey()
+        val (vaultId, itemId) = handoff.stage(item)
         assertEquals(1, handoff.importAll().imported)
-        // DB には書けたが、ファイルを消す前に落ちた状態を作る
-        files.files["$itemId.json"] = leftover
-        assertTrue(handoff.pending().isEmpty(), "保管庫にあるものは受け渡し領域の側から出さない")
-        assertEquals(PendingPasskeyImport(0, 0), handoff.importAll())
-        assertTrue(files.files.isEmpty(), "残っていたファイルだけ消す")
-        assertEquals(1, d.repo.list().size)
-        assertEquals(1, d.db.outbox.size())
-        assertEquals(1, d.repo.history(vaultId, itemId).size)
+        // 取り込みの書き込みが電源断で失われた状態: 同じ保管庫と鍵で、アイテムの無い DB を開く
+        val lost = Device(M_A, MockServer(), KeyHierarchy().newVaultKey(), personalVaultId = d.personalVault, seeded = false, inheritKeysFrom = d)
+        for (v in d.db.listVaults()) {
+            lost.db.putVault(v)
+            d.db.listMemberships(v.id).forEach(lost.db::putMembership)
+            d.db.listKeyWraps(v.id, M_A).forEach(lost.db::putKeyWrap)
+        }
+        val again = PasskeyHandoff(lost.db, lost.session, lost.repo, PasskeyInbox(files, lost.keys), lost.clock)
+        assertEquals(listOf(itemId), again.pending().map { it.itemId }, "拡張からも引き続き使える")
+        assertEquals(PendingPasskeyImport(1, 0), again.importAll())
+        assertEquals(item, assertNotNull(lost.repo.get(vaultId, itemId)).content)
+        assertEquals(1, lost.db.outbox.size())
     }
 
     @Test
-    fun deletedItemIsNotResurrectedByALeftoverFile() {
+    fun deletedItemIsNotResurrectedByTheKeptFile() {
         val (vaultId, itemId) = handoff.stage(newTestPasskey())
-        val leftover = files.files.getValue("$itemId.json")
         handoff.importAll()
         d.repo.delete(vaultId, itemId)
-        files.files["$itemId.json"] = leftover
         assertEquals(PendingPasskeyImport(0, 0), handoff.importAll())
+        assertEquals(1, files.files.size, "削除もサーバーに届くまでは置いておく")
         assertTrue(d.repo.list().isEmpty(), "削除したパスキーは戻らない")
-        assertTrue(handoff.pending().isEmpty())
+        assertTrue(handoff.pending().isEmpty(), "拡張の候補にも戻らない")
+        // 作成の版が届けば消す(削除の版が未送信でも、サーバーには鍵がある)
+        confirm(itemId, 1, 10)
+        handoff.importAll()
+        assertTrue(files.files.isEmpty())
+        assertTrue(d.repo.list().isEmpty())
+        assertEquals(2, d.repo.history(vaultId, itemId).size)
+    }
+
+    @Test
+    fun unsentFilesDoNotCrowdOutNewOnesAtTheLimit() {
+        // 取り込み済みで未送信のファイルを、件数の上限ちょうどまで作る
+        val text = handoff.stage(newTestPasskey("first.example")).let { (_, id) -> files.files.getValue("$id.json") to id }
+        handoff.importAll()
+        val content = assertNotNull(d.repo.list().single().content)
+        for (k in 1 until PasskeyInbox.MAX_ENTRIES) {
+            // 名前順で先に来る ID にする(新しい分が上限の外へ押し出される並び)
+            d.repo.createWithId(d.personalVault, uuid(k), content)
+            files.files[uuid(k) + ".json"] = text.first.replace(text.second, uuid(k))
+        }
+        assertEquals(PasskeyInbox.MAX_ENTRIES, files.files.size)
+        assertEquals(PendingPasskeyImport(0, 0), handoff.importAll(), "未送信の分は残りに数えない")
+
+        val fresh = newTestPasskey("fresh.example")
+        val (_, freshId) = handoff.stage(fresh)
+        assertEquals(listOf(freshId), handoff.pending().map { it.itemId }, "上限いっぱいでも、新しい分を拡張が読める")
+        assertEquals(PendingPasskeyImport(1, 0), handoff.importAll())
+        assertEquals(fresh, assertNotNull(d.repo.get(d.personalVault, freshId)).content)
+        assertEquals(PasskeyInbox.MAX_ENTRIES + 1, files.files.size)
     }
 
     @Test
@@ -95,9 +151,12 @@ class PasskeyHandoffTest {
         files.files[uuid(3) + ".json"] = text.replace(good, uuid(3)).replace(d.personalVault, SHARED)
 
         assertEquals(PendingPasskeyImport(1, 3), handoff.importAll())
-        assertEquals(setOf(uuid(1) + ".json", uuid(2) + ".json", uuid(3) + ".json"), files.files.keys, "開けないものは消さない")
+        assertEquals(setOf("$good.json", uuid(1) + ".json", uuid(2) + ".json", uuid(3) + ".json"), files.files.keys, "開けないものは消さない")
         assertEquals(1, d.repo.list().size)
+        assertEquals(PendingPasskeyImport(0, 3), handoff.importAll(), "残りに数えるのは取り込めないものだけ")
+        d.db.confirmItemSeq(d.personalVault, good, 1, 10)
         assertEquals(PendingPasskeyImport(0, 3), handoff.importAll())
+        assertEquals(setOf(uuid(1) + ".json", uuid(2) + ".json", uuid(3) + ".json"), files.files.keys)
     }
 
     @Test
@@ -169,7 +228,7 @@ class PasskeyHandoffTest {
         val (_, good) = handoff.stage(newTestPasskey("good.example"))
         assertEquals(listOf(good), handoff.pending().map { it.itemId })
         assertEquals(PendingPasskeyImport(1, 2), handoff.importAll())
-        assertEquals(leftovers, files.files.keys, "取り込まないものは消さずに残す")
+        assertEquals(leftovers + "$good.json", files.files.keys, "取り込まないものは消さずに残す")
         assertTrue(handoff.pending().isEmpty())
         assertEquals(listOf("good.example"), d.repo.list().map { (it.content as PasskeyItem).relyingParty })
     }

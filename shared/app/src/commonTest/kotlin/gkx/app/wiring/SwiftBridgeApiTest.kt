@@ -274,7 +274,7 @@ class SwiftBridgeApiTest {
         assertTrue(v.passkeyIdentities().isEmpty(), "取り込むまでは保管庫に無い")
 
         assertEquals(PendingPasskeyImport(2, 1), assertIs<AppResult.Ok<PendingPasskeyImport>>(v.importPendingPasskeys()).value)
-        assertEquals(setOf("broken.json"), inbox.files.keys)
+        assertEquals(3, inbox.files.size, "取り込んだ 2 件のファイルは、サーバーに届くまで置いておく")
         // 取り込めずに残った件数を捨てない(画面が知らせる)
         assertEquals(PasskeyImportStatus(remaining = 1, failed = false), v.passkeyImportStatus)
         assertTrue(v.passkeyImportStatus.needsAttention)
@@ -297,7 +297,7 @@ class SwiftBridgeApiTest {
         assertIs<AppError.Locked>(assertIs<AppResult.Err>(v.importPendingPasskeys()).error)
         assertEquals(PasskeyImportStatus(1, false), v.passkeyImportStatus, "ロック中は何もしていないので、前の状態のまま")
         assertTrue(v.passkeyIdentities().isEmpty())
-        assertEquals(2, inbox.files.size)
+        assertEquals(4, inbox.files.size)
     }
 
     @Test
