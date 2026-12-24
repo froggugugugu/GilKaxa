@@ -62,16 +62,19 @@
 | テーブル | 主キー | 要点 |
 | -------- | ------ | ---- |
 | `schema_version` | `id`(常に 1) | 独自のマイグレーション版(`PRAGMA user_version` は使わない) |
-| `vault` | `id` | `kind` は personal / shared |
+| `vault` | `id` | `kind` は personal / shared。スキーマ版 3 で `owner_member`(持ち主。居なければ NULL)・`key_generation`(鍵の今の世代)・`rotation_pending`(作り直し待ち)・`owner_changed` / `previous_owner`(持ち主が変わったことをまだ知らせていない印と、前の持ち主)・`needs_backfill`(途中から入った保管庫の現行の版の取り直しが済んでいない)を追加 |
 | `membership` | `(vault_id, member_id)` | `role` は editor / viewer |
-| `vault_key_wrap` | `(vault_id, member_id, key_generation)` | 世代ごとの鍵の包み |
-| `item_version` | `(vault_id, item_id, version)` | 全版を保持。`seq` は未送信の間 NULL |
-| `sync_state` | `id`(常に 1) | `cursor` は最後に適用した `change_log.seq` |
+| `vault_key_wrap` | `(vault_id, member_id, key_generation)` | 世代ごとの鍵の包み。`wrapped_by`(版 3)は包んだメンバー(送り主)。個人の保管庫の匿名の包みは NULL |
+| `wrap_acceptance` | `(vault_id, key_generation)` | 受け入れた包みの送り主(世代ごと。版 3)。一度受け入れた世代は、同じ送り主の包みだけを使い続ける(ADR-020) |
+| `roster_state` | `id`(常に 1) | 検証できた名簿の版と署名(版 3。`version = 0` は未受領) |
+| `roster_member` | `member_id` | 検証できた名簿の人(版 3)。`personal_pk`・`display_name`・`status`(active / disabled)。**表示名は平文**(サーバーも平文で持つ家族の表示名。アイテムの内容ではない) |
+| `item_version` | `(vault_id, item_id, version)` | 全版を保持。`seq` は未送信の間 NULL。`key_generation`(封じた鍵の世代)と `resealed`(封じ直しの版)は版 3(`outbox` と `restore_orphan` にも同じ 2 列) |
+| `sync_state` | `id`(常に 1) | `cursor` は最後に適用した `change_log.seq`。`proto`(版 3)は最後に同期した規約バージョン(1 で始まり、規約バージョン 2 のアプリが最初の同期で 1 度だけ最初から取り直す) |
 | `outbox` | `id`(AUTOINCREMENT) | 未送信の変更。`id` 昇順が送信順。`kind` は item_put / item_delete |
 | `restore_state` | `id`(常に 1) | 受け入れ済みの `restore_id`・宣言の `head_seq` と `declared_at`(下限)・再同期の `phase`(none / pulling / replan)。スキーマ版 2 で追加 |
 | `restore_orphan` | `id`(AUTOINCREMENT) | 巻き戻しで退避した、復元前の確定版(暗号文のまま)。`(restore_id, vault_id, item_id, version)` が一意。`state` は pending / resent / marked。データを消さないための退避先 |
 
-- 値はすべて暗号文のまま保存し、平文の列は持たない。
+- アイテムと保管庫名は暗号文のまま保存する。平文で持つのは ID・番号・印と、名簿の公開鍵・表示名・状態だけ。
 - `STRICT` は付けない(SQLDelight の既定方言の制約)。
 - 1 行だけのテーブルは `id = 1` の CHECK で強制する。
 

@@ -76,6 +76,7 @@
 - サーバーのテストで名簿を作るときは `t121RosterOf`(`server/internal/api/vaults_test.go`)を使う(名簿はメンバーの表と照合される)。
 - 認証の例外(`RequireRecoveryWatch`)を使う経路を足すときは、`TestDecisionRevokedDeviceMayWatchAndCancelOnly` の負例にも足す。サーバーで NaCl を import してよいのは `internal/auth/family_seal.go` だけ(`TestNoNaClOrLibsodiumInDeps`)。
 - Mac: `make mac-test`(署名なし。Keychain・App Group・Touch ID の実際の挙動は確かめられない)。Chrome 拡張: `make ext-test`(node のテスト)。
+- ローカル DB の移行のテスト(`shared/storage` の `SchemaMigrationTest`)は、古い版の DB を、その版のコミット済みの DDL の写しで作る(今のスキーマから列を引いて再現しない)。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
 
 ---
@@ -139,7 +140,7 @@
 | ツールバーのボタンに重ねた印(`overlay`)が出ない | ツールバーは `Label` からアイコンだけを取り出して描くので、`Label` に重ねたものは描かれない | `Image` に重ねる(`AdminEntryBadgedButton`) |
 | DEBUG の操作パネルに行を足したら、別の XCUITest が要素を見つけられなくなった | List は画面の外の行を作らない。途中に行を足すと、既存の行が画面の外へ出る | 行は最後に足す。起動引数で済むならパネルに足さない(`-gkxSelfCheck bad\|ok`)。テストは `tapVisible(in:)` で押す |
 | XCUITest のランナーが起動前に kill される・途中で打ち切られる | 同じ derivedData への xcodebuild の同時実行、または同じ Mac のほかのプロジェクトのビルドとテスト(load average が高い) | iOS のビルドとテストは同時に 1 つ。専用のシミュレータを ID で指定して(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`)使い、負荷の低いときにフォアグラウンドで回す。並行して回すなら derivedData を分ける |
-| メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
+| メンバー一覧が再起動で消える | `LocalSyncStore.members`(同期の応答のサーバーの申告)はメモリのみ | 起動後の同期で再取得する。共有の判断には使わない(検証できた名簿をローカル DB の `roster_state` / `roster_member` に保存して使う) |
 | 既存のベクタに 1 件足しただけで Kotlin のテストが落ちる | 件数を固定で確かめるテストがある(`KeyHierarchyTest` の `item_aead`) | 既存のファイルに足さず、新しいベクタのファイルに置く(例: `key_rotation.json`) |
 | ベクタのスキーマを直したら差分が全行になる | `protocol/vectors/schema/vector-file.schema.json` は手書きの書式 | JSON として書き戻さない。変える kind の定義だけを文字列で差し替える |
 | ベクタの JSON が 64 KB を超えると JVM のテストがコンパイルできない(`UTF8 string too large`) | クラスファイルの文字列定数は UTF-8 で 65535 バイトまで | `shared/crypto/build.gradle.kts` の `generateVectorSources` が自動で分割する(手で分けない) |
@@ -180,3 +181,9 @@
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
 - libsodium の版(1.0.22)は読み込み時に照合する。
 - ワンタイムコードは `gkx.crypto.Otp`(HMAC は OS 標準。ADR-005)で計算し、`otpauth://` の解析は `gkx.domain.TotpUri`、設定はログインの `totp`(URI の文字列のまま保存)に置く。アルゴリズム名は `OtpAlgorithm.fromWire` だけが解釈する(`shared/crypto` の外で綴ると `checkNoPrimitivesOutsideCrypto` が失敗する。テストの文字列も対象)。時刻は引数で渡す。`ItemForm` / Swift の `ItemDraft` は `totp` を運ぶ(編集で消さないため)。画面は `ItemForm.totpCode(unixSeconds)` でコードと残り秒数を得る(Swift で計算しない)。設定キーだけの入力は保存のとき URI にそろう
+- 共有の保管庫(ADR-020)のユースケースは `gkx.app.vault` の `VaultSharing`(`VaultSharing.kt`)に置く(作成・メンバーの追加と除外・権限の変更・鍵の作り直し・抜ける)。包む相手の公開鍵は、検証できた名簿で `active` の人のものだけを使い、包む直前に名簿を読み直す(読めない・受け入れられない名簿なら包まない)
+- 共有の保管庫の鍵は、送り主つきの包み(`gkx.crypto.VaultKeyWrapV2`。中は `AuthBox`)だけを開く。使ってよい送り主かは `gkx.domain.WrapSenderRule.decide` だけで決め、開けて中の保管庫 ID と世代が合ったときに、受け入れた送り主を `wrap_acceptance` に記録する(受け入れ済みの世代は、同じ送り主の包みだけを使い続ける)。判定は `UnlockedSession` の中に閉じ、Swift で比べない
+- 自動入力拡張は新しい包みを受け入れない(`UnlockedSession` の `recordWrapAcceptance = false`。DB を読むだけなので記録できない)。拡張で読めるのは、本体で 1 度開いた世代の共有の保管庫だけ
+- 封じ直し(鍵を作り直した後、古い世代の版を新しい鍵で封じて送る)は `ItemRepository.planReseals`。同期エンジンが pull の後に呼ぶ(`gkx.sync` の `Ports.kt` の口)。画面や Swift から呼ばない
+- 同期の応答の未知の `kind`・未知の列挙の値(役割・状態)は、適用せずに読み飛ばす(`SyncChange.Unknown`。警告に残す。同期全体は止めない)。形の違反は従来どおり拒む
+- 管理者が署名する名簿は `gkx.app.admin` の `RosterPublisher` が組み立てる。載せるのは、保存済みの検証済みの名簿の人、管理者自身、指紋を読み合わせて今承認する人、`approval_sig` が端末の管理者署名公開鍵で検証できる人だけ。サーバーが申告しただけの人・公開鍵には署名しない

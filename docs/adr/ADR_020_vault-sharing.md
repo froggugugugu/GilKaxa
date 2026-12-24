@@ -47,7 +47,7 @@ M2 の Phase 6(T120〜T125)は、共有の保管庫(FR-020)、共有の誤操作
   - 保管庫 ID と世代を平文に入れるので、別の保管庫・別の世代の包みとの入れ替えは開いた後の照合で落ちる(足りないもの 3 の b)
   - プリミティブは libsodium の標準(`crypto_box`)で、新しい暗号は持ち込まない
 - 個人の保管庫の包み(世代 1、`crypto_box_seal`)はそのまま読む。個人の保管庫を新しい形へ移すかは D-2
-- `shared/crypto` に `crypto_box`(匿名でない方)の口は無い(2026-12-19 に確認)。あるのは鍵の対の生成と `crypto_box_seal` / `crypto_box_seal_open` だけ(`Sodium.kt:35`、`Sodium.jvm.kt:21-24`、`Sodium.ios.kt:23-26`)。足すのは、JVM は JNA の宣言 2 つ(`crypto_box_easy` / `crypto_box_open_easy`)、iOS は呼び出しの包みだけ(cinterop は `sodium.h` 全体を取り込んでいるので定義の変更は要らない。`sodium.def`)。規模は小さい(T122 の範囲)
+- (解消済み。T122 で `shared/crypto` に `AuthBox` と `VaultKeyWrapV2` を足した。`SealedBox.kt`。以下は判断の時点の記録)`shared/crypto` に `crypto_box`(匿名でない方)の口は無い(2026-12-19 に確認)。あるのは鍵の対の生成と `crypto_box_seal` / `crypto_box_seal_open` だけ(`Sodium.kt:35`、`Sodium.jvm.kt:21-24`、`Sodium.ios.kt:23-26`)。足すのは、JVM は JNA の宣言 2 つ(`crypto_box_easy` / `crypto_box_open_easy`)、iOS は呼び出しの包みだけ(cinterop は `sodium.h` 全体を取り込んでいるので定義の変更は要らない。`sodium.def`)。規模は小さい(T122 の範囲)
 - 設計 付録 A.3 の「`box_seal(各メンバーの personal_pk)`」と FR-020 の「保管庫の鍵を各メンバーの公開鍵で暗号化して配る」のうち、後者は満たす。前者は共有について改める(食い違い 1)
 
 ### 2. メンバーを足し・外し・鍵を作り直せるのは保管庫の持ち主だけ
