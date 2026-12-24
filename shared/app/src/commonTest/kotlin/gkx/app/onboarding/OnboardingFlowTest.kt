@@ -193,8 +193,8 @@ class OnboardingFlowTest {
         assertEquals(OnboardingError.ServerIdMismatch("other", "srv-1"), flow().scanInvite(inviteQr(sid = "other")).err())
         assertEquals(1, server.closed, "失敗した接続は閉じる")
 
-        server.minProto = 2; server.proto = 3
-        assertEquals(OnboardingError.AppUpdateRequired(3, 2), flow().scanInvite(inviteQr()).err())
+        server.minProto = 3; server.proto = 4
+        assertEquals(OnboardingError.AppUpdateRequired(4, 3), flow().scanInvite(inviteQr()).err())
         server.minProto = 0; server.proto = 0
         assertEquals(OnboardingError.ServerUpdateRequired(0, 0), flow().scanInvite(inviteQr()).err())
     }

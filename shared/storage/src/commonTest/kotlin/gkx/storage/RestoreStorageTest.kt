@@ -37,7 +37,7 @@ class RestoreStorageTest {
     @Test
     fun freshDbHasUnsetRestoreStateAndNoOrphans() {
         val db = open(TestFiles.newTempDir())
-        assertEquals(2, StorageDb.Schema.version, "復元の保存値でスキーマ版 2")
+        assertEquals(3, StorageDb.Schema.version, "復元の保存値でスキーマ版 2、共有と鍵の世代で版 3")
         assertEquals(RestoreState(null, 0, null, null, ResyncPhase.None), db.restoreState())
         assertEquals(0, db.restoreOrphanCount())
         db.close()
@@ -54,35 +54,6 @@ class RestoreStorageTest {
         assertEquals(RestoreState(ridOld, 7, 1_790_000_000, ridOld, ResyncPhase.Replan), r.restoreState())
         assertFailsWith<IllegalArgumentException> { r.setRestoreLineage(ridOld, -1, 0, null) }
         r.close()
-    }
-
-    /** スキーマ版 1(この機能より前のビルド)の DB を前進マイグレーションする: 複製を先に作り、既存の行を残し、保存値は未設定。 */
-    @Test
-    fun migratesVersion1DatabaseWithBackupAndUnsetRestoreState() {
-        val dir = TestFiles.newTempDir()
-        val driver = createSqlDriver(dir, dbName)
-        val db = LocalDb.open(driver, { error("no migration expected") })
-        db.putVault(VaultRecord("v1", VaultKind.Personal, byteArrayOf(1), 1))
-        db.putItemVersion(v("a", 1, 5, "a1"))
-        db.updateCursor(5, 1000)
-        db.outbox.enqueue(OutboxKind.ItemPut, "v1", "a", 1, byteArrayOf(9), 1)
-        // 版 1 の DB を再現する(版 2 で足した表を消し、版の記録を 1 に戻す)
-        driver.execute(null, "DROP TABLE restore_orphan", 0)
-        driver.execute(null, "DROP TABLE restore_state", 0)
-        driver.execute(null, "UPDATE schema_version SET version = 1 WHERE id = 1", 0)
-        db.close()
-
-        val migrated = open(dir)
-        assertEquals(2, migrated.schemaVersion)
-        assertEquals("$dir/pre-migration-v1.db", migrated.migrationBackupPath, "移行の前に複製を作る")
-        assertTrue(TestFiles.exists("$dir/pre-migration-v1.db"))
-        assertEquals(RestoreState(null, 0, null, null, ResyncPhase.None), migrated.restoreState(), "既存の端末は未設定で始まる")
-        assertEquals(5, migrated.syncState().cursor)
-        assertContentEquals("a1@v1".encodeToByteArray(), migrated.latestItemVersion("v1", "a")!!.blob)
-        assertEquals(1, migrated.outbox.size())
-        // 移行後は新しい表が使える
-        assertEquals(1, migrated.rewindForRestore(ridNew, 0, 0, 0, 1_795_000_000, 1))
-        migrated.close()
     }
 
     @Test

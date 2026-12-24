@@ -23,19 +23,22 @@ class ItemPayloadRebaser(
 ) : PayloadRebaser {
     override fun rebase(change: PendingChange, newVersion: Long): RebaseResult {
         if (session.isLocked) return RebaseResult.Locked
-        val vk = try {
-            session.vaultKeyFrom(db, change.vaultId)
+        val generation = db.getVault(change.vaultId)?.keyGeneration ?: return RebaseResult.Failed("no_vault_key")
+        val (oldKey, newKey) = try {
+            // 未送信の暗号文は、積んだときの世代の鍵で封じてある。作り直しは保管庫の今の世代の鍵で行う(ADR-020 判断 4)
+            session.vaultKeyFor(db, change.vaultId, change.keyGeneration) to session.vaultKeyFor(db, change.vaultId, generation)
         } catch (e: SessionLockedException) {
             return RebaseResult.Locked
-        } ?: return RebaseResult.Failed("no_vault_key")
+        }
+        if (oldKey == null || newKey == null) return RebaseResult.Failed("no_vault_key")
         // 未送信の暗号文は「土台 + 1」の版で封印されている。
-        return when (val opened = keys.openItem(vk, change.vaultId, change.itemId, change.baseVersion + 1, ItemSchema.CURRENT, change.payload)) {
-            is ItemOpenResult.Opened -> RebaseResult.Rebased(keys.sealItem(vk, change.vaultId, change.itemId, newVersion, opened.content).blob)
+        return when (val opened = keys.openItem(oldKey, change.vaultId, change.itemId, change.baseVersion + 1, ItemSchema.CURRENT, change.payload)) {
+            is ItemOpenResult.Opened ->
+                RebaseResult.Rebased(keys.sealItem(newKey, change.vaultId, change.itemId, newVersion, opened.content).blob, generation)
             is ItemOpenResult.Failed -> RebaseResult.Failed("cannot_open_pending")
         }
     }
 }
 
-/** 自分宛ての鍵の封筒を [LocalDb] から取って VK を開く(キャッシュは [UnlockedSession])。 */
-internal fun UnlockedSession.vaultKeyFrom(db: LocalDb, vaultId: String) =
-    vaultKey(vaultId, db.listKeyWraps(vaultId, memberId))
+/** 保管庫の今の世代の鍵を開く(キャッシュと受け入れの規則は [UnlockedSession.vaultKeyFor])。 */
+internal fun UnlockedSession.vaultKeyFrom(db: LocalDb, vaultId: String) = vaultKeyFor(db, vaultId)

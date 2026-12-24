@@ -82,7 +82,7 @@ class RestoreLineageTest {
     fun helloWithoutRestoreIdIsRejectedAsMalformed() = runSync<Unit> {
         val server = FakeServer()
         server.rewrite = { r, res ->
-            if (r.path == "/v1/hello") gkx.sync.HttpResponseData(200, emptyMap(), "{\"proto\":1,\"min_proto\":1,\"server_id\":\"srv-1\",\"server_version\":\"0.1.0\"}".encodeToByteArray())
+            if (r.path == "/v1/hello") gkx.sync.HttpResponseData(200, emptyMap(), "{\"proto\":2,\"min_proto\":1,\"server_id\":\"srv-1\",\"server_version\":\"0.1.0\"}".encodeToByteArray())
             else res
         }
         val r = EnrollUseCase(server, MemoryDeviceKeyVault(), kdfParams = FastKdf, clock = clock).connect(inviteQr("admin"))

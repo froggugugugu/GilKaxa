@@ -68,6 +68,11 @@ class ItemView(
      * [ItemRepository.preRestoreVersions] から選ばせる([ItemRepository.restorePreRestoreVersion] / [ItemRepository.keepCurrentVersion])。
      */
     val restoreMarked: Boolean = false,
+    /**
+     * true なら、この版は「内容を変えずに新しい世代の鍵で封じ直しただけ」で、前の版と平文が同じことを端末が確かめた(ADR-020 判断 5)。
+     * 履歴の画面は編集として数えない。サーバーが印を付けていても内容が違えば false(編集として扱う)。
+     */
+    val resealed: Boolean = false,
 ) {
     override fun toString(): String = "ItemView($vaultId/$itemId v$version deleted=$deleted pending=$isPending marked=$restoreMarked)"
 }
@@ -155,6 +160,58 @@ class ItemRepository(
         append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemDelete, null)
     }
 
+    /**
+     * 保管庫の間で移す(FR-021。ADR-020 判断 7): 移動先に新しいアイテムとして作り、元を削除する(1 トランザクション)。
+     * 移動先のアイテムの ID を返す。履歴は元の保管庫に残り、移動先へは持ち込まない(移動先のメンバーに過去の版を見せない)。
+     * 元を削除できる権限と、移動先に書ける権限の両方が要る(どちらかが無ければ [VaultPermissionException] で、何も書かない)。
+     * 同じ保管庫・削除済み・開けないアイテムは [IllegalArgumentException] / [ItemNotFoundException] / [IllegalStateException]。
+     */
+    fun move(vaultId: String, itemId: String, toVaultId: String): String {
+        require(vaultId != toVaultId) { "移動先が同じ保管庫" }
+        requireWritable(vaultId, VaultAction.DELETE)
+        requireWritable(toVaultId, VaultAction.WRITE)
+        val versions = effectiveVersions(vaultId, itemId)
+        val latest = versions.lastOrNull()
+        if (latest == null || latest.deleted) throw ItemNotFoundException(vaultId, itemId)
+        val content = view(latest).content ?: throw IllegalStateException("移すアイテムを開けない")
+        val newItemId = newId()
+        db.transaction {
+            append(toVaultId, newItemId, version = 1, base = 0, kind = OutboxKind.ItemPut, content = content)
+            append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemDelete, null)
+        }
+        return newItemId
+    }
+
+    /**
+     * 封じ直しの計画(ADR-020 判断 5。同期エンジンが pull の後・push の前に呼ぶ)。自分が書ける共有の保管庫で、最新版(削除でない・
+     * 確定済み)が保管庫の今の世代より古い鍵で封じられているアイテムを、同じ内容のまま今の世代の鍵で封じ直す変更として積む。
+     * 未送信の変更があるアイテムは飛ばす(その変更が今の世代で送られる)。ロック中・鍵が無い・開けないものは飛ばす(何も書かない)。
+     * 自動ロックの期限は延ばさない。積んだ数を返す。
+     */
+    fun planReseals(): Int {
+        if (session.isLocked) return 0
+        var planned = 0
+        try {
+            for (vault in db.listVaults()) {
+                if (vault.kind != VaultKind.Shared || vault.keyGeneration <= 1) continue
+                val role = db.listMemberships(vault.id).firstOrNull { it.memberId == session.memberId }?.let { VaultRole.fromWire(it.role.wire) }
+                if (role == null || !Permissions.allows(role, VaultAction.WRITE)) continue
+                val queued = db.outbox.all().filter { it.vaultId == vault.id }.map { it.itemId }.toSet()
+                for (r in db.latestItems(vault.id)) {
+                    if (r.deleted || r.seq == null || r.keyGeneration >= vault.keyGeneration || r.itemId in queued) continue
+                    val content = view(r).content ?: continue
+                    append(vault.id, r.itemId, r.version + 1, r.version, OutboxKind.ItemPut, content, resealed = true)
+                    planned++
+                }
+            }
+        } catch (e: SessionLockedException) {
+            return planned
+        } catch (e: VaultPermissionException) {
+            return planned // 今の世代の鍵をまだ開けない(名簿・包みが未着)。次の同期でやり直す
+        }
+        return planned
+    }
+
     // ---- 読み取り ----
 
     /**
@@ -186,10 +243,11 @@ class ItemRepository(
         if (versions.isEmpty() || versions.last().deleted) return null
         val marked = isRestoreMarked(vaultId, itemId)
         var skipped = false
-        for (r in versions.asReversed()) {
+        for (i in versions.indices.reversed()) {
+            val r = versions[i]
             if (r.deleted) return null // 検証に失敗した版の下は削除済み: 削除のまま扱う
             val v = view(r, integrityWarning = skipped, marked = marked)
-            if (v.failure != ItemReadFailure.AUTHENTICATION_FAILED) return v
+            if (v.failure != ItemReadFailure.AUTHENTICATION_FAILED) return if (r.resealed) skipReseals(versions, i, v) else v
             skipped = true
         }
         return view(versions.last(), integrityWarning = true, marked = marked)
@@ -199,7 +257,53 @@ class ItemRepository(
     fun history(vaultId: String, itemId: String): List<ItemView> {
         session.touch()
         val marked = isRestoreMarked(vaultId, itemId)
-        return effectiveVersions(vaultId, itemId).asReversed().map { view(it, marked = marked) }
+        val versions = effectiveVersions(vaultId, itemId)
+        return versions.indices.reversed().map { i ->
+            val v = view(versions[i], marked = marked)
+            if (isVerifiedReseal(versions, i, v)) v.copy(resealed = true) else v
+        }
+    }
+
+    /**
+     * 版 [index] が「封じ直しただけ」と申告されていて、前の版と平文が同じか(端末が確かめる。サーバーは内容を見られないため)。
+     * 違えば false(編集として扱う)。
+     */
+    private fun isVerifiedReseal(versions: List<ItemVersionRecord>, index: Int, current: ItemView): Boolean {
+        val r = versions[index]
+        if (!r.resealed || r.deleted || index == 0) return false
+        val prev = versions[index - 1]
+        if (prev.deleted) return false
+        val a = current.content ?: return false
+        val b = view(prev).content ?: return false
+        return sameContent(a, b)
+    }
+
+    private fun sameContent(a: ItemContent, b: ItemContent): Boolean {
+        val x = ItemSchema.encode(a)
+        val y = ItemSchema.encode(b)
+        try {
+            return x.contentEquals(y)
+        } finally {
+            Wipe.wipe(x)
+            Wipe.wipe(y)
+        }
+    }
+
+    private fun ItemView.copy(resealed: Boolean = this.resealed, authorMember: String = this.authorMember, updatedAt: Long = this.updatedAt) =
+        ItemView(vaultId, itemId, version, content, failure, deleted, authorMember, updatedAt, isPending, integrityWarning, restoreMarked, resealed)
+
+    /**
+     * 最新版 [index] の表示用の写しを、封じ直しを編集として数えない形にする(ADR-020 判断 5): 封じ直しだけの版が続くあいだ
+     * さかのぼり、更新者と更新日時を「最後に内容を変えた版」のものにする(版番号と内容は最新版のまま)。
+     */
+    private fun skipReseals(versions: List<ItemVersionRecord>, index: Int, v: ItemView): ItemView {
+        var i = index
+        var cur = v
+        while (isVerifiedReseal(versions, i, cur)) {
+            i--
+            cur = view(versions[i])
+        }
+        return if (i == index) v else v.copy(authorMember = versions[i].authorMember, updatedAt = versions[i].createdAt)
     }
 
     /** 恒久的に拒否されて送れなかった変更(キューに残っている)。古い順。 */
@@ -234,7 +338,8 @@ class ItemRepository(
      */
     private fun reviveOnDeleted(target: OutboxEntry): Boolean {
         requireWritable(target.vaultId, VaultAction.WRITE)
-        val vk = session.vaultKeyFrom(db, target.vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
+        val vault = db.getVault(target.vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
+        val vk = session.vaultKeyFor(db, target.vaultId, vault.keyGeneration) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
         val chain = db.outbox.all().filter {
             it.id >= target.id && it.vaultId == target.vaultId && it.itemId == target.itemId &&
                 it.lastError == RejectReason.DELETED_ON_SERVER
@@ -243,7 +348,8 @@ class ItemRepository(
         class Planned(val old: OutboxEntry, val base: Long, val payload: ByteArray)
         val plan = chain.map { e ->
             val payload = if (e.kind == OutboxKind.ItemPut) {
-                when (val o = keys.openItem(vk, e.vaultId, e.itemId, e.baseVersion + 1, ItemSchema.CURRENT, e.payload)) {
+                val old = session.vaultKeyFor(db, e.vaultId, e.keyGeneration) ?: throw IllegalStateException("送れなかった変更を開けない")
+                when (val o = keys.openItem(old, e.vaultId, e.itemId, e.baseVersion + 1, ItemSchema.CURRENT, e.payload)) {
                     is ItemOpenResult.Opened -> keys.sealItem(vk, e.vaultId, e.itemId, base + 1, o.content).blob
                     is ItemOpenResult.Failed -> throw IllegalStateException("送れなかった変更を開けない")
                 }
@@ -254,9 +360,12 @@ class ItemRepository(
         db.transaction {
             for (p in plan) {
                 db.putItemVersion(
-                    ItemVersionRecord(p.old.vaultId, p.old.itemId, p.base + 1, null, p.payload, p.old.kind == OutboxKind.ItemDelete, session.memberId, now),
+                    ItemVersionRecord(
+                        p.old.vaultId, p.old.itemId, p.base + 1, null, p.payload, p.old.kind == OutboxKind.ItemDelete, session.memberId, now,
+                        vault.keyGeneration,
+                    ),
                 )
-                db.outbox.enqueue(p.old.kind, p.old.vaultId, p.old.itemId, p.base, p.payload, p.old.createdAt)
+                db.outbox.enqueue(p.old.kind, p.old.vaultId, p.old.itemId, p.base, p.payload, p.old.createdAt, vault.keyGeneration)
                 db.outbox.ack(p.old.id)
             }
         }
@@ -268,7 +377,7 @@ class ItemRepository(
         val target = all.firstOrNull { it.id == id && it.lastError != null } ?: return@transaction false
         val chain = all.filter { it.id >= id && it.vaultId == target.vaultId && it.itemId == target.itemId }
         for (e in chain) {
-            val newId = db.outbox.enqueue(e.kind, e.vaultId, e.itemId, e.baseVersion, e.payload, e.createdAt)
+            val newId = db.outbox.enqueue(e.kind, e.vaultId, e.itemId, e.baseVersion, e.payload, e.createdAt, e.keyGeneration, e.resealed)
             // 後続のうち、別に拒否されていたものは拒否のまま残す
             if (e.id != id && e.lastError != null) db.outbox.markFailed(newId, e.lastError!!)
             db.outbox.ack(e.id)
@@ -304,7 +413,7 @@ class ItemRepository(
         return db.restoreOrphans().filter { it.vaultId == vaultId && it.itemId == itemId && it.state != OrphanState.Pending }
             .sortedWith(compareByDescending<RestoreOrphanRecord> { it.version }.thenByDescending { it.id })
             .map { o ->
-                val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt)
+                val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt, o.keyGeneration, o.resealed)
                 PreRestoreVersion(o.id, view(r), o.state == OrphanState.Marked)
             }
     }
@@ -336,7 +445,7 @@ class ItemRepository(
         val content = if (o.deleted) {
             null
         } else {
-            val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt)
+            val r = ItemVersionRecord(o.vaultId, o.itemId, o.version, o.seq, o.blob, o.deleted, o.authorMember, o.createdAt, o.keyGeneration, o.resealed)
             view(r).content ?: throw IllegalStateException("復元前の版を開けない")
         }
         db.transaction {
@@ -384,7 +493,17 @@ class ItemRepository(
         return all.filter { it.seq != null || (it.version > maxConfirmed && it.version in queued) }.sortedBy { it.version }
     }
 
-    private fun append(vaultId: String, itemId: String, version: Long, base: Long, kind: OutboxKind, content: ItemContent?) {
+    /** 版を積む。暗号文は保管庫の今の世代の鍵で封じ、その世代を版と送信キューに記録する(ADR-020 判断 4)。 */
+    private fun append(
+        vaultId: String,
+        itemId: String,
+        version: Long,
+        base: Long,
+        kind: OutboxKind,
+        content: ItemContent?,
+        resealed: Boolean = false,
+    ) {
+        val generation = db.getVault(vaultId)?.keyGeneration ?: throw VaultPermissionException("保管庫の鍵が開けない: $vaultId")
         val blob = if (content == null) {
             ByteArray(0)
         } else {
@@ -396,9 +515,9 @@ class ItemRepository(
         val now = nowSeconds()
         db.transaction {
             db.putItemVersion(
-                ItemVersionRecord(vaultId, itemId, version, null, blob, deleted = content == null, session.memberId, now),
+                ItemVersionRecord(vaultId, itemId, version, null, blob, deleted = content == null, session.memberId, now, generation, resealed),
             )
-            db.outbox.enqueue(kind, vaultId, itemId, base, blob, now)
+            db.outbox.enqueue(kind, vaultId, itemId, base, blob, now, generation, resealed)
         }
     }
 
@@ -409,7 +528,7 @@ class ItemRepository(
         var content: ItemContent? = null
         var failure: ItemReadFailure? = null
         if (!r.deleted) {
-            val vk = session.vaultKeyFrom(db, r.vaultId)
+            val vk = session.vaultKeyFor(db, r.vaultId, r.keyGeneration)
             if (vk == null) {
                 failure = ItemReadFailure.NO_VAULT_KEY
             } else {

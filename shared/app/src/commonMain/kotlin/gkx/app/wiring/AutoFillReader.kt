@@ -154,7 +154,7 @@ class AutoFillReader private constructor(
             return null // 長さが違うなど、鍵として読めない
         }
         if (!pk.contentEquals(record.personalPublicKey)) return null
-        val session = UnlockedSession(record.memberId, PersonalKeys(pk, personalSecretKey), clock, SESSION_MILLIS)
+        val session = UnlockedSession(record.memberId, PersonalKeys(pk, personalSecretKey), clock, SESSION_MILLIS, recordWrapAcceptance = false)
         val items = ItemRepository(db, session, clock)
         return AutoFillSession(session, items, clock, PasskeyHandoff(db, session, items, passkeyInboxAt(dataDirectory), clock))
     }

@@ -48,10 +48,16 @@ class RestoreResyncPlanner(
 
     private sealed interface Plan {
         /** 未送信の変更を作り直す(分岐 1)。 */
-        class Rebase(val changes: List<Pair<Long, Long>>, val payloads: Map<Long, ByteArray>, val failed: Map<Long, String>) : Plan
+        class Rebase(
+            val changes: List<Pair<Long, Long>>,
+            val payloads: Map<Long, ByteArray>,
+            val failed: Map<Long, String>,
+            /** 作り直した変更を封じた鍵の世代(作り直さなかった変更は元の世代のまま)。 */
+            val generations: Map<Long, Long> = emptyMap(),
+        ) : Plan
 
         /** 自分の最新の退避を送り直す(分岐 2)。[blob] は版 [version] 用の暗号文。[kind] が null なら送るものが無い。 */
-        class Resend(val version: Long, val kind: OutboxKind?, val blob: ByteArray) : Plan
+        class Resend(val version: Long, val kind: OutboxKind?, val blob: ByteArray, val keyGeneration: Long = 1) : Plan
 
         /** 送らずに印(分岐 3 / 4、または開けない)。 */
         data object Mark : Plan
@@ -82,9 +88,11 @@ class RestoreResyncPlanner(
                         if (plan.kind != null) {
                             val now = nowSeconds()
                             db.putItemVersion(
-                                ItemVersionRecord(vaultId, itemId, plan.version, null, plan.blob, plan.kind == OutboxKind.ItemDelete, session.memberId, now),
+                                ItemVersionRecord(
+                                    vaultId, itemId, plan.version, null, plan.blob, plan.kind == OutboxKind.ItemDelete, session.memberId, now, plan.keyGeneration,
+                                ),
                             )
-                            db.outbox.enqueue(plan.kind, vaultId, itemId, plan.version - 1, plan.blob, now)
+                            db.outbox.enqueue(plan.kind, vaultId, itemId, plan.version - 1, plan.blob, now, plan.keyGeneration)
                         }
                         for (o in orphans) db.setRestoreOrphanState(o.id, OrphanState.Resent)
                     }
@@ -97,10 +105,11 @@ class RestoreResyncPlanner(
                         for ((id, newBase) in plan.changes) {
                             val e = entries[id] ?: continue
                             val payload = plan.payloads[id] ?: ByteArray(0)
-                            db.outbox.rebase(id, newBase, payload)
+                            val gen = plan.generations[id] ?: e.keyGeneration
+                            db.outbox.rebase(id, newBase, payload, gen)
                             db.putItemVersion(
                                 ItemVersionRecord(
-                                    vaultId, itemId, newBase + 1, null, payload, e.kind == OutboxKind.ItemDelete, session.memberId, nowSeconds(),
+                                    vaultId, itemId, newBase + 1, null, payload, e.kind == OutboxKind.ItemDelete, session.memberId, nowSeconds(), gen, e.resealed,
                                 ),
                             )
                         }
@@ -129,13 +138,17 @@ class RestoreResyncPlanner(
             val changes = ArrayList<Pair<Long, Long>>()
             val payloads = HashMap<Long, ByteArray>()
             val failed = HashMap<Long, String>()
+            val generations = HashMap<Long, Long>()
             var newBase = serverHead
             for (e in pending) {
                 val kind = if (e.kind == OutboxKind.ItemPut) PendingKind.PUT else PendingKind.DELETE
                 if (kind == PendingKind.PUT) {
-                    val change = PendingChange(e.id, kind, e.vaultId, e.itemId, e.baseVersion, e.payload, e.attempts)
+                    val change = PendingChange(e.id, kind, e.vaultId, e.itemId, e.baseVersion, e.payload, e.attempts, e.keyGeneration, e.resealed)
                     when (val r = if (e.baseVersion == newBase) RebaseResult.Rebased(e.payload) else rebaser.rebase(change, newBase + 1)) {
-                        is RebaseResult.Rebased -> payloads[e.id] = r.payload
+                        is RebaseResult.Rebased -> {
+                            payloads[e.id] = r.payload
+                            if (e.baseVersion != newBase) generations[e.id] = r.keyGeneration
+                        }
                         RebaseResult.Locked -> return Plan.Locked
                         is RebaseResult.Failed -> {
                             failed[e.id] = "rebase_failed:${r.reason}"
@@ -146,7 +159,7 @@ class RestoreResyncPlanner(
                 changes += e.id to newBase
                 newBase++
             }
-            return Plan.Rebase(changes, payloads, failed)
+            return Plan.Rebase(changes, payloads, failed, generations)
         }
 
         // 3. サーバーの最新版が土台と違う(復元後に誰かが先に書いた)/ 4. 作成者が他人: 送らずに印
@@ -159,12 +172,15 @@ class RestoreResyncPlanner(
             // サーバーにアイテムが無い(または削除済み)なら削除は送らない(削除のまま)
             return if (serverHead == 0L || headDeleted) Plan.Resend(version, null, ByteArray(0)) else Plan.Resend(version, OutboxKind.ItemDelete, ByteArray(0))
         }
-        val vk = session.vaultKeyFrom(db, vaultId) ?: return Plan.Mark
-        val content = when (val o = keys.openItem(vk, vaultId, itemId, latest.version, ItemSchema.CURRENT, latest.blob)) {
+        // 退避した版は当時の世代の鍵で開き、送り直しは保管庫の今の世代の鍵で封じる(ADR-020 判断 4)
+        val generation = db.getVault(vaultId)?.keyGeneration ?: return Plan.Mark
+        val oldKey = session.vaultKeyFor(db, vaultId, latest.keyGeneration) ?: return Plan.Mark
+        val vk = session.vaultKeyFor(db, vaultId, generation) ?: return Plan.Mark
+        val content = when (val o = keys.openItem(oldKey, vaultId, itemId, latest.version, ItemSchema.CURRENT, latest.blob)) {
             is ItemOpenResult.Opened -> o.content
             is ItemOpenResult.Failed -> return Plan.Mark
         }
-        return Plan.Resend(version, OutboxKind.ItemPut, keys.sealItem(vk, vaultId, itemId, version, content).blob)
+        return Plan.Resend(version, OutboxKind.ItemPut, keys.sealItem(vk, vaultId, itemId, version, content).blob, generation)
     }
 
     private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000

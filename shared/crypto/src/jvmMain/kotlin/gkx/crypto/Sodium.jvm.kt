@@ -22,6 +22,8 @@ private interface LibSodium : Library {
     fun crypto_box_seed_keypair(pk: ByteArray, sk: ByteArray, seed: ByteArray): Int
     fun crypto_box_seal(c: ByteArray, m: ByteArray, mlen: Long, pk: ByteArray): Int
     fun crypto_box_seal_open(m: ByteArray, c: ByteArray, clen: Long, pk: ByteArray, sk: ByteArray): Int
+    fun crypto_box_easy(c: ByteArray, m: ByteArray, mlen: Long, n: ByteArray, pk: ByteArray, sk: ByteArray): Int
+    fun crypto_box_open_easy(m: ByteArray, c: ByteArray, clen: Long, n: ByteArray, pk: ByteArray, sk: ByteArray): Int
     fun crypto_scalarmult(q: ByteArray, n: ByteArray, p: ByteArray): Int
     fun crypto_scalarmult_base(q: ByteArray, n: ByteArray): Int
     fun crypto_sign_seed_keypair(pk: ByteArray, sk: ByteArray, seed: ByteArray): Int
@@ -127,6 +129,20 @@ internal actual object Sodium {
         if (sealed.size < 48) return null
         val m = ByteArray(sealed.size - 48)
         if (lib.crypto_box_seal_open(m, sealed, sealed.size.toLong(), publicKey, secretKey) == 0) return m
+        memzero(m)
+        return null
+    }
+
+    actual fun boxEasy(message: ByteArray, nonce: ByteArray, recipientPublicKey: ByteArray, senderSecretKey: ByteArray): ByteArray {
+        val c = ByteArray(message.size + 16)
+        check(lib.crypto_box_easy(c, message, message.size.toLong(), nonce, recipientPublicKey, senderSecretKey) == 0) { "crypto_box_easy 失敗(不正な公開鍵)" }
+        return c
+    }
+
+    actual fun boxOpenEasy(cipher: ByteArray, nonce: ByteArray, senderPublicKey: ByteArray, recipientSecretKey: ByteArray): ByteArray? {
+        if (cipher.size < 16) return null
+        val m = ByteArray(cipher.size - 16)
+        if (lib.crypto_box_open_easy(m, cipher, cipher.size.toLong(), nonce, senderPublicKey, recipientSecretKey) == 0) return m
         memzero(m)
         return null
     }

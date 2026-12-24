@@ -4,6 +4,7 @@ import gkx.app.admin.AdminApi
 import gkx.app.admin.DeviceAdmin
 import gkx.app.admin.MemberAdmin
 import gkx.app.admin.RestoreAdmin
+import gkx.app.admin.RosterPublisher
 import gkx.app.admin.ServerIdentity
 import gkx.app.device.DeviceRequestSigner
 import gkx.app.device.RandomNonceSource
@@ -24,6 +25,11 @@ import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.PasswordUnlockUseCase
 import gkx.app.onboarding.RecoverUseCase
 import gkx.app.onboarding.RecoveryKit
+import gkx.app.vault.FamilyMember
+import gkx.app.vault.SharingError
+import gkx.app.vault.SharingResult
+import gkx.app.vault.VaultSharing
+import gkx.app.vault.VaultSummary
 import gkx.app.vault.ItemNotFoundException
 import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
@@ -53,9 +59,13 @@ import gkx.domain.UrlMatch
 import gkx.domain.KeyHierarchy
 import gkx.domain.MemberRole
 import gkx.domain.PersonalKeys
+import gkx.domain.VaultRole
 import gkx.storage.LocalDb
 import gkx.sync.ApiClient
 import gkx.sync.CLIENT_PROTO
+import gkx.sync.ResealPlanner
+import gkx.sync.RosterSync
+import gkx.sync.RosterVerifier
 import gkx.sync.SyncEngine
 import gkx.sync.SyncReport
 import gkx.sync.SyncStatus
@@ -238,16 +248,26 @@ class AppRuntime internal constructor(
         val signer = DeviceRequestSigner(record.deviceId, w.deviceKeys)
         val nonces = RandomNonceSource(w.random)
         val api = ApiClient(link.transport, signer, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
-        val store = LocalSyncStore(db, record.memberId, w.clock)
+        val store = LocalSyncStore(db, record.memberId, w.clock, onVaultDropped = { session.forgetVault(it) })
+        val items = ItemRepository(db, session, w.clock, keys)
+        // 名簿は、固定済みの server_id と管理者署名公開鍵で検証できたものだけを受け入れる(ADR-020 判断 3)
+        val trustedAdminPk = record.trustedAdminSignPk.copyOf()
+        val rosterVerifier = RosterVerifier { it.verify(record.serverId, trustedAdminPk) }
         val engine = SyncEngine(
             api, store, w.clock, ItemPayloadRebaser(db, session, keys), guard,
             planner = RestoreResyncPlanner(db, session, w.clock, keys),
+            rosterVerifier = rosterVerifier,
+            resealPlanner = ResealPlanner { items.planReseals() },
         )
-        val items = ItemRepository(db, session, w.clock, keys)
+        val rosterSync = RosterSync(api, store, record.serverId, rosterVerifier)
+        val sharing = VaultSharing(db, session, api, rosterSync, keys, w.random)
         val seed = if (role == InviteRole.ADMIN) adminSeed else adminSeed?.let { Wipe.wipe(it); null }
         val admin = seed?.let {
             val adminApi = AdminApi(link.transport, signer, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
-            val members = MemberAdmin(adminApi, MemberRole.ADMIN, it, ServerIdentity(record.serverUrl, record.fingerprint, record.serverId))
+            val publisher = RosterPublisher(
+                adminApi, db, rosterSync, record.memberId, record.personalPublicKey.copyOf(), it, trustedAdminPk, record.serverId,
+            )
+            val members = MemberAdmin(adminApi, MemberRole.ADMIN, it, ServerIdentity(record.serverUrl, record.fingerprint, record.serverId), publisher)
             AdminTools(
                 members,
                 DeviceAdmin(adminApi, MemberRole.ADMIN),
@@ -259,9 +279,11 @@ class AppRuntime internal constructor(
             record.memberId, record.deviceId, if (role == InviteRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER,
             session, items, engine, admin, seed, w.dispatcher,
             PasskeyHandoff(db, session, items, passkeyInboxAt(w.dataDirectory), w.clock),
+            sharing,
+            rosterMissing = { db.roster().version == 0L },
         )
         vault.autoSync = w.autoSync?.let { timing ->
-            AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { engine.syncOnce().status }
+            AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { vault.syncNow().status }
         }
         session.onLocked = { onVaultLocked(vault, record) }
         unlocked = vault
@@ -520,6 +542,8 @@ class UnlockedVault internal constructor(
     private var adminSeed: ByteArray?,
     private val dispatcher: CoroutineDispatcher,
     private val passkeyHandoff: PasskeyHandoff,
+    private val sharing: VaultSharing,
+    private val rosterMissing: () -> Boolean,
 ) {
     val isAdmin: Boolean get() = admin != null
 
@@ -557,6 +581,59 @@ class UnlockedVault internal constructor(
 
     /** 版の内容を平坦な形にする。削除の版・開けない版は null。 */
     fun itemForm(view: ItemView): ItemForm? = view.content?.let { ItemForm.of(it) }
+
+    // ---- 保管庫と共有(FR-020 / FR-021 / FR-022。ADR-020) ----
+
+    /** 端末が知っている保管庫(個人が先)。名前・メンバー・自分の権限・「持ち主が変わった」の印を含む。ロック中は空。 */
+    fun vaults(): List<VaultSummary> = readOr(emptyList()) { sharing.vaults() }
+
+    /** 保管庫 1 つ(無い・ロック中は null)。 */
+    fun vault(vaultId: String): VaultSummary? = readOr(null) { sharing.vault(vaultId) }
+
+    /** 家族(管理者が署名した名簿の人)。名簿がまだ無い・ロック中は空。 */
+    fun family(): List<FamilyMember> = readOr(emptyList()) { sharing.family() }
+
+    /** 保管庫に足せる人(名簿で有効・自分以外・まだメンバーでない)。 */
+    fun shareCandidates(vaultId: String): List<FamilyMember> = readOr(emptyList()) { sharing.shareCandidates(vaultId) }
+
+    /** 「持ち主が変わりました」を知らせた後に呼ぶ(印を消す)。 */
+    fun acknowledgeVaultOwnerChange(vaultId: String) {
+        if (!isLocked) runCatching { sharing.acknowledgeOwnerChange(vaultId) }
+    }
+
+    /** 共有の保管庫を作る(自分が持ち主)。成功なら保管庫の ID。 */
+    suspend fun createSharedVault(name: String): SharingResult<String> = sharing.createSharedVault(name).afterSharing()
+
+    /** 保管庫にメンバーを足す(持ち主だけ)。[canEdit] が false なら見るだけ。名簿で有効な人にだけ鍵を包む。 */
+    suspend fun addVaultMember(vaultId: String, memberId: String, canEdit: Boolean): SharingResult<Unit> =
+        sharing.addMember(vaultId, memberId, if (canEdit) VaultRole.EDITOR else VaultRole.VIEWER).afterSharing()
+
+    /** メンバーの権限を変える(持ち主だけ)。 */
+    suspend fun changeVaultMemberRole(vaultId: String, memberId: String, canEdit: Boolean): SharingResult<Unit> =
+        sharing.changeRole(vaultId, memberId, if (canEdit) VaultRole.EDITOR else VaultRole.VIEWER).afterSharing()
+
+    /** メンバーを外す(持ち主だけ)。鍵を作り直し、残りのメンバーへ包み直す。アイテムの封じ直しは続く同期で行う。 */
+    suspend fun removeVaultMember(vaultId: String, memberId: String): SharingResult<Unit> = sharing.removeMember(vaultId, memberId).afterSharing()
+
+    /** 自分から保管庫を抜ける(持ち主は抜けられない)。この端末からその保管庫を消す。 */
+    suspend fun leaveVault(vaultId: String): SharingResult<Unit> = sharing.leave(vaultId).afterSharing()
+
+    /** 保管庫の鍵を作り直す(持ち主だけ)。 */
+    suspend fun rotateVaultKey(vaultId: String): SharingResult<Unit> = sharing.rotate(vaultId).afterSharing()
+
+    private fun <T> SharingResult<T>.afterSharing(): SharingResult<T> {
+        if (this is SharingResult.Ok) autoSync?.requestSoon()
+        return this
+    }
+
+    /** 保管庫 [vaultId] に作る(共有の保管庫へ直接作るとき。既定の保存先は個人: [createItem])。成功なら作ったアイテムの ID。 */
+    fun createItemIn(vaultId: String, form: ItemForm): AppResult<String> = write(form) { items.create(form.toContent(), vaultId) }.afterWrite()
+
+    /**
+     * アイテムを別の保管庫へ移す(移動先に新しく作り、元を削除する)。成功なら移動先でのアイテムの ID。
+     * 画面は、共有へ移す前に「誰に見えるようになるか」を確かめること(FR-021)。
+     */
+    fun moveItem(vaultId: String, itemId: String, toVaultId: String): AppResult<String> = guarded { items.move(vaultId, itemId, toVaultId) }.afterWrite()
 
     /** 個人保管庫に作る。成功なら作ったアイテムの ID。 */
     fun createItem(form: ItemForm): AppResult<String> = write(form) {
@@ -739,8 +816,29 @@ class UnlockedVault internal constructor(
         }
     }
 
-    /** 1 回同期する(例外は投げない。結果は [SyncReport.status])。 */
-    suspend fun syncNow(): SyncReport = sync.syncOnce()
+    /**
+     * 1 回同期する(例外は投げない。結果は [SyncReport.status])。同期が済んだら、共有の後始末を行う(ADR-020):
+     * 管理者の端末は名簿がまだ無ければ登録し、持ち主の端末は「作り直し待ち」の保管庫の鍵を作り直す。何か行ったらもう 1 回同期する
+     * (封じ直しを送り、自分の変更を取り込む)。
+     */
+    suspend fun syncNow(): SyncReport {
+        return syncAndMaintain()
+    }
+
+    private var rosterPublishTried = false
+
+    private suspend fun syncAndMaintain(): SyncReport {
+        val report = sync.syncOnce()
+        if (isLocked || (report.status !is SyncStatus.Idle && report.status !is SyncStatus.Incomplete)) return report
+        var changed = false
+        // 名簿の登録は、解錠ごとに 1 度だけ試みる(名簿を受けないサーバーに、同期のたびに問い合わせ続けない)
+        if (!rosterPublishTried && admin != null && rosterMissing()) {
+            rosterPublishTried = true
+            changed = (admin.members.publishRosterIfNeeded() as? gkx.app.admin.AdminResult.Ok)?.value == true
+        }
+        if (sharing.rotatePending() > 0) changed = true
+        return if (changed && !isLocked) sync.syncOnce() else report
+    }
 
     /** 鍵をゼロ化してロックする。何度呼んでもよい。 */
     fun lock() = session.lock()

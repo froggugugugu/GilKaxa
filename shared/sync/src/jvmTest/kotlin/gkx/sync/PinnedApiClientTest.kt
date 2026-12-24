@@ -47,7 +47,7 @@ class PinnedApiClientTest {
         server = HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0).apply {
             httpsConfigurator = HttpsConfigurator(ctx)
             createContext("/v1/hello") { ex ->
-                val body = """{"proto":1,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".toByteArray()
+                val body = """{"proto":2,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".toByteArray()
                 ex.responseHeaders.add("Content-Type", "application/json")
                 ex.sendResponseHeaders(200, body.size.toLong())
                 ex.responseBody.use { it.write(body) }
@@ -83,11 +83,11 @@ class PinnedApiClientTest {
         val clients = ArrayList<io.ktor.client.HttpClient>()
         try {
             val api = apiFor(PinnedTls(fingerprint, TestSha256), clients)
-            assertEquals(HelloInfo(1, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
+            assertEquals(HelloInfo(2, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
             assertIs<ApiResult.Ok<SyncPage>>(api.sync(0, 10))
             val h = seen.single()
             assertEquals("/v1/sync?since=0&limit=10", h["uri"], "署名したパス+クエリがそのまま送られる")
-            assertEquals("1", h["x-gk-proto"])
+            assertEquals("2", h["x-gk-proto"])
             assertEquals("dev-1", h["x-gk-device"])
             assertEquals("1800000000", h["x-gk-ts"])
         } finally {

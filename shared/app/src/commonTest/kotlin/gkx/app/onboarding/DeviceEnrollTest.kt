@@ -51,7 +51,7 @@ class DeviceEnrollTest {
         assertEquals(listOf("/v1/auth/challenge", "/v1/auth/enroll-device"), sent.map { it.path })
         for (q in sent) {
             assertFalse(q.headers.containsKey("X-GK-Sig"))
-            assertEquals("1", q.headers["X-GK-Proto"])
+            assertEquals("2", q.headers["X-GK-Proto"])
         }
     }
 

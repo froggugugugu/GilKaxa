@@ -3,7 +3,9 @@ package gkx.sync
 import gkx.domain.ApplyOutcome
 import gkx.domain.ConflictPolicy
 import gkx.domain.ConflictResolution
+import gkx.domain.GenerationDecision
 import gkx.domain.ItemHistory
+import gkx.domain.KeyGenerationRule
 import gkx.domain.LastWriterWins
 import gkx.domain.RestoreAcceptance
 import gkx.domain.RestoreDecision
@@ -102,6 +104,13 @@ class SyncReport(
     val resent: Int = 0,
     /** 今回の送り直しの計画で、送らずに印を付けたアイテムの数(復元後に誰かが先に書いていた等)。 */
     val marked: Int = 0,
+    /**
+     * 名簿を受け入れなかった理由(`bad_signature` / `roster_rollback` / `roster_version_reused` など。ADR-020 判断 3)。
+     * null なら問題なし。受け入れなかった名簿は保存しない(共有の操作は、受け入れ済みの名簿だけで判断する)。
+     */
+    val rosterRejected: String? = null,
+    /** 今回、封じ直しの計画で Outbox に積んだ変更の数(ADR-020 判断 5)。 */
+    val resealPlanned: Int = 0,
 )
 
 /**
@@ -117,6 +126,16 @@ class SyncReport(
  * - 恒久的(`viewer_cannot_write` / `not_member` / 404 / 4xx): 「送れなかった変更」に退避する(再送・破棄は L4 の API)。
  * - 新規作成(土台 0)の変更が、最新が削除のアイテムに 409 で当たったとき: 削除の上に封じ直さず、同じく退避する
  *   ([RejectReason.DELETED_ON_SERVER]。削除したアイテムを黙って復活させない。利用者が再送を選べば削除の次の版として送る)。
+ *
+ * 共有の保管庫と鍵の世代(ADR-020。規約バージョン 2):
+ * - 保存先のカーソルが古い規約バージョンで作られていたら、1 度だけ `since=0` から取り直す(版 1 の応答には共有の変更が無いため)。
+ * - 保管庫の世代が下がる変更は逆行として適用しない(警告)。未知の種類の変更は読み飛ばす。
+ * - pull の後、`roster_version` が保存値より大きければ名簿を読み、[rosterVerifier] で検証できたものだけ保存する([RosterSync])。
+ * - 途中から入った保管庫は、現行の版を `GET .../items` で取り直す。
+ * - 送る前に、未送信の変更を保管庫の今の世代の鍵で封じ直す。それでも 409 `stale_key_generation` なら(別の端末が先に作り直した)、
+ *   キューに残して次の同期(新しい世代の包みを受けた後)に回す。
+ * - 封じ直しだけの変更([PendingChange.resealed])は、版の競合・拒否に当たったら捨てる(誰かの編集を自分の古い内容で上書きしない。
+ *   必要なら次の [resealPlanner] が積み直す)。
  */
 class SyncEngine(
     private val api: ApiClient,
@@ -133,7 +152,13 @@ class SyncEngine(
      * null なら呼ばない(段階は [ResyncPhase.REPLAN] のまま残り、push はそのまま行う。T73 までの動作)。
      */
     private val planner: ResyncPlanner? = null,
+    /** 名簿の署名検証(ADR-020 判断 3)。null なら名簿を読まない(共有を使わない組み立て・テスト)。 */
+    private val rosterVerifier: RosterVerifier? = null,
+    /** 封じ直しの計画(ADR-020 判断 5。app 層の実体)。pull の後・push の前に呼ぶ。null なら呼ばない。 */
+    private val resealPlanner: ResealPlanner? = null,
 ) {
+    private val rosterSync: RosterSync? = rosterVerifier?.let { RosterSync(api, store, restore.serverId, it) }
+
     private val mutex = Mutex()
     private val _status = MutableStateFlow<SyncStatus>(SyncStatus.NeverSynced)
     val status: StateFlow<SyncStatus> get() = _status
@@ -179,9 +204,14 @@ class SyncEngine(
         var reclaimed = 0
         var resent = 0
         var marked = 0
+        var rosterRejected: String? = null
+        var resealPlanned = 0
+        var lastRosterVersion = 0L
         val warnings = ArrayList<String>()
-        fun report(status: SyncStatus, rejectedTotal: Int, orphans: Int, phase: ResyncPhase) =
-            SyncReport(status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase, resent, marked)
+        fun report(status: SyncStatus, rejectedTotal: Int, orphans: Int, phase: ResyncPhase) = SyncReport(
+            status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase, resent, marked,
+            rosterRejected, resealPlanned,
+        )
     }
 
     private suspend fun run(c: Counters): SyncStatus {
@@ -201,10 +231,17 @@ class SyncEngine(
         if (st.restoreId != null && st.restoreId != serverRestoreId) {
             handleRestore(st, serverRestoreId, headSeq = null, c)?.let { return it }
         }
+        // 2a) 規約バージョンを上げた端末は、1 度だけ最初から取り直す(版 1 のサーバーの応答には共有の保管庫の変更が無かった)
+        if (store.syncProto() < clientProto) store.resetForProto(clientProto)
         // 3) pull
         pull(c)?.let { return it }
+        // 3b) 名簿(roster_version が進んでいれば読む)と、途中から入った保管庫の現行の版の取り直し
+        refreshRoster(c)?.let { return it }
+        backfill(c)?.let { return it }
         // 3a) 送り直しの計画(付録 B.3a の 3)。push の前に行う: 未送信の変更の土台の付け替えと、送り直しを Outbox に入れてから送る
         replan(c)?.let { return it }
+        // 3c) 封じ直しの計画(鍵の作り直しの後。古い世代の鍵で封じられた最新版を、今の世代で封じ直す変更として積む)
+        resealPlanner?.let { c.resealPlanned += it.planReseals() }
         // 4) push
         push(c)?.let { return it }
         val now = clock.nowEpochMillis()
@@ -257,6 +294,7 @@ class SyncEngine(
                 store.setCursor(page.cursor, clock.nowEpochMillis())
             }
             cursor = page.cursor
+            c.lastRosterVersion = page.rosterVersion
             if (!page.hasMore) {
                 finishPull(st, page, c)
                 return null
@@ -265,6 +303,81 @@ class SyncEngine(
     }
 
     private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000
+
+    /**
+     * サーバーの名簿の版が保存値より進んでいれば読んで検証する。受け入れなかった名簿は保存せず、理由を報告に残して同期は続ける
+     * (個人の保管庫の同期は名簿に依らない)。通信の失敗などで同期を止めるときだけ状態を返す。
+     */
+    private suspend fun refreshRoster(c: Counters): SyncStatus? {
+        val sync = rosterSync ?: return null
+        val known = store.rosterVersion()
+        if (c.lastRosterVersion < known) {
+            c.rosterRejected = gkx.domain.RosterRejectReason.ROSTER_ROLLBACK.wire
+            c.warnings += "名簿の版(${c.lastRosterVersion})が受け入れ済みの版($known)より小さい"
+            return null
+        }
+        if (c.lastRosterVersion == known) return null
+        return when (val r = sync.refresh()) {
+            RosterRefresh.Accepted, RosterRefresh.Unchanged -> null
+            RosterRefresh.Missing -> {
+                c.warnings += "名簿がまだ無い"
+                null
+            }
+            is RosterRefresh.Rejected -> {
+                c.rosterRejected = r.reason.wire
+                c.warnings += "名簿を受け入れない(${r.reason.wire})"
+                null
+            }
+            is RosterRefresh.Unavailable -> when (r.error) {
+                is ApiError.MalformedResponse -> {
+                    c.rosterRejected = "malformed"
+                    c.warnings += "名簿の形が契約と違う"
+                    null
+                }
+                else -> statusFor(r.error)
+            }
+        }
+    }
+
+    /** 途中から入った保管庫の現行の版を取り直す(`seq` はカーソルより前なので、通常の pull では届かない)。 */
+    private suspend fun backfill(c: Counters): SyncStatus? {
+        for (vaultId in store.vaultsNeedingBackfill()) {
+            var after: String? = null
+            while (true) {
+                val page = when (val r = api.listVaultItems(vaultId, after, pageLimit)) {
+                    is ApiResult.Ok -> r.value
+                    is ApiResult.Failure -> when (val e = r.error) {
+                        // もうメンバーでない・保管庫が無い: 取り直すものが無い(外れたことは同期の変更で届く)
+                        is ApiError.Forbidden, ApiError.NotFound -> {
+                            if (e is ApiError.Forbidden && (e.code == CODE_NOT_APPROVED || e.code == CODE_DISABLED)) return statusFor(e)
+                            c.warnings += "保管庫の現行の版を取り直せない"
+                            store.markBackfilled(vaultId)
+                            null
+                        }
+                        else -> return statusFor(e)
+                    }
+                } ?: break
+                val ids = page.items.map { it.itemId }
+                if (ids != ids.sorted() || ids.toSet().size != ids.size || (after != null && ids.any { it <= after!! })) {
+                    return SyncStatus.Failed("応答が契約と違う: 保管庫の版の一覧が昇順でない")
+                }
+                store.transaction {
+                    for (it in page.items) {
+                        // 過去の seq の版なので、カーソルとは比べない(アイテムの版の逆行と seq の使い回しは確かめる)
+                        when (val o = history(vaultId, it.itemId).offer(it.version, 0L)) {
+                            ApplyOutcome.Applied -> putConfirmed(vaultId, it.itemId, it.version, c)?.let { c.pulled++ }
+                            ApplyOutcome.Duplicate -> Unit
+                            is ApplyOutcome.RollbackWarning -> c.warnings += "${it.itemId}: ${o.reason}"
+                        }
+                    }
+                    if (!page.hasMore) store.markBackfilled(vaultId)
+                }
+                if (!page.hasMore) break
+                after = ids.lastOrNull() ?: return SyncStatus.Failed("応答が契約と違う: 続きがあるのに空のページ")
+            }
+        }
+        return null
+    }
 
     /**
      * 段階が [ResyncPhase.REPLAN] なら送り直しの計画を行う。済めば段階を [ResyncPhase.NONE] にして null(続けて push)。
@@ -396,7 +509,12 @@ class SyncEngine(
 
     private fun apply(ch: SyncChange, since: Long, c: Counters) {
         when (ch) {
-            is SyncChange.Vault -> store.putVault(ch.info)
+            is SyncChange.Vault -> when (KeyGenerationRule.decide(store.vaultKeyGeneration(ch.info.id), ch.info.keyGeneration)) {
+                GenerationDecision.Accept, GenerationDecision.Unchanged -> store.putVault(ch.info)
+                // 鍵の世代は増えるだけ。下がる変更は適用しない(古い鍵で書かせようとする巻き戻しの疑い)
+                GenerationDecision.Reject -> c.warnings += "${ch.info.id}: 保管庫の鍵の世代が逆行した(${GenerationDecision.Reject.REASON})"
+            }
+            is SyncChange.Unknown -> c.warnings += "未知の種類の変更を読み飛ばした(${ch.kind.take(32)})"
             is SyncChange.Membership -> store.putMembership(ch.info)
             is SyncChange.KeyWrap -> store.putKeyWrap(ch.info)
             is SyncChange.Item -> when (val o = history(ch.item.vaultId, ch.item.itemId).offer(ch.item.version, since)) {
@@ -437,10 +555,31 @@ class SyncEngine(
                 c.deferred++
                 continue
             }
+            // 鍵が作り直されていたら、送る前に今の世代の鍵で封じ直す(ロック中なら次回に回す)
+            if (change.kind == PendingKind.PUT && change.keyGeneration < store.vaultKeyGeneration(change.vaultId)) {
+                val current = change
+                when (val rb = rebaser.rebase(current, current.baseVersion + 1)) {
+                    is RebaseResult.Rebased -> {
+                        store.rebasePending(current.id, current.baseVersion, rb.payload, rb.keyGeneration)
+                        change = current.with(current.baseVersion, rb.payload, rb.keyGeneration)
+                        pending[idx - 1] = change
+                    }
+                    RebaseResult.Locked -> {
+                        deferredItems += key(current)
+                        c.deferred++
+                        continue
+                    }
+                    is RebaseResult.Failed -> {
+                        store.markFailed(current.id, "rebase_failed:${rb.reason}")
+                        c.rejected++
+                        continue
+                    }
+                }
+            }
             var tries = 0
             while (true) {
                 val r = when (change.kind) {
-                    PendingKind.PUT -> api.putItem(change.vaultId, change.itemId, change.baseVersion, change.payload)
+                    PendingKind.PUT -> api.putItem(change.vaultId, change.itemId, change.baseVersion, change.payload, change.keyGeneration, change.resealed)
                     PendingKind.DELETE -> api.deleteItem(change.vaultId, change.itemId, change.baseVersion)
                 }
                 when (r) {
@@ -453,8 +592,23 @@ class SyncEngine(
                         break
                     }
                     is ApiResult.Failure -> when (val e = r.error) {
+                        // 別の端末が先に鍵を作り直した: 新しい世代の包みを次の pull で受けてから封じ直す。キューに残す
+                        is ApiError.StaleKeyGeneration -> {
+                            deferredItems += key(change)
+                            c.deferred++
+                            break
+                        }
                         is ApiError.Conflict -> {
                             val current = change
+                            if (current.resealed) {
+                                // 封じ直しだけの変更は競合したら捨てる(相手の版を取り込むだけ)。必要なら次の計画が積み直す
+                                store.transaction {
+                                    val h = history(current.vaultId, current.itemId)
+                                    if (h.absorbLatest(e.latest, store.cursor()) == ApplyOutcome.Applied) putConfirmed(current.vaultId, current.itemId, e.latest, c)
+                                    store.ack(current.id)
+                                }
+                                break
+                            }
                             val exceeded = ++tries > maxConflictRetries
                             val next = store.transaction { resolveConflict(current, e.latest, exceeded, pending, idx, deferredItems, dropped, c) }
                             if (next == null) break
@@ -471,12 +625,15 @@ class SyncEngine(
                             }
                         }
                         is ApiError.BadRequest -> {
-                            store.markFailed(change.id, e.code)
-                            c.rejected++
+                            if (change.resealed) store.ack(change.id) // 封じ直しが要らなくなった(すでに今の世代・削除済み)
+                            else {
+                                store.markFailed(change.id, e.code)
+                                c.rejected++
+                            }
                             break
                         }
                         ApiError.NotFound -> {
-                            if (change.kind == PendingKind.DELETE) store.ack(change.id) // すでに無い
+                            if (change.kind == PendingKind.DELETE || change.resealed) store.ack(change.id) // すでに無い
                             else {
                                 store.markFailed(change.id, "not_found")
                                 c.rejected++
@@ -557,7 +714,7 @@ class SyncEngine(
             is ConflictResolution.RebaseOnLatest -> res.newBaseVersion
         }
         // 先に全部作り直してから書く(途中でロックに当たっても、キューを半端に書き換えない)。
-        class Planned(val index: Int, val change: PendingChange, val newBase: Long, val payload: ByteArray)
+        class Planned(val index: Int, val change: PendingChange, val newBase: Long, val payload: ByteArray, val keyGeneration: Long)
         val plan = ArrayList<Planned>()
         var base = newBase
         val chain = listOf(nextIdx - 1) + (nextIdx until pending.size).filter {
@@ -566,9 +723,18 @@ class SyncEngine(
         }
         for (i in chain) {
             val n = pending[i]
-            val payload = if (n.kind == PendingKind.PUT) {
+            var gen = n.keyGeneration
+            val payload = if (n.kind == PendingKind.PUT && n.resealed) {
+                // 後続の封じ直しだけの変更は捨てる(土台が変わったので、封じ直す対象が違う)
+                store.ack(n.id)
+                dropped += n.id
+                continue
+            } else if (n.kind == PendingKind.PUT) {
                 when (val rb = rebaser.rebase(n, base + 1)) {
-                    is RebaseResult.Rebased -> rb.payload
+                    is RebaseResult.Rebased -> {
+                        gen = rb.keyGeneration
+                        rb.payload
+                    }
                     RebaseResult.Locked -> {
                         deferredItems += key(change)
                         c.deferred++
@@ -583,13 +749,13 @@ class SyncEngine(
                     }
                 }
             } else ByteArray(0)
-            plan += Planned(i, n, base, payload)
+            plan += Planned(i, n, base, payload, gen)
             base++
         }
         var rebased: PendingChange? = null
         for (p in plan) {
-            store.rebasePending(p.change.id, p.newBase, p.payload)
-            val n = PendingChange(p.change.id, p.change.kind, p.change.vaultId, p.change.itemId, p.newBase, p.payload, p.change.attempts)
+            store.rebasePending(p.change.id, p.newBase, p.payload, p.keyGeneration)
+            val n = p.change.with(p.newBase, p.payload, p.keyGeneration)
             pending[p.index] = n
             if (n.id == change.id) rebased = n
         }
@@ -617,7 +783,12 @@ class SyncEngine(
         is ApiError.BadRequest -> SyncStatus.Failed("bad_request:${e.code}")
         ApiError.NotFound -> SyncStatus.Failed("not_found")
         is ApiError.Conflict -> SyncStatus.Failed("unexpected_conflict")
+        is ApiError.StaleKeyGeneration -> SyncStatus.Failed("unexpected_conflict")
+        is ApiError.KeyWrapsMissing -> SyncStatus.Failed("unexpected_conflict")
     }
+
+    private fun PendingChange.with(newBase: Long, newPayload: ByteArray, newGeneration: Long) =
+        PendingChange(id, kind, vaultId, itemId, newBase, newPayload, attempts, newGeneration, resealed)
 
     private companion object {
         const val CODE_NOT_APPROVED = "member_not_approved"

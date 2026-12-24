@@ -36,6 +36,15 @@ sealed interface AdminError {
     /** 管理画面の `server_id` が端末の固定値と違う(別のサーバー)。 */
     data object ServerIdMismatch : AdminError
 
+    /**
+     * 名簿(管理者署名のメンバーの一覧。ADR-020 判断 3)を作れない: 端末の名簿が読めない・検証できない([reason] は
+     * `missing` / `bad_signature` / `roster_rollback` など)、または版の競合が続いた(`version_conflict`)。同期してやり直す。
+     */
+    data class RosterUnavailable(val reason: String) : AdminError
+
+    /** 管理者は家族から削除できない(409 `cannot_disable_admin`)。 */
+    data object CannotDisableAdmin : AdminError
+
     data class InvalidInput(val field: String) : AdminError
     data class Api(val error: ApiError) : AdminError
 }
@@ -53,6 +62,9 @@ class CreatedInvite(val token: String, val expiresAt: Long) {
 }
 
 enum class MemberState { PENDING, ACTIVE, DISABLED }
+
+/** 持ち主の居ない共有の保管庫([memberIds] は指名できる相手)。保管庫の名前・中身は管理者には見えない。 */
+class OwnerlessVault(val vaultId: String, val memberIds: List<String>)
 
 /** メンバーディレクトリの 1 件(`MemberPublic`)。 */
 class AdminMember(

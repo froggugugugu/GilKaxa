@@ -132,6 +132,38 @@ object SignedMessages {
         return sb.toString()
     }
 
+    /**
+     * メンバーの名簿の署名対象(ADR-020 判断 3。ベクタ `member_roster`)。UTF-8 の行を LF でつなぐ(末尾改行なし):
+     * `GKX-ROSTER-v1`、`server_id`、`version`(10 進)、人数(10 進)、続けてメンバーごとに `member_id`、`personal_pk`(標準 Base64)、
+     * `status`、表示名の UTF-8 の Base64 の 4 行。メンバーは `member_id` の昇順に並べ直す。
+     * `server_id` が正規形でない・版が 1 未満・メンバーが空・ID が正規形でない・ID の重複・公開鍵が 32 バイトでない・
+     * 状態が `active` / `disabled` 以外なら [IllegalArgumentException](区切りの LF を値に混ぜて別の対象に化けさせない)。
+     */
+    @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+    fun memberRoster(serverId: String, version: Long, members: List<RosterEntry>): ByteArray {
+        require(RestoreIds.isCanonical(serverId)) { "server_id は小文字 16 進 32 文字" }
+        require(version >= 1) { "名簿の版は 1 以上" }
+        require(members.isNotEmpty()) { "名簿が空" }
+        val sorted = members.sortedBy { it.memberId }
+        val sb = StringBuilder("GKX-ROSTER-v1\n").append(serverId).append('\n').append(version).append('\n').append(sorted.size)
+        var prev: String? = null
+        for (m in sorted) {
+            require(Uuid.isCanonical(m.memberId)) { "member_id が正規形の UUID でない" }
+            require(m.memberId != prev) { "member_id が重複している" }
+            require(m.personalPk.size == 32) { "personal_pk は 32 バイト" }
+            require(m.status == ROSTER_ACTIVE || m.status == ROSTER_DISABLED) { "名簿の状態は active / disabled" }
+            prev = m.memberId
+            sb.append('\n').append(m.memberId)
+                .append('\n').append(kotlin.io.encoding.Base64.encode(m.personalPk))
+                .append('\n').append(m.status)
+                .append('\n').append(kotlin.io.encoding.Base64.encode(m.displayName.encodeToByteArray()))
+        }
+        return sb.toString().encodeToByteArray()
+    }
+
+    const val ROSTER_ACTIVE = "active"
+    const val ROSTER_DISABLED = "disabled"
+
     private fun requireRestoreFields(serverId: String, restoreId: String, baseRestoreId: String, headSeq: Long) {
         require(RestoreIds.isCanonical(serverId)) { "server_id は小文字 16 進 32 文字" }
         require(RestoreIds.isCanonical(restoreId)) { "restore_id は小文字 16 進 32 文字" }
@@ -139,6 +171,9 @@ object SignedMessages {
         require(headSeq >= 0) { "head_seq は 0 以上" }
     }
 }
+
+/** 名簿の 1 人([SignedMessages.memberRoster] の入力)。[status] は `active` / `disabled`。 */
+class RosterEntry(val memberId: String, val personalPk: ByteArray, val displayName: String, val status: String)
 
 /**
  * 復元の系統の識別子 `restore_id`(16 バイト乱数の小文字 16 進 32 文字。UUID ではない)と `server_id`(同形式)の正規形の検査。

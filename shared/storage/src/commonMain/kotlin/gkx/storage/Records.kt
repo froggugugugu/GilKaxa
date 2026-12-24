@@ -26,11 +26,35 @@ enum class MemberRole(val wire: String) {
     }
 }
 
-class VaultRecord(val id: String, val kind: VaultKind, val metaBlob: ByteArray, val createdAt: Long)
+/**
+ * 保管庫。[ownerMember] は持ち主(持ち主なし・版 2 より前に受けた行は null)、[keyGeneration] は鍵の今の世代、
+ * [rotationPending] は「メンバーが外れたあと、まだ鍵を作り直していない」。
+ * [ownerChanged] / [previousOwner](持ち主が変わったことをまだ知らせていない印)と [needsBackfill](現行の版の取り直しが未了)は
+ * 端末だけが持つ印で、[LocalDb.putVault] では変わらない([LocalDb.setOwnerChanged] / [LocalDb.setNeedsBackfill])。
+ */
+class VaultRecord(
+    val id: String,
+    val kind: VaultKind,
+    val metaBlob: ByteArray,
+    val createdAt: Long,
+    val ownerMember: String? = null,
+    val keyGeneration: Long = 1,
+    val rotationPending: Boolean = false,
+    val ownerChanged: Boolean = false,
+    val previousOwner: String? = null,
+    val needsBackfill: Boolean = false,
+)
 
 data class MembershipRecord(val vaultId: String, val memberId: String, val role: MemberRole, val keyGeneration: Long)
 
-class KeyWrapRecord(val vaultId: String, val memberId: String, val keyGeneration: Long, val wrappedVk: ByteArray)
+/** 保管庫の鍵の包み。[wrappedBy] は送り主(個人の保管庫の匿名の包みは null)。 */
+class KeyWrapRecord(val vaultId: String, val memberId: String, val keyGeneration: Long, val wrappedVk: ByteArray, val wrappedBy: String? = null)
+
+/** 保存した名簿の 1 人。[status] は `active` / `disabled`。 */
+class RosterMemberRecord(val memberId: String, val personalPk: ByteArray, val displayName: String, val status: String)
+
+/** 保存した名簿(検証できたものだけ)。[version] が 0 なら未受領([sig] は null・[members] は空)。 */
+class RosterRecord(val version: Long, val sig: ByteArray?, val members: List<RosterMemberRecord>)
 
 /** アイテムの 1 版。[blob] は nonce ‖ ct ‖ tag の暗号文(tombstone は空)。[seq] は未送信の版では null。 */
 class ItemVersionRecord(
@@ -42,9 +66,14 @@ class ItemVersionRecord(
     val deleted: Boolean,
     val authorMember: String,
     val createdAt: Long,
+    /** この版を封じた鍵の世代。 */
+    val keyGeneration: Long = 1,
+    /** 内容を変えずに封じ直しただけの版(サーバーの申告。内容が同じかは上位層が確かめる)。 */
+    val resealed: Boolean = false,
 )
 
-data class SyncState(val cursor: Long, val lastSyncedAt: Long?, val termsVersion: Long?)
+/** [proto] はカーソルを作った規約バージョン。 */
+data class SyncState(val cursor: Long, val lastSyncedAt: Long?, val termsVersion: Long?, val proto: Long = 1)
 
 enum class OutboxKind(val wire: String) {
     ItemPut("item_put"),
@@ -67,6 +96,8 @@ class OutboxEntry(
     val createdAt: Long,
     val attempts: Long,
     val lastError: String?,
+    val keyGeneration: Long = 1,
+    val resealed: Boolean = false,
 )
 
 open class StorageException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -139,4 +170,6 @@ class RestoreOrphanRecord(
     val createdAt: Long,
     val orphanedAt: Long,
     val state: OrphanState,
+    val keyGeneration: Long = 1,
+    val resealed: Boolean = false,
 )

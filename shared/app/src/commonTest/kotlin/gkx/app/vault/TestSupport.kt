@@ -10,7 +10,13 @@ import gkx.storage.KeyWrapRecord
 import gkx.storage.LocalDb
 import gkx.storage.MemberRole
 import gkx.storage.MembershipRecord
+import gkx.storage.RosterMemberRecord
+import gkx.storage.RosterRecord
 import gkx.storage.VaultKind
+import gkx.app.vault.VaultSharing
+import gkx.sync.ResealPlanner
+import gkx.sync.RosterSync
+import gkx.sync.RosterVerifier
 import gkx.storage.VaultRecord
 import gkx.storage.createSqlDriver
 import gkx.sync.ApiClient
@@ -69,6 +75,8 @@ class Device(
     inheritKeysFrom: Device? = null,
     /** 復元の宣言の検証。既定は「常に偽」(復元を扱わないテスト)。本物は `gkx.app.device.restoreGuard`。 */
     private val restoreGuard: RestoreGuard = RestoreGuard(TEST_SERVER_ID) { false },
+    /** 名簿の検証。null なら同期で名簿を読まない(名簿を扱わないテスト)。 */
+    private val rosterVerifier: RosterVerifier? = null,
 ) {
     val keys = KeyHierarchy()
     val clock = ManualClock(startMillis)
@@ -85,15 +93,20 @@ class Device(
     val repo: ItemRepository
     val store: LocalSyncStore
     val engine: SyncEngine
+    val api: ApiClient
+    val rosterSync: RosterSync
+    val sharing: VaultSharing
 
     init {
         val dir = dir
         db = LocalDb.open(createSqlDriver(dir, "gk.db"), { v -> "$dir/bak-$v.db" })
         // 導入・初回同期が済んだ状態(保管庫・メンバーシップ・鍵の封筒)を直接入れる
         if (seeded) {
-        db.putVault(VaultRecord(SHARED, VaultKind.Shared, ByteArray(0), 1))
+        // 共有の保管庫は規約バージョン 2 の形(ADR-020): 送り主つきの包み・持ち主・名簿。この端末の DB では自分を持ち主・送り主にする
+        db.replaceRoster(RosterRecord(1, ByteArray(64) { 5 }, listOf(RosterMemberRecord(memberId, personalKeys.publicKey.copyOf(), "テスト", "active"))))
+        db.putVault(VaultRecord(SHARED, VaultKind.Shared, ByteArray(0), 1, ownerMember = memberId, keyGeneration = 1))
         db.putMembership(MembershipRecord(SHARED, memberId, sharedRole, 1))
-        db.putKeyWrap(KeyWrapRecord(SHARED, memberId, 1, keys.wrapVaultKey(sharedVk, personalKeys.publicKey)))
+        db.putKeyWrap(KeyWrapRecord(SHARED, memberId, 1, keys.wrapVaultKeyV2(sharedVk, SHARED, 1, personalKeys.publicKey, personalKeys), memberId))
         val personalVk = keys.newVaultKey()
         db.putVault(VaultRecord(personalVault, VaultKind.Personal, ByteArray(0), 1))
         db.putMembership(MembershipRecord(personalVault, memberId, MemberRole.Editor, 1))
@@ -102,12 +115,16 @@ class Device(
         }
 
         repo = ItemRepository(db, session, clock, keys, newId = { uuid(900_000 + (memberId.hashCode() and 0xff) * 1000 + ++idCounter) })
-        store = LocalSyncStore(db, memberId, clock)
-        val api = ApiClient(server, FakeSigner(memberId), CountingNonces(), clock)
+        store = LocalSyncStore(db, memberId, clock, onVaultDropped = { session.forgetVault(it) })
+        api = ApiClient(server, FakeSigner(memberId), CountingNonces(), clock)
         engine = SyncEngine(
             api, store, clock, ItemPayloadRebaser(db, session, keys), restoreGuard,
             planner = RestoreResyncPlanner(db, session, clock, keys),
+            rosterVerifier = rosterVerifier,
+            resealPlanner = ResealPlanner { repo.planReseals() },
         )
+        rosterSync = RosterSync(api, store, TEST_SERVER_ID, rosterVerifier ?: RosterVerifier { false })
+        sharing = VaultSharing(db, session, api, rosterSync, keys, newId = { uuid(700_000 + (memberId.hashCode() and 0xff) * 1000 + ++idCounter) })
     }
 
     fun sync() = runSync { engine.syncOnce() }
@@ -117,7 +134,7 @@ class Device(
         db.close()
         return Device(
             memberId, server, sharedVk, sharedRole, personalVault, clock.nowEpochMillis(), dir = dir, seeded = false, inheritKeysFrom = this,
-            restoreGuard = restoreGuard,
+            restoreGuard = restoreGuard, rosterVerifier = rosterVerifier,
         )
     }
 }
@@ -192,7 +209,7 @@ class MockServer : Transport {
         val path = request.pathAndQuery.substringBefore('?')
         val query = request.pathAndQuery.substringAfter('?', "").split('&').filter { it.isNotEmpty() }
             .associate { it.substringBefore('=') to it.substringAfter('=') }
-        if (path == "/v1/hello") return json(200, """{"proto":1,"min_proto":1,"server_id":"$TEST_SERVER_ID","server_version":"0.1.0",${restoreFields()}}""")
+        if (path == "/v1/hello") return json(200, """{"proto":2,"min_proto":1,"server_id":"$TEST_SERVER_ID","server_version":"0.1.0",${restoreFields()}}""")
         val device = request.headers["X-GK-Device"] ?: return json(401, """{"error":{"code":"missing_auth_headers","message":"x"}}""")
         if (path.startsWith("/v1/admin/") && device !in admins) return json(403, """{"error":{"code":"not_admin","message":"x"}}""")
         val role = roles[device] ?: VaultRole.EDITOR

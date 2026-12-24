@@ -4,7 +4,14 @@ import gkx.domain.KeyHierarchy
 import gkx.domain.PersonalKeys
 import gkx.domain.VaultKey
 import gkx.platform.Clock
+import gkx.domain.RosterStatus
+import gkx.domain.VaultKeyV2Open
+import gkx.domain.WrapSenderDecision
+import gkx.domain.WrapSenderRule
 import gkx.storage.KeyWrapRecord
+import gkx.storage.LocalDb
+import gkx.storage.VaultKind
+import gkx.storage.VaultRecord
 
 /** ロック中(または自動ロック後)に復号を伴う操作をした。UI は解除画面へ誘導する。 */
 class SessionLockedException : IllegalStateException("ロック中です。マスターパスワードで解除してください")
@@ -23,6 +30,11 @@ class UnlockedSession(
     private val clock: Clock,
     autoLockAfterMillis: Long = DEFAULT_AUTO_LOCK_MILLIS,
     private val keys: KeyHierarchy = KeyHierarchy(),
+    /**
+     * 共有の保管庫の包みを初めて使うとき、受け入れた送り主を DB に記録するか(ADR-020)。DB を読むだけの組み立て(自動入力拡張)は
+     * false にする: その場合、まだ受け入れていない包みは使わない(本体が受け入れた世代だけを開く)。
+     */
+    private val recordWrapAcceptance: Boolean = true,
 ) {
     init {
         require(autoLockAfterMillis > 0) { "autoLockAfterMillis は正" }
@@ -85,19 +97,77 @@ class UnlockedSession(
     }
 
     /**
-     * 保管庫 [vaultId] の鍵 VK を返す(開いたものはキャッシュする)。自分宛ての封筒([wraps])のうち、
-     * 世代の大きい方から開く。開けなければ null(自分宛てでない = FR-004)。返した VK は [lock] でゼロ化される。
+     * 保管庫 [vaultId] の鍵 VK を返す(開いたものはキャッシュする)。自分宛ての**匿名の**封筒([wraps] のうち送り主なし。
+     * M1 の個人の保管庫の包み)を、世代の大きい方から開く。開けなければ null(自分宛てでない = FR-004)。
+     * 返した VK は [lock] でゼロ化される。共有の保管庫(送り主つきの包み)は [vaultKeyFor] を使う。
      */
     fun vaultKey(vaultId: String, wraps: List<KeyWrapRecord>): VaultKey? {
         ensureUnlocked() // 鍵を開くだけでは期限を延ばさない(延ばすのは利用者の操作の入口)
-        vaultKeys[vaultId]?.let { return it }
         val p = personal ?: throw SessionLockedException()
-        for (w in wraps.sortedByDescending { it.keyGeneration }) {
+        for (w in wraps.filter { it.wrappedBy == null }.sortedByDescending { it.keyGeneration }) {
+            vaultKeys[cacheKey(vaultId, w.keyGeneration)]?.let { return it }
             val vk = keys.openVaultKey(w.wrappedVk, p) ?: continue
-            vaultKeys[vaultId] = vk
+            vaultKeys[cacheKey(vaultId, w.keyGeneration)] = vk
             return vk
         }
         return null
+    }
+
+    private fun cacheKey(vaultId: String, generation: Long) = "$vaultId#$generation"
+
+    /**
+     * 保管庫 [vaultId] の世代 [generation](省略は保管庫の今の世代)の鍵を返す。開けなければ null。期限は延ばさない。
+     *
+     * - 個人の保管庫: 匿名の包み(M1。送り主なし)だけを開く。
+     * - 共有の保管庫: 送り主つきの包みだけを開く(匿名の包みは使わない: サーバーが自分で作った鍵を差し込めるため)。
+     *   送り主の公開鍵は、保存済みの(検証できた)名簿のその人のもの。使ってよいかは `WrapSenderRule` で決める(ADR-020):
+     *   受け入れ済みの世代は当時と同じ送り主だけ、まだ受け入れていない世代は今の持ち主(名簿で `active`)か、過去の世代に限り
+     *   名簿で `disabled` の人。開けて、中の保管庫 ID と世代が合ったときに、受け入れた送り主を記録する。
+     */
+    fun vaultKeyFor(db: LocalDb, vaultId: String, generation: Long? = null): VaultKey? {
+        ensureUnlocked()
+        val vault = db.getVault(vaultId) ?: return null
+        val gen = generation ?: vault.keyGeneration
+        vaultKeys[cacheKey(vaultId, gen)]?.let { return it }
+        val p = personal ?: throw SessionLockedException()
+        val wrap = db.listKeyWraps(vaultId, memberId).firstOrNull { it.keyGeneration == gen } ?: return null
+        val vk = if (vault.kind == VaultKind.Personal) {
+            if (wrap.wrappedBy != null) null else keys.openVaultKey(wrap.wrappedVk, p)
+        } else {
+            openSharedWrap(db, vault, wrap, p)
+        } ?: return null
+        vaultKeys[cacheKey(vaultId, gen)] = vk
+        return vk
+    }
+
+    private fun openSharedWrap(db: LocalDb, vault: VaultRecord, wrap: KeyWrapRecord, p: PersonalKeys): VaultKey? {
+        val sender = wrap.wrappedBy ?: return null
+        val entry = db.roster().members.firstOrNull { it.memberId == sender }
+        val accepted = db.acceptedWrapSender(vault.id, wrap.keyGeneration)
+        val decision = WrapSenderRule.decide(
+            wrapGeneration = wrap.keyGeneration,
+            vaultGeneration = vault.keyGeneration,
+            senderStatus = entry?.let { RosterStatus.fromWire(it.status) },
+            senderIsOwner = sender == vault.ownerMember,
+            acceptedSenderSame = accepted?.let { it == sender },
+        )
+        if (decision is WrapSenderDecision.Reject || entry == null) return null
+        if (decision == WrapSenderDecision.Accept && !recordWrapAcceptance) return null
+        val opened = keys.openVaultKeyV2(wrap.wrappedVk, vault.id, wrap.keyGeneration, entry.personalPk, p) as? VaultKeyV2Open.Opened ?: return null
+        if (decision == WrapSenderDecision.Accept) db.recordWrapAcceptance(vault.id, wrap.keyGeneration, sender)
+        return opened.key
+    }
+
+    /** 保管庫の鍵のキャッシュを捨てる(自分が保管庫から外れた・鍵を捨てるとき)。 */
+    fun forgetVault(vaultId: String) {
+        val prefix = "$vaultId#"
+        for (k in vaultKeys.keys.filter { it.startsWith(prefix) }) vaultKeys.remove(k)?.wipe()
+    }
+
+    /** 自分の個人鍵を使う処理(送り主つきの包みを作る)。ロック中は [SessionLockedException]。鍵は外に持ち出さないこと。 */
+    internal fun <T> withPersonalKeys(block: (PersonalKeys) -> T): T {
+        ensureUnlocked()
+        return block(personal ?: throw SessionLockedException())
     }
 
     companion object {

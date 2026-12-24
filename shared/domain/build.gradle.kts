@@ -5,7 +5,7 @@ plugins {
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため)。
 // 正は JSON(手で編集しない)。生成の仕組みは shared/crypto/build.gradle.kts と同じ。
-val vectorNames = listOf("item_aead", "rollback_detection", "version_sequence", "seal", "e_wrap", "restore_acceptance")
+val vectorNames = listOf("item_aead", "rollback_detection", "version_sequence", "seal", "e_wrap", "restore_acceptance", "member_roster", "key_rotation", "vault_key_wrap_v2")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
@@ -25,8 +25,11 @@ val generateVectorSources = tasks.register("generateVectorSources") {
         }
         fun ident(n: String) = n.split('_').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
         val dir = outDir.get().asFile.resolve("gkx/domain").also { it.mkdirs() }
+        // JVM のクラスファイルは 1 つの文字列定数を UTF-8 で 65535 バイトまでしか持てない。大きい JSON は分けてつなぐ
         val body = vectorNames.joinToString("\n") { n ->
-            "    const val ${ident(n)}: String = \"${esc(srcDir.file("$n.json").asFile.readText())}\""
+            val text = srcDir.file("$n.json").asFile.readText()
+            if (text.length <= 16000) "    const val ${ident(n)}: String = \"${esc(text)}\""
+            else "    val ${ident(n)}: String = listOf(" + text.chunked(16000).joinToString(", ") { "\"${esc(it)}\"" } + ").joinToString(\"\")"
         }
         dir.resolve("VectorFiles.kt").writeText(
             "package gkx.domain\n\n// 自動生成(shared/domain/build.gradle.kts の generateVectorSources)。protocol/vectors/*.json の内容。\n" +

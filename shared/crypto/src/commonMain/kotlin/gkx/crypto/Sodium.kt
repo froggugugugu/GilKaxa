@@ -38,6 +38,10 @@ internal expect object Sodium {
     fun boxSeal(message: ByteArray, publicKey: ByteArray): ByteArray
     fun boxSealOpen(sealed: ByteArray, publicKey: ByteArray, secretKey: ByteArray): ByteArray?
 
+    // crypto_box_easy / crypto_box_open_easy(送り主つき。戻り値は MAC(16) ‖ 暗号文。nonce は 24B。開けなければ null)
+    fun boxEasy(message: ByteArray, nonce: ByteArray, recipientPublicKey: ByteArray, senderSecretKey: ByteArray): ByteArray
+    fun boxOpenEasy(cipher: ByteArray, nonce: ByteArray, senderPublicKey: ByteArray, recipientSecretKey: ByteArray): ByteArray?
+
     // crypto_scalarmult(X25519)
     fun scalarmult(n: ByteArray, p: ByteArray): ByteArray
     fun scalarmultBase(n: ByteArray): ByteArray

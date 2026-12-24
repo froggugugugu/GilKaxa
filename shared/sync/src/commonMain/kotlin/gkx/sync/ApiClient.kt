@@ -3,8 +3,8 @@ package gkx.sync
 import gkx.domain.ItemVersion
 import gkx.platform.Clock
 
-/** 規約バージョン M1(`X-GK-Proto`)。 */
-const val CLIENT_PROTO: Int = 1
+/** 規約バージョン(`X-GK-Proto`)。2 = M2(共有の保管庫と鍵の世代。ADR-020)。 */
+const val CLIENT_PROTO: Int = 2
 
 sealed interface ApiResult<out T> {
     data class Ok<T>(val value: T) : ApiResult<T>
@@ -15,6 +15,12 @@ sealed interface ApiResult<out T> {
 sealed interface ApiError {
     /** 409: 最新版(暗号文を含む)。 */
     data class Conflict(val latest: ItemVersion) : ApiError
+
+    /** 409 `stale_key_generation`: 要求の鍵の世代が保管庫の今の世代 [keyGeneration] と違う(別の端末が鍵を作り直した)。 */
+    data class StaleKeyGeneration(val keyGeneration: Long) : ApiError
+
+    /** 409 `key_wraps_missing`: メンバーの追加で、版が残っている世代 [keyGenerations] の包みが足りない。 */
+    data class KeyWrapsMissing(val keyGenerations: List<Long>) : ApiError
 
     /** 426: 規約バージョンが範囲外([code] は `unsupported_proto` / `invalid_proto`)。 */
     data class ProtoUnsupported(val code: String, val serverProto: Int, val minProto: Int) : ApiError
@@ -62,6 +68,9 @@ sealed interface SyncChange {
     class Membership(override val seq: Long, val info: MembershipInfo) : SyncChange
     class KeyWrap(override val seq: Long, val info: KeyWrapInfo) : SyncChange
     class Item(override val seq: Long, val item: ItemRef) : SyncChange
+
+    /** この版のアプリが知らない種類・値の変更。適用せずに読み飛ばす(同期全体は止めない)。[kind] は申告された種類。 */
+    class Unknown(override val seq: Long, val kind: String) : SyncChange
 }
 
 /** `GET /v1/sync` の 1 ページ。[restoreId] / [restoreDeclared] は付録 B.3a(保存値と違えば、このページは適用しない)。 */
@@ -74,7 +83,18 @@ class SyncPage(
     val restoreEpoch: Long,
     val restoreId: String,
     val restoreDeclared: Boolean,
+    /** 名簿の今の版(無ければ 0)。保存している版より大きければ `GET /v1/members` を読む。 */
+    val rosterVersion: Long = 0,
 )
+
+/** `GET /v1/vaults/{vault_id}/items` の 1 ページ(保管庫の現行の版。`item_id` の昇順)。 */
+class VaultItemsPage(val items: List<ItemRef>, val hasMore: Boolean)
+
+/** メンバーの追加で添える包み(世代ごとに 1 つ)。 */
+class GenerationWrap(val keyGeneration: Long, val wrappedVk: ByteArray)
+
+/** 鍵の作り直しで配る包み(残る人ごとに 1 つ)。 */
+class MemberWrap(val memberId: String, val wrappedVk: ByteArray)
 
 /**
  * `GET /v1/restore-declaration` の応答(管理者の「復元の宣言」。付録 B.3a)。サーバーは署名を検証せずに返すので、
@@ -139,8 +159,17 @@ class ApiClient(
     suspend fun sync(since: Long, limit: Int = 200): ApiResult<SyncPage> =
         caller.call("GET", "/v1/sync?since=$since&limit=$limit", ByteArray(0), signer, parse = ::parseSyncPage)
 
-    suspend fun putItem(vaultId: String, itemId: String, baseVersion: Long, blob: ByteArray): ApiResult<PutResult> {
-        val body = """{"base_version":$baseVersion,"blob":${Json.quote(Wire.b64(blob))}}""".encodeToByteArray()
+    /** [keyGeneration] は [blob] を封じた鍵の世代、[resealed] は「内容を変えずに封じ直しただけ」。世代が違えば [ApiError.StaleKeyGeneration]。 */
+    suspend fun putItem(
+        vaultId: String,
+        itemId: String,
+        baseVersion: Long,
+        blob: ByteArray,
+        keyGeneration: Long = 1,
+        resealed: Boolean = false,
+    ): ApiResult<PutResult> {
+        val extra = (if (keyGeneration != 1L) ""","key_generation":$keyGeneration""" else "") + (if (resealed) ""","resealed":true""" else "")
+        val body = """{"base_version":$baseVersion,"blob":${Json.quote(Wire.b64(blob))}$extra}""".encodeToByteArray()
         return caller.call("PUT", "/v1/vaults/$vaultId/items/$itemId", body, signer, onConflict = conflict(vaultId, itemId), parse = ::parsePutResult)
     }
 
@@ -157,9 +186,111 @@ class ApiClient(
             o["versions"].list("versions").map { parseItem(it.obj("version"), vaultId, itemId) }
         }
 
-    /** 409: `latest`(最新版)。 */
+    // ---- 共有の保管庫(ADR-020。規約バージョン 2) ----
+
+    /** `GET /v1/members`(管理者が署名した名簿)。まだ無ければ(404)`Ok(null)`。形の検査だけを行い、署名は検証しない。 */
+    suspend fun getMembers(): ApiResult<gkx.domain.Roster?> {
+        val r = caller.call("GET", "/v1/members", ByteArray(0), signer) { o -> parseRoster(o) }
+        return if (r is ApiResult.Failure && r.error == ApiError.NotFound) ApiResult.Ok(null) else r
+    }
+
+    /** `POST /v1/vaults`。[wrappedVk] は本人宛ての送り主つきの包み(109 バイト)。 */
+    suspend fun createVault(vaultId: String, metaBlob: ByteArray, wrappedVk: ByteArray): ApiResult<VaultInfo> {
+        val body = """{"id":"$vaultId","meta_blob":${Json.quote(Wire.b64(metaBlob))},"wrapped_vk":${Json.quote(Wire.b64(wrappedVk))}}""".encodeToByteArray()
+        return caller.call("POST", "/v1/vaults", body, signer, onConflict = ::sharingConflict) { o -> parseVault(o, vaultId) }
+    }
+
+    /** `PUT /v1/vaults/{v}/members/{m}`。追加なら [keyWraps] に対象宛ての包み、権限の変更なら null。 */
+    suspend fun putVaultMember(vaultId: String, memberId: String, role: String, keyWraps: List<GenerationWrap>?): ApiResult<MembershipInfo> {
+        val wraps = keyWraps?.joinToString(",", ""","key_wraps":[""", "]") {
+            """{"key_generation":${it.keyGeneration},"wrapped_vk":${Json.quote(Wire.b64(it.wrappedVk))}}"""
+        } ?: ""
+        val body = """{"role":${Json.quote(role)}$wraps}""".encodeToByteArray()
+        return caller.call("PUT", "/v1/vaults/$vaultId/members/$memberId", body, signer, onConflict = ::sharingConflict) { o ->
+            parseMembership(o) ?: throw JsonException("role: 未知の値")
+        }
+    }
+
+    /** `DELETE /v1/vaults/{v}/members/{m}`(持ち主が外す・本人が抜ける)。応答は保管庫の今の状態。 */
+    suspend fun deleteVaultMember(vaultId: String, memberId: String): ApiResult<VaultInfo> =
+        caller.call("DELETE", "/v1/vaults/$vaultId/members/$memberId", ByteArray(0), signer, onConflict = ::sharingConflict) { o -> parseVault(o, vaultId) }
+
+    /** `POST /v1/vaults/{v}/rotate`(鍵の作り直し。持ち主だけ)。[keyWraps] は残る全員宛ての新しい世代の包み。 */
+    suspend fun rotateVault(
+        vaultId: String,
+        fromGeneration: Long,
+        metaBlob: ByteArray,
+        removeMembers: List<String>,
+        keyWraps: List<MemberWrap>,
+    ): ApiResult<VaultInfo> {
+        val wraps = keyWraps.joinToString(",") { """{"member_id":"${it.memberId}","wrapped_vk":${Json.quote(Wire.b64(it.wrappedVk))}}""" }
+        val body = ("""{"from_generation":$fromGeneration,"meta_blob":${Json.quote(Wire.b64(metaBlob))},""" +
+            """"remove_members":[${removeMembers.joinToString(",") { "\"$it\"" }}],"key_wraps":[$wraps]}""").encodeToByteArray()
+        return caller.call("POST", "/v1/vaults/$vaultId/rotate", body, signer, onConflict = ::sharingConflict) { o -> parseVault(o, vaultId) }
+    }
+
+    /** `GET /v1/vaults/{v}/items`(途中から入ったメンバーの取り直し)。[after] は前のページの最後の `item_id`。 */
+    suspend fun listVaultItems(vaultId: String, after: String? = null, limit: Int = 200): ApiResult<VaultItemsPage> {
+        val q = if (after == null) "limit=$limit" else "after=$after&limit=$limit"
+        return caller.call("GET", "/v1/vaults/$vaultId/items?$q", ByteArray(0), signer) { o ->
+            VaultItemsPage(o["items"].list("items").map { parseItem(it.obj("item"), vaultId, null) }, o.bool("has_more"))
+        }
+    }
+
+    /** 409: `stale_key_generation`(保管庫の今の世代つき)か、`latest`(最新版)つきの版の競合。 */
     private fun conflict(vaultId: String, itemId: String): (Map<String, Any?>) -> ApiError = { root ->
-        ApiError.Conflict(parseItem(root["latest"].obj("409 の latest"), vaultId, itemId).version)
+        if (errorCode(root) == CODE_STALE_KEY_GENERATION) ApiError.StaleKeyGeneration(root.long("key_generation"))
+        else ApiError.Conflict(parseItem(root["latest"].obj("409 の latest"), vaultId, itemId).version)
+    }
+
+    /** 共有の口の 409。世代の食い違いと包みの不足は本文の値つき、それ以外は [ApiError.BadRequest](409, code)。 */
+    private fun sharingConflict(root: Map<String, Any?>): ApiError = when (val code = errorCode(root)) {
+        CODE_STALE_KEY_GENERATION -> ApiError.StaleKeyGeneration(root.long("key_generation"))
+        "key_wraps_missing" -> ApiError.KeyWrapsMissing(root["key_generations"].list("key_generations").map { it as? Long ?: throw JsonException("key_generations: 整数が必要") })
+        else -> ApiError.BadRequest(409, code)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun errorCode(root: Map<String, Any?>): String = (root["error"] as? Map<String, Any?>)?.strOrNull("code") ?: "unknown"
+
+    /** 同期の変更の保管庫。無い項目は版 1 の既定値(世代 1・作り直し待ちでない・持ち主なし)で読む。未知の `kind` は null(読み飛ばす)。 */
+    private fun parseVaultChange(o: Map<String, Any?>): VaultInfo? {
+        val kind = o.str("kind")
+        val info = VaultInfo(o.uuid("id"), kind, o.bytes("meta_blob"), o.long("created_at"), o.uuidOrNull("owner_member"), generation(o), o["rotation_pending"] == true)
+        return info.takeIf { kind in VAULT_KINDS }
+    }
+
+    /** 共有の口の応答の保管庫。応答の ID は要求した [expectId] と一致すること。 */
+    private fun parseVault(o: Map<String, Any?>, expectId: String): VaultInfo {
+        val info = parseVaultChange(o) ?: throw JsonException("kind: 未知の値")
+        if (info.id != expectId) throw JsonException("応答の保管庫の ID が要求と違う")
+        return info
+    }
+
+    private fun generation(o: Map<String, Any?>): Long =
+        if (o["key_generation"] == null) 1L else o.long("key_generation").also { if (it < 1) throw JsonException("key_generation は 1 以上") }
+
+    /** 未知の `role` は null(呼び出し側が読み飛ばす)。 */
+    private fun parseMembership(o: Map<String, Any?>): MembershipInfo? {
+        val role = o.str("role")
+        val info = MembershipInfo(o.uuid("vault_id"), o.uuid("member_id"), role, o.long("key_generation"), o["removed"] == true)
+        return if (role in VAULT_ROLES || info.removed) info else null
+    }
+
+    private fun parseRoster(o: Map<String, Any?>): gkx.domain.Roster {
+        val sig = o.bytes("sig")
+        if (sig.size != 64) throw JsonException("sig: 64 バイトが必要")
+        val version = o.long("version")
+        if (version < 1) throw JsonException("version は 1 以上")
+        val members = o["members"].list("members").map { x ->
+            val m = x.obj("member")
+            val pk = m.bytes("personal_pk")
+            if (pk.size != 32) throw JsonException("personal_pk: 32 バイトが必要")
+            // 未知の状態の人が居る名簿は、署名対象を組み立て直せない(検証できない)ので形の違反として扱う
+            val status = gkx.domain.RosterStatus.fromWire(m.str("status")) ?: throw JsonException("status: 未知の値")
+            gkx.domain.RosterMember(m.uuid("member_id"), pk, m.str("display_name"), status)
+        }
+        return gkx.domain.Roster(version, members, sig)
     }
 
     private fun parsePutResult(o: Map<String, Any?>): PutResult {
@@ -177,7 +308,10 @@ class ApiClient(
         val deleted = o.bool("deleted")
         if (deleted && blob.isNotEmpty()) throw JsonException("tombstone の blob は空であること")
         val v = try {
-            ItemVersion(o.long("version"), o.long("seq"), blob, deleted, o.uuidOrNull("author_member"), o["created_at"] as? Long)
+            ItemVersion(
+                o.long("version"), o.long("seq"), blob, deleted, o.uuidOrNull("author_member"), o["created_at"] as? Long,
+                generation(o), o["resealed"] == true,
+            )
         } catch (e: IllegalArgumentException) {
             throw JsonException("版が不正")
         }
@@ -193,33 +327,34 @@ class ApiClient(
         val changes = o["changes"].list("changes").map { c ->
             val m = c.obj("change")
             val seq = m.long("seq")
-            when (m.str("kind")) {
-                "vault" -> m["vault"].obj("vault").let {
-                    SyncChange.Vault(seq, VaultInfo(it.uuid("id"), it.enumStr("kind", VAULT_KINDS), it.bytes("meta_blob"), it.long("created_at")))
-                }
-                "membership" -> m["membership"].obj("membership").let {
-                    SyncChange.Membership(
+            // 未知の種類・未知の列挙の値は読み飛ばす(新しいサーバーが足した変更で同期全体を止めない)。形の違反は従来どおり拒否する
+            when (val kind = m.str("kind")) {
+                "vault" -> parseVaultChange(m["vault"].obj("vault"))?.let { SyncChange.Vault(seq, it) } ?: SyncChange.Unknown(seq, "vault")
+                "membership" -> parseMembership(m["membership"].obj("membership"))?.let { SyncChange.Membership(seq, it) }
+                    ?: SyncChange.Unknown(seq, "membership")
+                "key_wrap" -> m["key_wrap"].obj("key_wrap").let {
+                    SyncChange.KeyWrap(
                         seq,
-                        MembershipInfo(it.uuid("vault_id"), it.uuid("member_id"), it.enumStr("role", VAULT_ROLES), it.long("key_generation")),
+                        KeyWrapInfo(it.uuid("vault_id"), it.uuid("member_id"), it.long("key_generation"), it.bytes("wrapped_vk"), it.uuidOrNull("wrapped_by")),
                     )
                 }
-                "key_wrap" -> m["key_wrap"].obj("key_wrap").let {
-                    SyncChange.KeyWrap(seq, KeyWrapInfo(it.uuid("vault_id"), it.uuid("member_id"), it.long("key_generation"), it.bytes("wrapped_vk")))
-                }
                 "item" -> SyncChange.Item(seq, parseItem(m["item"].obj("item"), null, null))
-                else -> throw JsonException("未知の kind")
+                else -> SyncChange.Unknown(seq, kind)
             }
         }
-        val members = o["members"].list("members").map { x ->
+        // メンバーの一覧はサーバーの申告(表示の補助)。未知の役割・状態の人は読み飛ばす(共有の判断には名簿を使う)
+        val members = o["members"].list("members").mapNotNull { x ->
             val m = x.obj("member")
-            MemberInfo(
-                m.uuid("id"), m.str("display_name"), m.enumStr("role", MEMBER_ROLES), m.str("personal_pk"), m.str("account_auth_pk"),
-                m.strOrNull("approval_sig"), m.enumStr("status", MEMBER_STATUSES), m.long("created_at"),
+            val info = MemberInfo(
+                m.uuid("id"), m.str("display_name"), m.str("role"), m.str("personal_pk"), m.str("account_auth_pk"),
+                m.strOrNull("approval_sig"), m.str("status"), m.long("created_at"),
             )
+            info.takeIf { it.role in MEMBER_ROLES && it.status in MEMBER_STATUSES }
         }
         return SyncPage(
             changes, o.long("cursor"), o.bool("has_more"), o.long("head_seq"), members,
             o.nonNegative("restore_epoch"), o.restoreHex("restore_id"), o.bool("restore_declared"),
+            if (o["roster_version"] == null) 0L else o.nonNegative("roster_version"),
         )
     }
 
@@ -229,5 +364,6 @@ class ApiClient(
         val VAULT_ROLES = setOf("editor", "viewer")
         val MEMBER_ROLES = setOf("admin", "member")
         val MEMBER_STATUSES = setOf("pending", "active", "disabled")
+        const val CODE_STALE_KEY_GENERATION = "stale_key_generation"
     }
 }

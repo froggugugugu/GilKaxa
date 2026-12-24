@@ -1,5 +1,10 @@
 package gkx.sync.interop
 
+import gkx.app.admin.AdminApi
+import gkx.app.admin.AdminResult
+import gkx.app.admin.MemberAdmin
+import gkx.app.admin.RosterPublisher
+import gkx.app.admin.ServerIdentity
 import gkx.app.device.DeviceKeyVault
 import gkx.app.device.DeviceRequestSigner
 import gkx.app.device.RandomNonceSource
@@ -15,7 +20,17 @@ import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
 import gkx.app.vault.LocalSyncStore
 import gkx.app.vault.RestoreResyncPlanner
+import gkx.app.vault.SharingError
+import gkx.app.vault.SharingResult
 import gkx.app.vault.UnlockedSession
+import gkx.app.vault.VaultSharing
+import gkx.domain.MemberRole
+import gkx.domain.VaultRole
+import gkx.sync.ApiError
+import gkx.sync.ApiResult
+import gkx.sync.ResealPlanner
+import gkx.sync.RosterSync
+import gkx.sync.RosterVerifier
 import gkx.crypto.Hashes
 import gkx.crypto.KdfParams
 import gkx.crypto.Signer
@@ -85,6 +100,9 @@ class RealServerInteropTest {
         val repo: ItemRepository
         val engine: SyncEngine
         val http: HttpClient
+        val api: ApiClient
+        val sharing: VaultSharing
+        val admin: MemberAdmin?
 
         init {
             val dir = File(tmp, name).path
@@ -97,14 +115,23 @@ class RealServerInteropTest {
             val pin = PinnedTls(account.fingerprint, Sha256 { Hashes.sha256(it) })
             http = createHttpClient(HttpEngineOptions(tlsHook = pin.hook))
             closers += { http.close() }
-            val api = ApiClient(
-                KtorTransport(http, account.serverUrl), DeviceRequestSigner(account.deviceId, vault), RandomNonceSource(), SystemClock,
-                CLIENT_PROTO, pin::isPinFailure,
-            )
+            val transport = KtorTransport(http, account.serverUrl)
+            val signer = DeviceRequestSigner(account.deviceId, vault)
+            api = ApiClient(transport, signer, RandomNonceSource(), SystemClock, CLIENT_PROTO, pin::isPinFailure)
+            val store = LocalSyncStore(db, account.memberId, SystemClock, onVaultDropped = { session.forgetVault(it) })
+            val rosterVerifier = RosterVerifier { it.verify(account.serverId, adminPk) }
             engine = SyncEngine(
-                api, LocalSyncStore(db, account.memberId, SystemClock), SystemClock, ItemPayloadRebaser(db, session, keys),
+                api, store, SystemClock, ItemPayloadRebaser(db, session, keys),
                 restoreGuard(account.serverId, adminPk), planner = RestoreResyncPlanner(db, session, SystemClock, keys),
+                rosterVerifier = rosterVerifier, resealPlanner = ResealPlanner { repo.planReseals() },
             )
+            val rosterSync = RosterSync(api, store, account.serverId, rosterVerifier)
+            sharing = VaultSharing(db, session, api, rosterSync, keys)
+            admin = account.adminSignSeed?.let { seed ->
+                val adminApi = AdminApi(transport, signer, RandomNonceSource(), SystemClock, CLIENT_PROTO, pin::isPinFailure)
+                val publisher = RosterPublisher(adminApi, db, rosterSync, account.memberId, account.personalPublicKey.copyOf(), seed, adminPk, account.serverId)
+                MemberAdmin(adminApi, MemberRole.ADMIN, seed, ServerIdentity(account.serverUrl, account.fingerprint, account.serverId), publisher)
+            }
         }
 
         fun sync(): SyncReport = runBlocking { engine.syncOnce() }
@@ -199,5 +226,129 @@ class RealServerInteropTest {
         assertEquals(setOf(login), a.repo.list(vaultId).map { it.itemId }.toSet())
         assertTrue(a.repo.history(vaultId, note).first().deleted)
         println("[interop] シナリオ完了")
+    }
+
+    private fun <T> SharingResult<T>.ok(): T = (this as? SharingResult.Ok)?.value ?: error("共有の操作に失敗: $this")
+    private fun <T> AdminResult<T>.ok(): T = (this as? AdminResult.Ok)?.value ?: error("管理の操作に失敗: $this")
+    private fun <T> ApiResult<T>.error(): ApiError = (this as? ApiResult.Failure)?.error ?: error("失敗するはずの要求が通った: $this")
+
+    /**
+     * 共有の保管庫(ADR-020。規約バージョン 2)を実サーバーで通す: 名簿の登録 → 招待と承認(名簿つき)→ 共有の保管庫の作成 →
+     * メンバーの追加(見るだけ)→ 追加した人は開ける・追加していない人は開けない・見るだけは変更できない → 除外と鍵の作り直し →
+     * 封じ直し → 古い世代の書き込みは 409 → 自分から抜ける → 持ち主が作り直す。
+     */
+    @Test
+    fun sharedVaultRosterRotationAgainstRealGilkaxad() {
+        val skip = DockerServer.unavailableReason()
+        assumeTrue("実サーバーとの結合を Skip: $skip", skip == null)
+        val srv = DockerServer.create().also { server = it }
+        srv.start()
+
+        // ---- 1. 管理者 A の導入と、最初の名簿(自分だけ)の登録 ----
+        val vaultA = MemVault()
+        val adminQr = "gkx://invite?v=1&u=${enc(srv.url)}&fp=${enc(srv.fingerprint)}&sid=${srv.serverId}&t=${srv.inviteToken}&r=admin"
+        fun enroll(qr: String, vault: DeviceKeyVault, name: String): EnrolledAccount {
+            val uc = EnrollUseCase(PinnedServerConnector(), vault, kdfParams = kdf)
+            val session = (runBlocking { uc.connect(qr) } as? OnboardingResult.Ok)?.value ?: error("接続に失敗: $name")
+            try {
+                val r = runBlocking { uc.register(session, name, "端末-$name", password) }
+                return (r as? OnboardingResult.Ok)?.value?.account ?: error("導入に失敗: $r")
+            } finally {
+                session.close()
+            }
+        }
+        val accountA = enroll(adminQr, vaultA, "管理者")
+        val adminPk = checkNotNull(accountA.trustedAdminSignPk)
+        val a = Client("SA", accountA, vaultA, adminPk)
+        val admin = checkNotNull(a.admin)
+        assertIs<SyncStatus.Idle>(a.sync().status)
+        assertEquals(true, runBlocking { admin.publishRosterIfNeeded() }.ok(), "管理者 1 人の名簿を登録する")
+        assertEquals(false, runBlocking { admin.publishRosterIfNeeded() }.ok(), "変わっていなければ登録しない")
+        assertEquals(1, a.db.roster().version)
+
+        // ---- 2. メンバー B・C の招待と承認(承認のたびに名簿の版が進む) ----
+        fun join(name: String): Client {
+            val invite = runBlocking { admin.inviteMember() }.ok()
+            val vault = MemVault()
+            val account = enroll(invite.qr, vault, name)
+            assertEquals("pending", account.status)
+            val pending = runBlocking { admin.pendingMembers() }.ok().single()
+            assertEquals(account.memberId, pending.member.id)
+            runBlocking { admin.approve(pending.member.id, pending.fingerprintWords.joinToString(" ")) }.ok()
+            return Client("S$name", account, vault, adminPk).also { assertIs<SyncStatus.Idle>(it.sync().status, "$name の初回同期") }
+        }
+        val b = join("B")
+        val c = join("C")
+        assertIs<SyncStatus.Idle>(b.sync().status)
+        for (x in listOf(a, b, c)) {
+            assertEquals(3, x.db.roster().version, "${x.name}: 名簿の版")
+            assertEquals(3, x.db.roster().members.count { it.status == "active" }, "${x.name}: 名簿の人数")
+        }
+        println("[interop] 名簿 v3(3 人)を全端末が検証して保存")
+
+        // ---- 3. 共有の保管庫の作成 → アイテム → B を「見るだけ」で追加 ----
+        val shared = runBlocking { a.sharing.createSharedVault("家計") }.ok()
+        val item = a.repo.create(LoginItem("銀行", "taro", "pw-1", "https://bank.example/", ""), shared)
+        assertIs<SyncStatus.Idle>(a.sync().status)
+        runBlocking { a.sharing.addMember(shared, b.account.memberId, VaultRole.VIEWER) }.ok()
+        assertIs<SyncStatus.Idle>(a.sync().status)
+
+        // 追加した B は開ける(足される前のアイテムも届く)
+        assertIs<SyncStatus.Idle>(b.sync().status)
+        val seenByB = b.sharing.vault(shared) ?: error("B に保管庫が届いていない")
+        assertEquals("家計", seenByB.name)
+        assertEquals(false, seenByB.canEdit)
+        assertEquals("pw-1", (assertNotNull(b.repo.get(shared, item)).content as LoginItem).password)
+
+        // 見るだけの B は変更できない(端末の検査を通さず、サーバーに直接送っても 403)
+        val blob = a.db.latestItemVersion(shared, item)!!.blob
+        assertEquals(ApiError.Forbidden("viewer_cannot_write"), runBlocking { b.api.putItem(shared, item, 1, blob, 1) }.error())
+        assertEquals(ApiError.Forbidden("not_owner"), runBlocking { b.api.putVaultMember(shared, c.account.memberId, "viewer", emptyList()) }.error())
+
+        // 追加していない C には届かず、サーバーも渡さない
+        assertIs<SyncStatus.Idle>(c.sync().status)
+        assertTrue(c.db.listVaults().none { it.id == shared }, "C には保管庫が届かない")
+        assertTrue(c.db.listKeyWraps(shared, c.account.memberId).isEmpty())
+        assertEquals(ApiError.Forbidden("not_member"), runBlocking { c.api.listVaultItems(shared, null, 10) }.error())
+        assertEquals(ApiError.Forbidden("not_member"), runBlocking { c.api.putItem(shared, item, 1, blob, 1) }.error())
+        println("[interop] 追加した B は開ける / 追加していない C は開けない / 見るだけの B は変更できない")
+
+        // ---- 4. B を外す: 鍵の作り直し(世代 2)→ 封じ直し。外れた端末は保管庫を消す ----
+        runBlocking { a.sharing.removeMember(shared, b.account.memberId) }.ok()
+        assertEquals(2, a.db.getVault(shared)!!.keyGeneration)
+        val reseal = a.sync()
+        assertIs<SyncStatus.Idle>(reseal.status)
+        assertEquals(1, reseal.pushed, "封じ直しを 1 件送る")
+        val history = a.repo.history(shared, item)
+        assertEquals(listOf(2L, 1L), history.map { it.version })
+        assertEquals(listOf(true, false), history.map { it.resealed })
+        assertEquals(2, a.db.latestItemVersion(shared, item)!!.keyGeneration)
+        // 古い世代の鍵での書き込みは 409(世代を添えて返る)
+        val stale = runBlocking { a.api.putItem(shared, "0aaaaaaa-0000-4000-8000-000000000001", 0, blob, 1) }.error()
+        assertEquals(ApiError.StaleKeyGeneration(2), stale)
+        b.sync()
+        assertTrue(b.db.listVaults().none { it.id == shared }, "外れた B の端末は保管庫を消す")
+        assertEquals(SharingError.VaultNotFound, (runBlocking { b.sharing.addMember(shared, c.account.memberId, VaultRole.VIEWER) } as SharingResult.Err).error)
+
+        // ---- 5. C を「編集できる」で追加: 今の世代で開けて、編集が A に届く ----
+        runBlocking { a.sharing.addMember(shared, c.account.memberId, VaultRole.EDITOR) }.ok()
+        assertIs<SyncStatus.Idle>(c.sync().status)
+        assertEquals("pw-1", (assertNotNull(c.repo.get(shared, item)).content as LoginItem).password)
+        c.repo.update(shared, item, LoginItem("銀行", "taro", "pw-from-C", "https://bank.example/", ""))
+        assertIs<SyncStatus.Idle>(c.sync().status)
+        assertIs<SyncStatus.Idle>(a.sync().status)
+        assertEquals("pw-from-C", (assertNotNull(a.repo.get(shared, item)).content as LoginItem).password)
+
+        // ---- 6. C が自分から抜ける → 持ち主の端末が作り直す(世代 3) ----
+        runBlocking { c.sharing.leave(shared) }.ok()
+        assertIs<SyncStatus.Idle>(a.sync().status)
+        assertTrue(a.db.getVault(shared)!!.rotationPending, "作り直し待ちが持ち主に届く")
+        assertEquals(1, runBlocking { a.sharing.rotatePending() })
+        assertIs<SyncStatus.Idle>(a.sync().status)
+        val last = a.db.getVault(shared)!!
+        assertEquals(3L to false, last.keyGeneration to last.rotationPending)
+        assertEquals("pw-from-C", (assertNotNull(a.repo.get(shared, item)).content as LoginItem).password)
+        assertEquals(3, a.db.latestItemVersion(shared, item)!!.keyGeneration)
+        println("[interop] 共有のシナリオ完了(世代 3)")
     }
 }

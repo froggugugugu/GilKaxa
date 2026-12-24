@@ -20,7 +20,9 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import libsodium.crypto_aead_xchacha20poly1305_ietf_decrypt
 import libsodium.crypto_aead_xchacha20poly1305_ietf_encrypt
+import libsodium.crypto_box_easy
 import libsodium.crypto_box_keypair
+import libsodium.crypto_box_open_easy
 import libsodium.crypto_box_seal
 import libsodium.crypto_box_seal_open
 import libsodium.crypto_box_seed_keypair
@@ -153,6 +155,28 @@ internal actual object Sodium {
         val rc = m.ptr { mp -> sealed.ptr { c -> publicKey.ptr { pk -> secretKey.ptr { sk ->
             crypto_box_seal_open(mp, c, sealed.u(), pk, sk)
         } } } }
+        if (rc == 0) return m
+        memzero(m)
+        return null
+    }
+
+    actual fun boxEasy(message: ByteArray, nonce: ByteArray, recipientPublicKey: ByteArray, senderSecretKey: ByteArray): ByteArray {
+        ready
+        val c = ByteArray(message.size + 16)
+        val rc = c.ptr { cp -> message.ptr { m -> nonce.ptr { n -> recipientPublicKey.ptr { pk -> senderSecretKey.ptr { sk ->
+            crypto_box_easy(cp, m, message.u(), n, pk, sk)
+        } } } } }
+        check(rc == 0) { "crypto_box_easy 失敗(不正な公開鍵)" }
+        return c
+    }
+
+    actual fun boxOpenEasy(cipher: ByteArray, nonce: ByteArray, senderPublicKey: ByteArray, recipientSecretKey: ByteArray): ByteArray? {
+        ready
+        if (cipher.size < 16) return null
+        val m = ByteArray(cipher.size - 16)
+        val rc = m.ptr { mp -> cipher.ptr { c -> nonce.ptr { n -> senderPublicKey.ptr { pk -> recipientSecretKey.ptr { sk ->
+            crypto_box_open_easy(mp, c, cipher.u(), n, pk, sk)
+        } } } } }
         if (rc == 0) return m
         memzero(m)
         return null

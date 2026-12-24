@@ -67,7 +67,7 @@ class FakeDevice(val id: String, val memberId: String, val signPk: ByteArray)
  */
 class FakeServer(
     var serverId: String = "srv-1",
-    var proto: Int = 1,
+    var proto: Int = 2,
     var minProto: Int = 1,
 ) : Transport, ServerConnector {
     val requests = ArrayList<RecordedRequest>()

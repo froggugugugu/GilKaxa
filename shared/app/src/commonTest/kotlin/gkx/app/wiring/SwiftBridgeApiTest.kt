@@ -253,6 +253,7 @@ class SwiftBridgeApiTest {
         UnlockedVault(
             d.memberId, d.memberId, MemberRole.MEMBER, d.session, d.repo, d.engine, null, null, Dispatchers.Unconfined,
             PasskeyHandoff(d.db, d.session, d.repo, PasskeyInbox(inbox, d.keys), d.clock),
+            d.sharing, rosterMissing = { false },
         )
 
     @Test

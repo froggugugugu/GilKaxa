@@ -95,8 +95,8 @@ fun interface ResyncPlanner {
 
 /** [PayloadRebaser.rebase] の結果。 */
 sealed interface RebaseResult {
-    /** 版 `newVersion` 用に暗号化し直した blob。 */
-    class Rebased(val payload: ByteArray) : RebaseResult
+    /** 版 `newVersion` 用に暗号化し直した blob。[keyGeneration] は封じた鍵の世代(保管庫の今の世代。ADR-020)。 */
+    class Rebased(val payload: ByteArray, val keyGeneration: Long = 1) : RebaseResult
 
     /** 今は作り直せない(ロック中で鍵が無い)。一時的: 変更はキューに残し、解除後の同期で送る(ARCH §6.3)。 */
     data object Locked : RebaseResult
@@ -111,7 +111,7 @@ sealed interface RebaseResult {
  * 同期は復号しないため、復号 → 再暗号化は app 層(ItemPayloadRebaser)が行う。例外は投げず [RebaseResult] で返す。
  */
 fun interface PayloadRebaser {
-    /** [change] の内容を版 [newVersion] 用に暗号化し直す。 */
+    /** [change] の内容を版 [newVersion] 用に、保管庫の今の世代の鍵で暗号化し直す。 */
     fun rebase(change: PendingChange, newVersion: Long): RebaseResult
 }
 
@@ -132,6 +132,12 @@ object RejectReason {
      * 利用者が再送を選んだら、app 層が削除の次の版として作り直してから送る(土台 0 のまま戻すと同じ理由で止まり続ける)。
      */
     const val DELETED_ON_SERVER = "deleted_on_server"
+
+    /**
+     * 自分が保管庫から外れた(ADR-020 D-7)。端末はその保管庫の鍵と暗号文を消し、未送信の変更はここに残す
+     * (鍵を捨てたので再送はできない。利用者は破棄を選ぶ)。
+     */
+    const val REMOVED_FROM_VAULT = "removed_from_vault"
 }
 
 /** 未送信の変更(OutboxEntry の写し)。[payload] は暗号文(DELETE は空)。 */
@@ -143,11 +149,45 @@ class PendingChange(
     val baseVersion: Long,
     val payload: ByteArray,
     val attempts: Long = 0,
+    /** [payload] を封じた鍵の世代(ADR-020)。 */
+    val keyGeneration: Long = 1,
+    /** 内容を変えずに封じ直しただけの変更(鍵の作り直しの後の封じ直し)。 */
+    val resealed: Boolean = false,
 )
 
-class VaultInfo(val id: String, val kind: String, val metaBlob: ByteArray, val createdAt: Long)
-class MembershipInfo(val vaultId: String, val memberId: String, val role: String, val keyGeneration: Long)
-class KeyWrapInfo(val vaultId: String, val memberId: String, val keyGeneration: Long, val wrappedVk: ByteArray)
+/** [ownerMember] は持ち主(持ち主なしは null)、[keyGeneration] は鍵の今の世代、[rotationPending] は作り直し待ち(ADR-020)。 */
+class VaultInfo(
+    val id: String,
+    val kind: String,
+    val metaBlob: ByteArray,
+    val createdAt: Long,
+    val ownerMember: String? = null,
+    val keyGeneration: Long = 1,
+    val rotationPending: Boolean = false,
+)
+
+/** [removed] が true なら、このメンバーが保管庫から外れた。 */
+class MembershipInfo(val vaultId: String, val memberId: String, val role: String, val keyGeneration: Long, val removed: Boolean = false)
+
+/** [wrappedBy] は包んだメンバー(送り主)。個人の保管庫の匿名の包みは null。 */
+class KeyWrapInfo(val vaultId: String, val memberId: String, val keyGeneration: Long, val wrappedVk: ByteArray, val wrappedBy: String? = null)
+
+/**
+ * 名簿の署名検証の差し込み口(ADR-020 判断 3)。同期は crypto に依存しないので、実体は app 層が与える
+ * (固定済みの `server_id` と管理者署名公開鍵で `Roster.verify`)。例外になる場合は false を返すこと。
+ */
+fun interface RosterVerifier {
+    fun verify(roster: gkx.domain.Roster): Boolean
+}
+
+/**
+ * 封じ直しの計画の差し込み口(ADR-020 判断 5)。復号が要るので実体は app 層。同期エンジンは pull の後・push の前に呼ぶ:
+ * 保管庫の今の世代より古い鍵で封じられた最新版(削除でないもの)を、新しい世代の鍵で封じ直す変更として Outbox に積む。
+ * ロック中・書き込めない保管庫では何もしない。同じ状態で二度呼ばれても二重に積まないこと。積んだ数を返す。
+ */
+fun interface ResealPlanner {
+    fun planReseals(): Int
+}
 class MemberInfo(
     val id: String,
     val displayName: String,
@@ -192,10 +232,16 @@ interface SyncStore {
      * 未送信の変更の土台と中身を作り直す(409 の再投稿)。実装は Outbox の `base_version` / payload と、
      * 対応する未送信ローカル版の版番号([newBaseVersion] + 1)を同時に更新する。
      * 版番号が変わる場合は、旧版番号の未送信ローカル版を残さない(孤児が最新として見え続けないように)。
+     * [keyGeneration] は [newPayload] を封じた鍵の世代。
      */
-    fun rebasePending(id: Long, newBaseVersion: Long, newPayload: ByteArray)
+    fun rebasePending(id: Long, newBaseVersion: Long, newPayload: ByteArray, keyGeneration: Long)
 
     fun putVault(v: VaultInfo)
+
+    /**
+     * メンバーシップを保存する。[MembershipInfo.removed] なら消す。外れたのが自分なら、その保管庫の鍵の包み・暗号文も消し、
+     * 未送信の変更は [RejectReason.REMOVED_FROM_VAULT] で「送れなかった変更」に回す(ADR-020 D-7)。
+     */
     fun putMembership(m: MembershipInfo)
     fun putKeyWrap(w: KeyWrapInfo)
     fun putMembers(members: List<MemberInfo>)
@@ -229,4 +275,26 @@ interface SyncStore {
 
     /** 1 ページの適用などをまとめる。 */
     fun <T> transaction(body: () -> T): T
+
+    // --- 共有の保管庫と鍵の世代(ADR-020)。既定の実装は「共有を扱わない保存先」(テストの最小の実装用) ---
+
+    /** 保管庫の鍵の今の世代(端末が受け入れた値)。保管庫を知らなければ 0。 */
+    fun vaultKeyGeneration(vaultId: String): Long = 0
+
+    /** カーソルを作った規約バージョン。 */
+    fun syncProto(): Int = CLIENT_PROTO
+
+    /** 規約バージョンを上げた端末が 1 度だけ最初から取り直す: カーソルを 0 に戻して [proto] を記録する。 */
+    fun resetForProto(proto: Int) {}
+
+    /** 受け入れ済みの名簿の版(無ければ 0)と署名。 */
+    fun rosterVersion(): Long = 0
+    fun rosterSignature(): ByteArray? = null
+
+    /** 検証できた名簿で保存値を置き換える。 */
+    fun putRoster(roster: gkx.domain.Roster) {}
+
+    /** 途中から入って、現行の版の取り直し(`GET .../items`)がまだ済んでいない保管庫。 */
+    fun vaultsNeedingBackfill(): List<String> = emptyList()
+    fun markBackfilled(vaultId: String) {}
 }

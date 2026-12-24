@@ -182,6 +182,9 @@ class ServerHealthMonitorTest {
 
     private val password = "correct horse battery staple"
     private val timing = AutoSyncTiming()
+
+    /** 名簿の登録の試み(解錠ごとに 1 度)が読む回数。 */
+    private val ROSTER_TRY = 1
     private val badCheck =
         "{\"checked_at\":1800000000,\"ok\":false,\"items\":[{\"id\":\"tailscale\",\"ok\":false,\"code\":\"tailscale_no_address\",\"message\":\"つながっていません。\",\"fix\":\"手順書を見てください。\"}]}"
 
@@ -212,16 +215,18 @@ class ServerHealthMonitorTest {
         val (vault, kit) = onboard(rt, server, "admin")
         val monitor = assertNotNull(vault.admin).health
         runCurrent()
-        assertEquals(1, server.adminStatusCalls, "導入・解錠の直後に 1 回読む")
+        // このサーバーは名簿を持たないので、管理者の端末は解錠ごとに 1 度だけ、最初の同期の後に名簿の登録を試みる
+        // (メンバーの一覧を読む = /v1/admin/status が 1 回増える。ADR-020 判断 3)
+        assertEquals(1 + ROSTER_TRY, server.adminStatusCalls, "導入・解錠の直後に 1 回読む")
         assertEquals("Tailscale の接続", monitor.current.problems.single().title)
 
         // 前面への復帰: 間隔の中では読まない。間隔が明けたら読む
         rt.onForeground(); runCurrent()
-        assertEquals(1, server.adminStatusCalls)
+        assertEquals(1 + ROSTER_TRY, server.adminStatusCalls)
         clock.advanceBy(60_000)
         server.selfCheckJson = null
         rt.onForeground(); runCurrent()
-        assertEquals(2, server.adminStatusCalls)
+        assertEquals(2 + ROSTER_TRY, server.adminStatusCalls)
         assertFalse(monitor.current.reported)
 
         // オフライン: 印を出さず、落ちない
@@ -243,7 +248,7 @@ class ServerHealthMonitorTest {
         val gate = assertIs<AppState.Locked>(rt.currentState).gate
         val again = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(kit.secretKeyDisplay, password, false) }).value
         runCurrent()
-        assertEquals(calls + 1, server.adminStatusCalls)
+        assertEquals(calls + 1 + ROSTER_TRY, server.adminStatusCalls)
         assertEquals(1, assertNotNull(again.admin).health.current.problemCount)
         rt.close()
     }
@@ -257,7 +262,7 @@ class ServerHealthMonitorTest {
         runCurrent()
         clock.advanceBy(4 * 60_000) // 自動ロックは 5 分
         rt.onForeground(); runCurrent()
-        assertEquals(2, server.adminStatusCalls)
+        assertEquals(2 + ROSTER_TRY, server.adminStatusCalls)
         assertFalse(vault.isLocked)
         clock.advanceBy(60_000)
         assertTrue(vault.isLocked, "前面への復帰での読み取りは、利用者の操作として数えない")

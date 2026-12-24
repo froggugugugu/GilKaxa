@@ -45,6 +45,8 @@ class MemberAdmin(
     private val selfRole: MemberRole,
     private val adminSignSeed: ByteArray?,
     private val server: ServerIdentity,
+    /** 名簿の作成と登録(ADR-020 判断 3)。null なら名簿を扱わない(規約バージョン 1 の組み立て・テスト)。 */
+    private val roster: RosterPublisher? = null,
 ) {
     /** member 招待を発行する。サーバーの招待トークンに管理者署名公開鍵 `ak` を付けて QR の文字列にする。 */
     suspend fun inviteMember(expiresInSeconds: Long? = null): AdminResult<MemberInvite> {
@@ -115,7 +117,74 @@ class MemberAdmin(
         if (m.state != MemberState.PENDING || m.approvalSig != null) return adminErr(AdminError.NotPending)
         if (!PublicKeyFingerprint.matches(m.id, m.personalPk, confirmedFingerprint)) return adminErr(AdminError.FingerprintMismatch)
         val sig = Signer.signWithSeed(ApprovalMessage.build(m.id, m.personalPk), seed)
-        return api.approve(m.id, sig).toAdminResult { it }
+        val publisher = roster ?: return api.approve(m.id, sig).toAdminResult { it }
+        // 承認と名簿の置き換えを 1 回で行う(承認した人を active で含む新しい版)。版の競合は読み直して 1 度だけやり直す
+        repeat(2) {
+            val next = when (val r = publisher.next(st.members, approving = m)) {
+                is AdminResult.Ok -> r.value
+                is AdminResult.Err -> return r
+            }
+            when (val r = api.approve(m.id, sig, next)) {
+                is ApiResult.Ok -> {
+                    publisher.saveAccepted(next)
+                    return AdminResult.Ok(r.value)
+                }
+                is ApiResult.Failure -> if (!r.error.isRosterConflict()) return adminErr(r.error.toAdmin())
+            }
+        }
+        return adminErr(AdminError.RosterUnavailable("version_conflict"))
+    }
+
+    /**
+     * 家族を削除する(FR-023。ADR-020 判断 6。**取り消せない**)。その人の全端末が使えなくなり、入っていた共有の保管庫から外れる。
+     * 名簿には `disabled` で残す(その人が送り主の鍵の包みを、残ったメンバーが使い続けるため)。鍵の作り直しは各保管庫の持ち主の端末が行う。
+     * 管理者は削除できない([AdminError.CannotDisableAdmin])。
+     */
+    suspend fun removeFromFamily(memberId: String): AdminResult<AdminMember> {
+        guard()?.let { return it }
+        val publisher = roster ?: return adminErr(AdminError.RosterUnavailable("missing"))
+        val st = when (val r = api.status()) {
+            is ApiResult.Ok -> r.value
+            is ApiResult.Failure -> return adminErr(r.error.toAdmin())
+        }
+        val m = st.members.firstOrNull { it.id == memberId } ?: return adminErr(AdminError.NotFound)
+        if (m.role == "admin") return adminErr(AdminError.CannotDisableAdmin)
+        repeat(2) {
+            val next = when (val r = publisher.next(st.members, disabling = memberId)) {
+                is AdminResult.Ok -> r.value
+                is AdminResult.Err -> return r
+            }
+            when (val r = api.disableMember(memberId, next)) {
+                is ApiResult.Ok -> {
+                    publisher.saveAccepted(next)
+                    return AdminResult.Ok(r.value)
+                }
+                is ApiResult.Failure -> when {
+                    r.error.isRosterConflict() -> Unit
+                    r.error is ApiError.BadRequest && (r.error as ApiError.BadRequest).code == "cannot_disable_admin" -> return adminErr(AdminError.CannotDisableAdmin)
+                    else -> return adminErr(r.error.toAdmin())
+                }
+            }
+        }
+        return adminErr(AdminError.RosterUnavailable("version_conflict"))
+    }
+
+    /** 名簿が要るのにまだ無い・載せるべき人が載っていないとき、新しい版を登録する([RosterPublisher.publishIfNeeded])。 */
+    suspend fun publishRosterIfNeeded(): AdminResult<Boolean> {
+        guard()?.let { return it }
+        return roster?.publishIfNeeded() ?: AdminResult.Ok(false)
+    }
+
+    /** 持ち主の居ない共有の保管庫(持ち主が家族から削除された)。管理者が持ち主を指名する。 */
+    suspend fun ownerlessVaults(): AdminResult<List<OwnerlessVault>> {
+        guard()?.let { return it }
+        return api.ownerlessVaults().toAdminResult { it }
+    }
+
+    /** 持ち主の居ない共有の保管庫に持ち主を指名する(その保管庫の `active` なメンバーに限る)。指名された人の端末が鍵を作り直す。 */
+    suspend fun appointVaultOwner(vaultId: String, memberId: String): AdminResult<Unit> {
+        guard()?.let { return it }
+        return api.appointVaultOwner(vaultId, memberId).toAdminResult { }
     }
 
     private fun guard(): AdminResult.Err? = if (selfRole == MemberRole.ADMIN) null else adminErr(AdminError.NotAdmin)

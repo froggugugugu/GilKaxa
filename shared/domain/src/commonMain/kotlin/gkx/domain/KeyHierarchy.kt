@@ -5,6 +5,7 @@ import gkx.crypto.KeyEnvelope
 import gkx.crypto.RandomSource
 import gkx.crypto.SealedBox
 import gkx.crypto.SystemRandom
+import gkx.crypto.VaultKeyWrapV2
 import gkx.crypto.Wipe
 
 /** 個人の X25519 鍵(A.3: AK → wrapKey → E_wrap → 個人秘密鍵)。使い終わったら [wipe]。 */
@@ -66,6 +67,21 @@ class KeyHierarchy(private val random: RandomSource = SystemRandom) {
         }
         return VaultKey(raw)
     }
+
+    /**
+     * 共有の保管庫の鍵を、送り主つき・文脈つきで包む(ADR-020 判断 1。109 バイト)。[sender] は自分の個人鍵。
+     * [recipientPublicKey] は、検証できた名簿で `active` の人の公開鍵に限る(呼び出し側が確かめる)。
+     */
+    fun wrapVaultKeyV2(vk: VaultKey, vaultId: String, keyGeneration: Long, recipientPublicKey: ByteArray, sender: PersonalKeys): ByteArray =
+        VaultKeyWrapV2.wrap(vk.bytes, vaultId, keyGeneration, recipientPublicKey, sender.secretKey, random)
+
+    /**
+     * 送り主つきの包みを開く。[senderPublicKey] は、名簿で確かめた `wrapped_by` のメンバーの公開鍵。
+     * 開いた後、中の保管庫 ID と世代が [vaultId] / [keyGeneration] と同じことまで確かめる。
+     */
+    fun openVaultKeyV2(wrap: ByteArray, vaultId: String, keyGeneration: Long, senderPublicKey: ByteArray, personal: PersonalKeys): VaultKeyV2Open =
+        if (senderPublicKey.size != SealedBox.KEY_BYTES) VaultKeyV2Open.BoxOpenFailed
+        else VaultKeyWrapV2.open(wrap, vaultId, keyGeneration, senderPublicKey, personal.secretKey).toDomain()
 
     // ---- アイテム ----
 

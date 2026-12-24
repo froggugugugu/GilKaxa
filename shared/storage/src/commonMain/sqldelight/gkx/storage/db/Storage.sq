@@ -12,7 +12,18 @@ CREATE TABLE vault (
   id         TEXT NOT NULL PRIMARY KEY,
   kind       TEXT NOT NULL CHECK (kind IN ('personal', 'shared')),
   meta_blob  BLOB NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  -- 以下はスキーマ版 3(2.sqm)。共有の保管庫(ADR-020)。
+  -- owner_member: 持ち主(持ち主なし・版 2 以前に受けた行は NULL)。key_generation: 保管庫の鍵の今の世代。
+  -- rotation_pending: メンバーが外れたあと、まだ鍵を作り直していない。
+  -- owner_changed / previous_owner: 持ち主が変わったことを利用者にまだ知らせていない印と、変わる前の持ち主(R-10)。
+  -- needs_backfill: 途中から入った保管庫で、現行の版の取り直し(GET .../items)がまだ済んでいない。
+  owner_member     TEXT,
+  key_generation   INTEGER NOT NULL DEFAULT 1,
+  rotation_pending INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+  owner_changed    INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+  previous_owner   TEXT,
+  needs_backfill   INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
 );
 
 CREATE TABLE membership (
@@ -28,7 +39,32 @@ CREATE TABLE vault_key_wrap (
   member_id      TEXT NOT NULL,
   key_generation INTEGER NOT NULL CHECK (key_generation >= 1),
   wrapped_vk     BLOB NOT NULL,
+  -- 包んだメンバー(送り主)。個人の保管庫の匿名の包み(M1)は NULL。スキーマ版 3 で追加。
+  wrapped_by     TEXT,
   PRIMARY KEY (vault_id, member_id, key_generation)
+);
+
+-- 受け入れた包みの送り主(世代ごと。ADR-020「受け入れと利用を分ける」)。一度受け入れた世代は、同じ送り主の包みだけを使い続ける。
+CREATE TABLE wrap_acceptance (
+  vault_id       TEXT NOT NULL,
+  key_generation INTEGER NOT NULL,
+  sender_member  TEXT NOT NULL,
+  PRIMARY KEY (vault_id, key_generation)
+);
+
+-- 管理者が署名したメンバーの名簿(ADR-020 判断 3)。検証できたものだけを保存する。roster_state は 1 行(version = 0 は未受領)。
+-- 表示名は平文(サーバーも平文で持つ家族の表示名。アイテムの内容ではない)。
+CREATE TABLE roster_state (
+  id      INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL DEFAULT 0,
+  sig     BLOB
+);
+
+CREATE TABLE roster_member (
+  member_id    TEXT NOT NULL PRIMARY KEY,
+  personal_pk  BLOB NOT NULL,
+  display_name TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('active', 'disabled'))
 );
 
 -- 全版を保持(履歴)。tombstone は deleted = 1 かつ blob が空。
@@ -42,6 +78,9 @@ CREATE TABLE item_version (
   deleted       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
   author_member TEXT    NOT NULL,
   created_at    INTEGER NOT NULL,
+  -- この版を封じた鍵の世代と、「内容を変えずに封じ直しただけ」の印(サーバーの申告。スキーマ版 3 で追加)。
+  key_generation INTEGER NOT NULL DEFAULT 1,
+  resealed       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
   PRIMARY KEY (vault_id, item_id, version)
 );
 -- seq はサーバー全体で一意。衝突は例外にする(INSERT OR REPLACE は使わない: 衝突した既存の行を黙って消すため)。
@@ -52,7 +91,9 @@ CREATE TABLE sync_state (
   id             INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
   cursor         INTEGER NOT NULL DEFAULT 0,
   last_synced_at INTEGER,
-  terms_version  INTEGER
+  terms_version  INTEGER,
+  -- カーソルを作った規約バージョン。アプリの版より小さければ、1 度だけ since=0 から取り直す(スキーマ版 3 で追加)。
+  proto          INTEGER NOT NULL DEFAULT 1
 );
 
 -- 未送信の変更(オフライン編集)。id 昇順 = 送信順。
@@ -65,7 +106,9 @@ CREATE TABLE outbox (
   payload      BLOB    NOT NULL,
   created_at   INTEGER NOT NULL,
   attempts     INTEGER NOT NULL DEFAULT 0,
-  last_error   TEXT
+  last_error   TEXT,
+  key_generation INTEGER NOT NULL DEFAULT 1,
+  resealed       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0
 );
 
 -- サーバー復元後の再同期(ARCH 付録 B.3a)の保存値。1 行だけ(id = 1)。スキーマ版 2 で追加(1.sqm)。
@@ -99,6 +142,8 @@ CREATE TABLE restore_orphan (
   created_at    INTEGER NOT NULL,
   orphaned_at   INTEGER NOT NULL,
   state         TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'resent', 'marked')),
+  key_generation INTEGER NOT NULL DEFAULT 1,
+  resealed       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
   UNIQUE (restore_id, vault_id, item_id, version)
 );
 CREATE INDEX restore_orphan_item ON restore_orphan (vault_id, item_id, version);
@@ -110,8 +155,18 @@ SELECT version FROM schema_version WHERE id = 1;
 upsertSchemaVersion:
 INSERT OR REPLACE INTO schema_version (id, version) VALUES (1, ?);
 
-upsertVault:
-INSERT OR REPLACE INTO vault (id, kind, meta_blob, created_at) VALUES (?, ?, ?, ?);
+-- 保管庫は OR REPLACE で書かない(端末だけが持つ印 owner_changed / needs_backfill を消さないため)。LocalDb.putVault が使い分ける。
+insertVault:
+INSERT INTO vault (id, kind, meta_blob, created_at, owner_member, key_generation, rotation_pending, owner_changed, previous_owner, needs_backfill)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateVault:
+UPDATE vault SET kind = ?, meta_blob = ?, created_at = ?, owner_member = ?, key_generation = ?, rotation_pending = ?,
+  owner_changed = ?, previous_owner = ?, needs_backfill = ?
+WHERE id = ?;
+
+deleteVault:
+DELETE FROM vault WHERE id = ?;
 
 selectVaults:
 SELECT * FROM vault ORDER BY created_at, id;
@@ -125,8 +180,56 @@ INSERT OR REPLACE INTO membership (vault_id, member_id, role, key_generation) VA
 selectMemberships:
 SELECT * FROM membership WHERE vault_id = ? ORDER BY member_id;
 
+deleteMembership:
+DELETE FROM membership WHERE vault_id = ? AND member_id = ?;
+
+deleteMembershipsOfVault:
+DELETE FROM membership WHERE vault_id = ?;
+
 upsertKeyWrap:
-INSERT OR REPLACE INTO vault_key_wrap (vault_id, member_id, key_generation, wrapped_vk) VALUES (?, ?, ?, ?);
+INSERT OR REPLACE INTO vault_key_wrap (vault_id, member_id, key_generation, wrapped_vk, wrapped_by) VALUES (?, ?, ?, ?, ?);
+
+deleteKeyWrapsOfMember:
+DELETE FROM vault_key_wrap WHERE vault_id = ? AND member_id = ?;
+
+deleteKeyWrapsOfVault:
+DELETE FROM vault_key_wrap WHERE vault_id = ?;
+
+selectWrapAcceptance:
+SELECT sender_member FROM wrap_acceptance WHERE vault_id = ? AND key_generation = ?;
+
+-- OR IGNORE: 受け入れ済みの世代の送り主は書き換えない。
+insertWrapAcceptance:
+INSERT OR IGNORE INTO wrap_acceptance (vault_id, key_generation, sender_member) VALUES (?, ?, ?);
+
+deleteWrapAcceptanceOfVault:
+DELETE FROM wrap_acceptance WHERE vault_id = ?;
+
+deleteItemVersionsOfVault:
+DELETE FROM item_version WHERE vault_id = ?;
+
+deleteRestoreOrphansOfVault:
+DELETE FROM restore_orphan WHERE vault_id = ?;
+
+-- --- 名簿 ---
+
+ensureRosterState:
+INSERT OR IGNORE INTO roster_state (id, version) VALUES (1, 0);
+
+selectRosterState:
+SELECT version, sig FROM roster_state WHERE id = 1;
+
+updateRosterState:
+UPDATE roster_state SET version = ?, sig = ? WHERE id = 1;
+
+deleteRosterMembers:
+DELETE FROM roster_member;
+
+insertRosterMember:
+INSERT INTO roster_member (member_id, personal_pk, display_name, status) VALUES (?, ?, ?, ?);
+
+selectRosterMembers:
+SELECT * FROM roster_member ORDER BY member_id;
 
 selectKeyWraps:
 SELECT * FROM vault_key_wrap WHERE vault_id = ? AND member_id = ? ORDER BY key_generation;
@@ -134,11 +237,11 @@ SELECT * FROM vault_key_wrap WHERE vault_id = ? AND member_id = ? ORDER BY key_g
 -- 版の保存は LocalDb.putItemVersion が「seq の持ち主の確認 → 既存なら UPDATE、無ければ INSERT」を 1 トランザクションで行う。
 -- OR REPLACE は一意索引 item_version_seq の衝突でも既存の行(別アイテムの最新版など)を消すので使わない。
 insertItemVersion:
-INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updateItemVersion:
-UPDATE item_version SET seq = ?, blob = ?, deleted = ?, author_member = ?, created_at = ?
+UPDATE item_version SET seq = ?, blob = ?, deleted = ?, author_member = ?, created_at = ?, key_generation = ?, resealed = ?
 WHERE vault_id = ? AND item_id = ? AND version = ?;
 
 countItemVersion:
@@ -163,7 +266,11 @@ confirmItemVersionSeq:
 UPDATE item_version SET seq = ? WHERE vault_id = ? AND item_id = ? AND version = ?;
 
 selectSyncState:
-SELECT cursor, last_synced_at, terms_version FROM sync_state WHERE id = 1;
+SELECT cursor, last_synced_at, terms_version, proto FROM sync_state WHERE id = 1;
+
+-- 規約バージョンを上げた端末が 1 度だけ最初から取り直す(カーソルを 0 に戻し、版を記録する)。
+resetSyncForProto:
+UPDATE sync_state SET cursor = 0, proto = ? WHERE id = 1;
 
 ensureSyncState:
 INSERT OR IGNORE INTO sync_state (id, cursor) VALUES (1, 0);
@@ -175,7 +282,7 @@ updateTermsVersion:
 UPDATE sync_state SET terms_version = ? WHERE id = 1;
 
 insertOutbox:
-INSERT INTO outbox (kind, vault_id, item_id, base_version, payload, created_at) VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO outbox (kind, vault_id, item_id, base_version, payload, created_at, key_generation, resealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 selectOutbox:
 SELECT * FROM outbox ORDER BY id;
@@ -190,7 +297,7 @@ deleteOutbox:
 DELETE FROM outbox WHERE id = ?;
 
 rebaseOutbox:
-UPDATE outbox SET base_version = ?, payload = ? WHERE id = ?;
+UPDATE outbox SET base_version = ?, payload = ?, key_generation = ? WHERE id = ?;
 
 markOutboxFailed:
 UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?;
@@ -223,8 +330,8 @@ DELETE FROM item_version WHERE seq IS NOT NULL AND seq > ?;
 
 -- OR IGNORE: 一意制約 (restore_id, vault_id, item_id, version) に当たった行(同じ受け入れの二度目)は入れない。
 insertRestoreOrphan:
-INSERT OR IGNORE INTO restore_orphan (restore_id, vault_id, item_id, version, seq, blob, deleted, author_member, created_at, orphaned_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT OR IGNORE INTO restore_orphan (restore_id, vault_id, item_id, version, seq, blob, deleted, author_member, created_at, orphaned_at, key_generation, resealed)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 selectRestoreOrphans:
 SELECT * FROM restore_orphan ORDER BY id;

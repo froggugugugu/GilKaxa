@@ -8,6 +8,7 @@ import gkx.sync.JsonException
 import gkx.sync.Json
 import gkx.app.common.unb64
 import gkx.app.common.b64
+import gkx.domain.Roster
 import gkx.platform.Clock
 import gkx.sync.ApiResult
 import gkx.sync.CLIENT_PROTO
@@ -45,9 +46,38 @@ class AdminApi(
         return call("POST", "/v1/admin/invites", body) { o -> CreatedInvite(o.str("token"), o.long("expires_at")) }
     }
 
-    suspend fun approve(memberId: String, approvalSig: ByteArray): ApiResult<AdminMember> {
-        val body = "{\"approval_sig\":${Json.quote(b64(approvalSig))}}".encodeToByteArray()
+    /** [roster] は、承認した人を含む新しい版の名簿(ADR-020 判断 3。規約バージョン 2 の管理者の端末は必ず添える)。 */
+    suspend fun approve(memberId: String, approvalSig: ByteArray, roster: Roster? = null): ApiResult<AdminMember> {
+        val r = roster?.let { ",\"roster\":${rosterJson(it)}" } ?: ""
+        val body = "{\"approval_sig\":${Json.quote(b64(approvalSig))}$r}".encodeToByteArray()
         return call("POST", "/v1/admin/members/$memberId/approve", body, ::member)
+    }
+
+    /** `PUT /v1/admin/roster`(名簿を新しい版に置き換える)。版が今の版以下なら 409 `roster_version_conflict`。 */
+    suspend fun putRoster(roster: Roster): ApiResult<Unit> =
+        call("PUT", "/v1/admin/roster", rosterJson(roster).encodeToByteArray()) { }
+
+    /** `POST /v1/admin/members/{m}/disable`(家族を削除する。取り消せない)。[roster] は削除した人を `disabled` で残した新しい版。 */
+    suspend fun disableMember(memberId: String, roster: Roster): ApiResult<AdminMember> =
+        call("POST", "/v1/admin/members/$memberId/disable", "{\"roster\":${rosterJson(roster)}}".encodeToByteArray(), ::member)
+
+    /** `GET /v1/admin/ownerless-vaults`(持ち主の居ない共有の保管庫と、そのメンバーの ID)。 */
+    suspend fun ownerlessVaults(): ApiResult<List<OwnerlessVault>> = call("GET", "/v1/admin/ownerless-vaults", ByteArray(0)) { o ->
+        list(o, "vaults").map { x ->
+            val v = x.obj("vault")
+            OwnerlessVault(v.uuid("vault_id"), v["member_ids"].list("member_ids").map { it as? String ?: throw JsonException("member_ids") }.onEach {
+                if (!gkx.domain.isCanonicalUuid(it)) throw JsonException("member_ids: 正規形の UUID が必要")
+            })
+        }
+    }
+
+    /** `PUT /v1/admin/vaults/{v}/owner`(持ち主の居ない共有の保管庫に持ち主を指名する)。 */
+    suspend fun appointVaultOwner(vaultId: String, memberId: String): ApiResult<Unit> =
+        call("PUT", "/v1/admin/vaults/$vaultId/owner", "{\"member_id\":\"$memberId\"}".encodeToByteArray()) { }
+
+    private fun rosterJson(r: Roster): String = r.members.joinToString(",", "{\"version\":${r.version},\"members\":[", "],\"sig\":${Json.quote(b64(r.signature))}}") {
+        "{\"member_id\":\"${it.memberId}\",\"personal_pk\":${Json.quote(b64(it.personalPk))}," +
+            "\"display_name\":${Json.quote(it.displayName)},\"status\":\"${it.status.wire}\"}"
     }
 
     suspend fun revokeDevice(deviceId: String): ApiResult<AdminDevice> =

@@ -96,7 +96,7 @@ class LocalDbTest {
         val a = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "a", 1, byteArrayOf(1), 1)
         val b = db.outbox.enqueue(OutboxKind.ItemPut, "v1", "b", 1, byteArrayOf(2), 2)
         db.outbox.markFailed(a, "timeout")
-        db.outbox.rebase(a, 5, byteArrayOf(9, 9))
+        db.outbox.rebase(a, 5, byteArrayOf(9, 9), 1)
         db.close()
         db = open(dir)
         val all = db.outbox.all()

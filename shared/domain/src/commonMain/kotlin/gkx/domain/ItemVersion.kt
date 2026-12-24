@@ -8,6 +8,10 @@ class ItemVersion(
     val deleted: Boolean = false,
     val authorMember: String? = null,
     val createdAt: Long? = null,
+    /** この版を封じた鍵の世代(ADR-020。版 1 の応答・ローカルの古い行は 1)。 */
+    val keyGeneration: Long = 1,
+    /** 内容を変えずに新しい世代の鍵で封じ直しただけの版(サーバーの申告)。 */
+    val resealed: Boolean = false,
 ) {
     init {
         require(version >= 1) { "version は 1 以上" }
@@ -18,7 +22,8 @@ class ItemVersion(
     val stamp: VersionStamp get() = VersionStamp(createdAt ?: 0L, seq)
 
     /**
-     * 同一性は version / seq / deleted / blob だけで決める。[authorMember] と [createdAt] は経路によって欠ける
+     * 同一性は version / seq / deleted / blob だけで決める([keyGeneration] / [resealed] は暗号文に結び付かない申告なので含めない)。
+     * [authorMember] と [createdAt] は経路によって欠ける
      * (409 の latest やローカル保存からの復元)ので、含めると同じ版の再配信を「内容違い」と誤判定する。
      */
     override fun equals(other: Any?): Boolean =

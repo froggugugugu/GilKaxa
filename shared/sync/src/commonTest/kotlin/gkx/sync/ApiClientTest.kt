@@ -92,12 +92,12 @@ class ApiClientTest {
             lateinit var last: HttpRequestData
             override suspend fun send(request: HttpRequestData): HttpResponseData {
                 last = request
-                return HttpResponseData(200, emptyMap(), """{"proto":1,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".encodeToByteArray())
+                return HttpResponseData(200, emptyMap(), """{"proto":2,"min_proto":1,"server_id":"$SERVER_ID","server_version":"0.1.0","restore_epoch":0,"restore_id":"$RID0","restore_declared":false}""".encodeToByteArray())
             }
         }
         val signer = RecordingSigner("d")
         val api = ApiClient(t, signer, CountingNonces(), ManualClock(0))
-        assertEquals(HelloInfo(1, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
+        assertEquals(HelloInfo(2, 1, SERVER_ID, "0.1.0", 0, RID0, false), (api.hello() as ApiResult.Ok).value)
         assertTrue(signer.calls.isEmpty())
         assertNull(t.last.headers["X-GK-Proto"])
         assertNull(t.last.headers["X-GK-Sig"])
@@ -124,7 +124,7 @@ class ApiClientTest {
         assertEquals(ApiError.ProtoUnsupported("unsupported_proto", 2, 1), failWith(426, """{"error":{"code":"unsupported_proto","message":"m"},"proto":2,"min_proto":1}"""))
         assertIs<ApiError.Server>(failWith(500, "<html>boom</html>"))
         assertIs<ApiError.MalformedResponse>(failWith(200, "not json"))
-        assertIs<ApiError.MalformedResponse>(failWith(200, """{"changes":[{"seq":1,"kind":"zzz","vault_id":"v"}],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[]}"""))
+        assertIs<ApiError.MalformedResponse>(failWith(200, """{"changes":[{"seq":"x","kind":"item","vault_id":"v"}],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[]}"""))
     }
 
     @Test
@@ -197,7 +197,7 @@ class ApiClientTest {
     }
 
     @Test
-    fun unknownEnumValuesFromServerAreMalformedNotExceptions() {
+    fun unknownKindsAndEnumValuesFromServerAreSkippedAndDoNotStopTheSync() {
         fun page(change: String, members: String = "") =
             """{"changes":[$change],"cursor":1,"has_more":false,"head_seq":1,"restore_epoch":0,"restore_id":"$RID0","restore_declared":false,"members":[$members]}"""
         val bad = listOf(
@@ -206,7 +206,14 @@ class ApiClientTest {
             page("", """{"id":"$member","display_name":"a","role":"root","personal_pk":"","account_auth_pk":"","status":"active","created_at":1}"""),
             page("", """{"id":"$member","display_name":"a","role":"member","personal_pk":"","account_auth_pk":"","status":"zombie","created_at":1}"""),
         )
-        for (b in bad) assertIs<ApiError.MalformedResponse>((okWith(b) as ApiResult.Failure).error, b)
+        // 新しいサーバーが足した種類・値で同期全体を止めない(読み飛ばす。seq は残してカーソルを進める)
+        for (b in bad.take(2)) {
+            val c = assertIs<ApiResult.Ok<SyncPage>>(okWith(b), b).value.changes.single()
+            assertEquals(1, assertIs<SyncChange.Unknown>(c, b).seq)
+        }
+        for (b in bad.drop(2)) assertTrue(assertIs<ApiResult.Ok<SyncPage>>(okWith(b), b).value.members.isEmpty(), b)
+        val unknownKind = assertIs<ApiResult.Ok<SyncPage>>(okWith(page("""{"seq":1,"kind":"zzz","vault_id":"$VAULT"}"""))).value.changes.single()
+        assertEquals("zzz", assertIs<SyncChange.Unknown>(unknownKind).kind)
         val good = page(
             """{"seq":1,"kind":"vault","vault_id":"$VAULT","vault":{"id":"$VAULT","kind":"shared","meta_blob":"","created_at":1}}""",
             """{"id":"$member","display_name":"a","role":"member","personal_pk":"","account_auth_pk":"","status":"pending","created_at":1}""",

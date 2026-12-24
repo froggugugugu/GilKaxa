@@ -11,7 +11,7 @@ val nativeOut = layout.projectDirectory.dir("native/out")
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため)。
 // 正は JSON(手で編集しない。README の再生成手順に従う)。
-val vectorNames = listOf("e_wrap", "admin_sign_wrap", "item_aead", "seal", "request_signature", "enroll_signature", "recovery_wrap", "recover_signature", "credentials_change", "restore_declaration", "totp", "passkey")
+val vectorNames = listOf("e_wrap", "admin_sign_wrap", "item_aead", "seal", "request_signature", "enroll_signature", "recovery_wrap", "recover_signature", "credentials_change", "restore_declaration", "totp", "passkey", "vault_key_wrap_v2", "member_roster", "key_rotation")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
@@ -31,8 +31,11 @@ val generateVectorSources = tasks.register("generateVectorSources") {
         }
         fun ident(n: String) = n.split('_').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
         val dir = outDir.get().asFile.resolve("gkx/crypto").also { it.mkdirs() }
+        // JVM のクラスファイルは 1 つの文字列定数を UTF-8 で 65535 バイトまでしか持てない。大きい JSON は分けてつなぐ
         val body = vectorNames.joinToString("\n") { n ->
-            "    const val ${ident(n)}: String = \"${esc(srcDir.file("$n.json").asFile.readText())}\""
+            val text = srcDir.file("$n.json").asFile.readText()
+            if (text.length <= 16000) "    const val ${ident(n)}: String = \"${esc(text)}\""
+            else "    val ${ident(n)}: String = listOf(" + text.chunked(16000).joinToString(", ") { "\"${esc(it)}\"" } + ").joinToString(\"\")"
         }
         dir.resolve("VectorFiles.kt").writeText(
             "package gkx.crypto\n\n// 自動生成(shared/crypto/build.gradle.kts の generateVectorSources)。protocol/vectors/*.json の内容。\n" +

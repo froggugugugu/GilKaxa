@@ -27,7 +27,43 @@ class LocalDb private constructor(
 
     // --- 保管庫 / メンバーシップ / 鍵の包み ---
 
-    fun putVault(v: VaultRecord) = q.upsertVault(v.id, v.kind.wire, v.metaBlob, v.createdAt)
+    /**
+     * 保管庫を書く。すでにある行は、サーバー由来の値だけを置き換える(端末だけが持つ印 [VaultRecord.ownerChanged] /
+     * [VaultRecord.previousOwner] / [VaultRecord.needsBackfill] は変えない)。新しい行は [v] の印をそのまま入れる。
+     */
+    fun putVault(v: VaultRecord): Unit = db.transaction {
+        val old = getVault(v.id)
+        if (old == null) {
+            q.insertVault(v.id, v.kind.wire, v.metaBlob, v.createdAt, v.ownerMember, v.keyGeneration, v.rotationPending, v.ownerChanged, v.previousOwner, v.needsBackfill)
+        } else {
+            q.updateVault(v.kind.wire, v.metaBlob, v.createdAt, v.ownerMember, v.keyGeneration, v.rotationPending, old.ownerChanged, old.previousOwner, old.needsBackfill, v.id)
+        }
+    }
+
+    /** 「持ち主が変わった」の印を付ける・消す([previousOwner] は変わる前の持ち主)。保管庫が無ければ何もしない。 */
+    fun setOwnerChanged(vaultId: String, changed: Boolean, previousOwner: String?): Unit = db.transaction {
+        val v = getVault(vaultId) ?: return@transaction
+        q.updateVault(v.kind.wire, v.metaBlob, v.createdAt, v.ownerMember, v.keyGeneration, v.rotationPending, changed, previousOwner, v.needsBackfill, v.id)
+    }
+
+    fun setNeedsBackfill(vaultId: String, needs: Boolean): Unit = db.transaction {
+        val v = getVault(vaultId) ?: return@transaction
+        q.updateVault(v.kind.wire, v.metaBlob, v.createdAt, v.ownerMember, v.keyGeneration, v.rotationPending, v.ownerChanged, v.previousOwner, needs, v.id)
+    }
+
+    /**
+     * 保管庫をこの端末から消す(自分が保管庫から外れた。ADR-020 D-7): 鍵の包み・受け入れの記録・アイテムの版(暗号文)・
+     * 復元前の版・メンバーシップ・保管庫の行を 1 トランザクションで消す。送信キュー(Outbox)は触らない(呼び出し側が
+     * 「送れなかった変更」に回す)。
+     */
+    fun dropVault(vaultId: String): Unit = db.transaction {
+        q.deleteKeyWrapsOfVault(vaultId)
+        q.deleteWrapAcceptanceOfVault(vaultId)
+        q.deleteItemVersionsOfVault(vaultId)
+        q.deleteRestoreOrphansOfVault(vaultId)
+        q.deleteMembershipsOfVault(vaultId)
+        q.deleteVault(vaultId)
+    }
 
     fun getVault(id: String): VaultRecord? = q.selectVault(id, ::toVault).executeAsOneOrNull()
 
@@ -38,10 +74,40 @@ class LocalDb private constructor(
     fun listMemberships(vaultId: String): List<MembershipRecord> =
         q.selectMemberships(vaultId) { v, m, r, g -> MembershipRecord(v, m, MemberRole.fromWire(r), g) }.executeAsList()
 
-    fun putKeyWrap(w: KeyWrapRecord) = q.upsertKeyWrap(w.vaultId, w.memberId, w.keyGeneration, w.wrappedVk)
+    /** メンバーが保管庫から外れた: メンバーシップと、その人宛ての包みを消す。 */
+    fun removeMembership(vaultId: String, memberId: String): Unit = db.transaction {
+        q.deleteMembership(vaultId, memberId)
+        q.deleteKeyWrapsOfMember(vaultId, memberId)
+    }
+
+    fun putKeyWrap(w: KeyWrapRecord) = q.upsertKeyWrap(w.vaultId, w.memberId, w.keyGeneration, w.wrappedVk, w.wrappedBy)
 
     fun listKeyWraps(vaultId: String, memberId: String): List<KeyWrapRecord> =
         q.selectKeyWraps(vaultId, memberId, ::KeyWrapRecord).executeAsList()
+
+    /** その世代の包みを受け入れたときの送り主(まだ受け入れていなければ null)。 */
+    fun acceptedWrapSender(vaultId: String, keyGeneration: Long): String? =
+        q.selectWrapAcceptance(vaultId, keyGeneration).executeAsOneOrNull()
+
+    /** 包みを受け入れた送り主を記録する。すでに記録があれば変えない(一度受け入れた世代の送り主は置き換えない)。 */
+    fun recordWrapAcceptance(vaultId: String, keyGeneration: Long, senderMember: String) =
+        q.insertWrapAcceptance(vaultId, keyGeneration, senderMember)
+
+    // --- 名簿(管理者署名。検証できたものだけを保存する) ---
+
+    fun roster(): RosterRecord {
+        val st = q.selectRosterState().executeAsOneOrNull() ?: return RosterRecord(0, null, emptyList())
+        return RosterRecord(st.version, st.sig, q.selectRosterMembers(::RosterMemberRecord).executeAsList())
+    }
+
+    /** 名簿を置き換える(版・署名・全員を 1 トランザクションで)。 */
+    fun replaceRoster(r: RosterRecord): Unit = db.transaction {
+        require(r.version >= 1 && r.sig != null) { "保存する名簿には版と署名が要る" }
+        q.ensureRosterState()
+        q.updateRosterState(r.version, r.sig)
+        q.deleteRosterMembers()
+        for (m in r.members) q.insertRosterMember(m.memberId, m.personalPk, m.displayName, m.status)
+    }
 
     // --- アイテムの版(履歴を全保持) ---
 
@@ -53,9 +119,9 @@ class LocalDb private constructor(
     fun putItemVersion(r: ItemVersionRecord): Unit = db.transaction {
         r.seq?.let { requireSeqFree(it, r.vaultId, r.itemId, r.version) }
         if (q.countItemVersion(r.vaultId, r.itemId, r.version).executeAsOne() > 0) {
-            q.updateItemVersion(r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.vaultId, r.itemId, r.version)
+            q.updateItemVersion(r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed, r.vaultId, r.itemId, r.version)
         } else {
-            q.insertItemVersion(r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt)
+            q.insertItemVersion(r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed)
         }
     }
 
@@ -90,7 +156,10 @@ class LocalDb private constructor(
     // --- 同期状態 ---
 
     fun syncState(): SyncState =
-        q.selectSyncState { c, t, v -> SyncState(c, t, v) }.executeAsOne()
+        q.selectSyncState { c, t, v, p -> SyncState(c, t, v, p) }.executeAsOne()
+
+    /** 規約バージョンを上げた端末が 1 度だけ最初から取り直すために、カーソルを 0 に戻して [proto] を記録する。 */
+    fun resetSyncForProto(proto: Long) = q.resetSyncForProto(proto)
 
     fun updateCursor(cursor: Long, syncedAt: Long) = q.updateSyncCursor(cursor, syncedAt)
 
@@ -135,6 +204,7 @@ class LocalDb private constructor(
         for (r in moved) {
             q.insertRestoreOrphan(
                 newRestoreId, r.vaultId, r.itemId, r.version, r.seq!!, r.blob, r.deleted, r.authorMember, r.createdAt, orphanedAt,
+                r.keyGeneration, r.resealed,
             )
         }
         q.deleteConfirmedVersionsAfter(cutSeq)
@@ -168,18 +238,22 @@ class LocalDb private constructor(
     /** 複数の書き込みを 1 トランザクションにまとめる(同期の 1 ページ適用など)。 */
     fun <T> transaction(body: () -> T): T = db.transactionWithResult { body() }
 
-    private fun toVault(id: String, kind: String, meta: ByteArray, createdAt: Long) =
-        VaultRecord(id, VaultKind.fromWire(kind), meta, createdAt)
+    private fun toVault(
+        id: String, kind: String, meta: ByteArray, createdAt: Long, owner: String?, keyGeneration: Long, rotationPending: Boolean,
+        ownerChanged: Boolean, previousOwner: String?, needsBackfill: Boolean,
+    ) = VaultRecord(id, VaultKind.fromWire(kind), meta, createdAt, owner, keyGeneration, rotationPending, ownerChanged, previousOwner, needsBackfill)
 
     private fun toItem(
         vaultId: String, itemId: String, version: Long, seq: Long?, blob: ByteArray,
-        deleted: Boolean, author: String, createdAt: Long,
-    ) = ItemVersionRecord(vaultId, itemId, version, seq, blob, deleted, author, createdAt)
+        deleted: Boolean, author: String, createdAt: Long, keyGeneration: Long, resealed: Boolean,
+    ) = ItemVersionRecord(vaultId, itemId, version, seq, blob, deleted, author, createdAt, keyGeneration, resealed)
 
     private fun toOrphan(
         id: Long, restoreId: String, vaultId: String, itemId: String, version: Long, seq: Long, blob: ByteArray,
-        deleted: Boolean, author: String, createdAt: Long, orphanedAt: Long, state: String,
-    ) = RestoreOrphanRecord(id, restoreId, vaultId, itemId, version, seq, blob, deleted, author, createdAt, orphanedAt, OrphanState.fromWire(state))
+        deleted: Boolean, author: String, createdAt: Long, orphanedAt: Long, state: String, keyGeneration: Long, resealed: Boolean,
+    ) = RestoreOrphanRecord(
+        id, restoreId, vaultId, itemId, version, seq, blob, deleted, author, createdAt, orphanedAt, OrphanState.fromWire(state), keyGeneration, resealed,
+    )
 
     companion object {
         /**
@@ -219,6 +293,7 @@ class LocalDb private constructor(
             }
             q.ensureSyncState()
             q.ensureRestoreState()
+            q.ensureRosterState()
             return LocalDb(driver, db, backup)
         }
 
@@ -269,8 +344,9 @@ class OutboxQueue internal constructor(private val db: StorageDb) {
     /** 追加して採番した id を返す。 */
     fun enqueue(
         kind: OutboxKind, vaultId: String, itemId: String, baseVersion: Long, payload: ByteArray, createdAt: Long,
+        keyGeneration: Long = 1, resealed: Boolean = false,
     ): Long = db.transactionWithResult {
-        q.insertOutbox(kind.wire, vaultId, itemId, baseVersion, payload, createdAt)
+        q.insertOutbox(kind.wire, vaultId, itemId, baseVersion, payload, createdAt, keyGeneration, resealed)
         q.lastInsertRowId().executeAsOne()
     }
 
@@ -283,14 +359,14 @@ class OutboxQueue internal constructor(private val db: StorageDb) {
     /** 送信成功。キューから外す。 */
     fun ack(id: Long) = q.deleteOutbox(id)
 
-    /** 409 の再投稿用に、送信待ちの土台の版と暗号文を書き換える(順序・試行回数・エラーは変えない)。 */
-    fun rebase(id: Long, baseVersion: Long, payload: ByteArray) = q.rebaseOutbox(baseVersion, payload, id)
+    /** 409 の再投稿用に、送信待ちの土台の版・暗号文・封じた鍵の世代を書き換える(順序・試行回数・エラーは変えない)。 */
+    fun rebase(id: Long, baseVersion: Long, payload: ByteArray, keyGeneration: Long) = q.rebaseOutbox(baseVersion, payload, keyGeneration, id)
 
     /** 送信失敗。試行回数を増やしエラーを残す(エントリは残る)。error に平文を入れないこと。 */
     fun markFailed(id: Long, error: String) = q.markOutboxFailed(error, id)
 
     private fun toEntry(
         id: Long, kind: String, vaultId: String, itemId: String, base: Long, payload: ByteArray,
-        createdAt: Long, attempts: Long, lastError: String?,
-    ) = OutboxEntry(id, OutboxKind.fromWire(kind), vaultId, itemId, base, payload, createdAt, attempts, lastError)
+        createdAt: Long, attempts: Long, lastError: String?, keyGeneration: Long, resealed: Boolean,
+    ) = OutboxEntry(id, OutboxKind.fromWire(kind), vaultId, itemId, base, payload, createdAt, attempts, lastError, keyGeneration, resealed)
 }

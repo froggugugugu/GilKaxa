@@ -33,8 +33,11 @@ val generateVectorSources = tasks.register("generateVectorSources") {
         }
         fun ident(n: String) = n.split('_').mapIndexed { i, w -> if (i == 0) w else w.replaceFirstChar { it.uppercase() } }.joinToString("")
         val dir = outDir.get().asFile.resolve("gkx/app").also { it.mkdirs() }
+        // JVM のクラスファイルは 1 つの文字列定数を UTF-8 で 65535 バイトまでしか持てない。大きい JSON は分けてつなぐ
         val body = vectorNames.joinToString("\n") { n ->
-            "    const val ${ident(n)}: String = \"${esc(srcDir.file("$n.json").asFile.readText())}\""
+            val text = srcDir.file("$n.json").asFile.readText()
+            if (text.length <= 16000) "    const val ${ident(n)}: String = \"${esc(text)}\""
+            else "    val ${ident(n)}: String = listOf(" + text.chunked(16000).joinToString(", ") { "\"${esc(it)}\"" } + ").joinToString(\"\")"
         }
         dir.resolve("AppVectorFiles.kt").writeText(
             "package gkx.app\n\n// 自動生成(shared/app/build.gradle.kts の generateVectorSources)。protocol/vectors/*.json の内容。\n" +

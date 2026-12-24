@@ -122,12 +122,13 @@ class MemoryStore : SyncStore {
         val blob = pending.firstOrNull { it.vaultId == vaultId && it.itemId == itemId && it.baseVersion + 1 == version }?.payload ?: ByteArray(0)
         map(vaultId, itemId).put(ItemVersion(version, seq, blob, deleted = blob.isEmpty(), authorMember = "me", createdAt = createdAt))
     }
-    override fun rebasePending(id: Long, newBaseVersion: Long, newPayload: ByteArray) {
+    override fun rebasePending(id: Long, newBaseVersion: Long, newPayload: ByteArray, keyGeneration: Long) {
         val i = pending.indexOfFirst { it.id == id }
         val o = pending[i]
-        pending[i] = PendingChange(o.id, o.kind, o.vaultId, o.itemId, newBaseVersion, newPayload, o.attempts)
+        pending[i] = PendingChange(o.id, o.kind, o.vaultId, o.itemId, newBaseVersion, newPayload, o.attempts, keyGeneration, o.resealed)
     }
     override fun putVault(v: VaultInfo) { vaults += v }
+    override fun vaultKeyGeneration(vaultId: String): Long = vaults.lastOrNull { it.id == vaultId }?.keyGeneration ?: 0L
     override fun putMembership(m: MembershipInfo) { memberships += m }
     override fun putKeyWrap(w: KeyWrapInfo) { keyWraps += w }
     override fun putMembers(members: List<MemberInfo>) { this.members = members }
@@ -202,7 +203,7 @@ class VersionMap {
  * 端末ごとの役割は [roles]。変更は seq 順のログに記録して `/v1/sync` で返す。
  */
 @OptIn(ExperimentalEncodingApi::class)
-class MockServer(var proto: Int = 1, var minProto: Int = 1) : Transport {
+class MockServer(var proto: Int = CLIENT_PROTO, var minProto: Int = 1) : Transport {
     var ledger = VersionLedger()
         private set
 
