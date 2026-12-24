@@ -31,6 +31,33 @@ protocol ItemsGateway: AnyObject {
 
     /// 「パスワード変更を促す一覧」(FR-011)。端末が無効化されたとき、本人がこの端末で見る。
     func passwordChangeReview() -> [PasswordReviewModel]
+
+    /// 自動入力(拡張)で保存したパスキーのうち、保管庫に入れられていないものの知らせ。無ければ nil。
+    func passkeyImportNotice() -> PasskeyImportNotice?
+}
+
+/// 自動入力(拡張)で保存したパスキーを保管庫に入れられていないことの知らせ(一覧の下に 1 行で出す)。
+/// 件数と理由の区別だけを持つ(サイトの名前などは持たない。残ったものは開けないので分からない)。
+enum PasskeyImportNotice: Equatable {
+    /// 取り込めずに残ったものが `count` 件ある(この端末にしか無く、同期されない)。
+    case leftover(count: Int)
+    /// 取り込み自体がまだできていない(個人保管庫がまだ届いていないなど)。
+    case notImportedYet
+
+    var message: String {
+        switch self {
+        case .leftover(let count):
+            return "自動入力で保存したパスキーのうち、\(count) 件を保管庫に入れられませんでした。サイトでパスキーを登録し直してください。"
+        case .notImportedYet:
+            return "自動入力で保存したパスキーを、まだ保管庫に入れられていません。同期が終わってから、もう一度 GilKaxa を開いてください。"
+        }
+    }
+
+    /// 取り込めずに残った件数と、取り込みの失敗から決める。残った件数があればそちらを優先する(利用者がすることがはっきりしている)。
+    static func from(remaining: Int, failed: Bool) -> PasskeyImportNotice? {
+        if remaining > 0 { return .leftover(count: remaining) }
+        return failed ? .notImportedYet : nil
+    }
 }
 
 /// コピーの口(本番は `GuardedClipboardCopier`。テストは差し替える)。
@@ -72,6 +99,7 @@ final class UnavailableItemsGateway: ItemsGateway {
     func keepCurrentVersion(itemId: String) -> Int { 0 }
     func restorePreRestoreVersion(orphanId: Int64) throws { throw ItemsGatewayError.locked }
     func passwordChangeReview() -> [PasswordReviewModel] { [] }
+    func passkeyImportNotice() -> PasskeyImportNotice? { nil }
 }
 
 /// メモリ上の実装。ViewModel のテストの差し替えと、DEBUG の画面確認(`-gkxDemoItems 1`。T55 の XCUITest 用)に使う。
@@ -223,6 +251,10 @@ final class InMemoryItemsGateway: ItemsGateway {
         }
         throw ItemsGatewayError.notFound
     }
+
+    /// 差し替え用(テストが直接書き換える)。
+    var passkeyNotice: PasskeyImportNotice?
+    func passkeyImportNotice() -> PasskeyImportNotice? { passkeyNotice }
 
     /// 差し替え用の写し(本物の規則は Kotlin の `PasswordChangeReview`: 個人保管庫のログインだけ・名前順)。この口の項目はすべて個人保管庫。
     func passwordChangeReview() -> [PasswordReviewModel] {

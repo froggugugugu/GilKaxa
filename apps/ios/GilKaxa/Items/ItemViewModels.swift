@@ -21,6 +21,8 @@ final class ItemListViewModel: ObservableObject {
     @Published private(set) var restoreMarkedCount = 0
     /// 「パスワード変更を促す一覧」の件数(0 なら入口を出さない)。
     @Published private(set) var passwordReviewCount = 0
+    /// 自動入力(拡張)で保存したパスキーを保管庫に入れられていないときの知らせ(無ければ nil)。
+    @Published private(set) var passkeyImportNotice: PasskeyImportNotice?
     /// 同期の状態が承認待ち(`AwaitingApproval`)。導入のあと解錠中に移ってからも、承認されるまで一覧の上部に案内を出し続ける。
     @Published private(set) var awaitingApproval = false
     /// 一度でも読み込んだか(読み込む前は空状態ではなく読み込み中を出す)。
@@ -51,11 +53,17 @@ final class ItemListViewModel: ObservableObject {
         items = gateway.list().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         restoreMarkedCount = gateway.restoreMarkedItems().count
         passwordReviewCount = gateway.passwordChangeReview().count
+        passkeyImportNotice = gateway.passkeyImportNotice()
         loaded = true
     }
 
     /// 検索中は一覧の上の入口を隠す(検索の結果だけを見せる)。
     var showsPasswordReviewEntry: Bool { passwordReviewCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// 検索中は出さない(検索の結果だけを見せる)。
+    var visiblePasskeyImportNotice: PasskeyImportNotice? {
+        query.trimmingCharacters(in: .whitespaces).isEmpty ? passkeyImportNotice : nil
+    }
 
     /// 同期の状態が変わるたびに(pull で内容が変わりうるので)読み直す。
     func start() {

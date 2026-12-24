@@ -46,11 +46,15 @@ struct ItemListContent: View {
                         .accessibilityIdentifier("items.row.\(item.itemId)")
                 }
             }
+            if let notice = model.visiblePasskeyImportNotice {
+                // 一覧の下に 1 行。知らせるだけで、残ったファイルを消す操作は置かない(消すと、サイトに登録済みの鍵を失う)
+                Section { PasskeyImportNoticeRow(notice: notice) }
+            }
         }
         .overlay {
             if !model.loaded {
                 ProgressView().accessibilityIdentifier("items.loading")
-            } else if rows.isEmpty && !model.awaitingApproval {
+            } else if rows.isEmpty && !model.awaitingApproval && model.visiblePasskeyImportNotice == nil {
                 if model.items.isEmpty {
                     ContentUnavailableView {
                         Label("アイテムがありません", systemImage: "key")
@@ -84,6 +88,27 @@ struct ItemListContent: View {
         }
         .onAppear { model.start() }
         .onDisappear { model.stop() }
+    }
+}
+
+/// 自動入力で保存したパスキーを保管庫に入れられていないことの知らせ。同期の帯の「確認が必要」と同じ印(警告の三角・警告色)にそろえる。
+private struct PasskeyImportNoticeRow: View {
+    let notice: PasskeyImportNotice
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.s) {
+            Image(systemName: Theme.Symbol.failure)
+                .foregroundStyle(Theme.Palette.warning)
+                .imageScale(.small)
+                .accessibilityHidden(true)
+            Text(notice.message)
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.primaryText)
+        }
+        // 識別子は文言の側に付くようにまとめる(アイコン付きの行に直接付けると、読み上げ・XCUITest のラベルがアイコン名になる)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(notice.message)
+        .accessibilityIdentifier("items.passkeyImportNotice")
     }
 }
 

@@ -228,4 +228,10 @@ final class KotlinItemsGateway: ItemsGateway {
     }
 
     func passwordChangeReview() -> [PasswordReviewModel] { vault.passwordChangeReview().map(Self.review(from:)) }
+
+    /// 直近の取り込みの結果(きっかけは Kotlin の中: 解錠の直後と前面への復帰)。ロックで読み直しても中身には触れない。
+    func passkeyImportNotice() -> PasskeyImportNotice? {
+        let status = vault.passkeyImportStatus
+        return PasskeyImportNotice.from(remaining: Int(status.remaining), failed: status.failed)
+    }
 }

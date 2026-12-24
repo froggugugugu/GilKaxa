@@ -264,6 +264,47 @@ final class ItemsViewModelTests: XCTestCase {
         l.stop()
     }
 
+    // MARK: 自動入力で保存したパスキーの知らせ(T119)
+
+    func testPasskeyImportNoticeFollowsTheGatewayAndHidesWhileSearching() {
+        let g = gateway(); let src = ManualSyncSource()
+        let l = ItemListViewModel(gateway: g, source: src); l.start()
+        XCTAssertNil(l.passkeyImportNotice, "知らせることが無ければ出さない")
+        XCTAssertNil(l.visiblePasskeyImportNotice)
+
+        // 取り込み(解錠の直後・前面への復帰)の結果は、同期の状態が変わったときの読み直しで拾う
+        g.passkeyNotice = .leftover(count: 2)
+        src.emit(.syncing)
+        XCTAssertEqual(l.visiblePasskeyImportNotice, .leftover(count: 2))
+        l.query = "銀行"
+        XCTAssertNil(l.visiblePasskeyImportNotice, "検索中は隠す")
+        XCTAssertEqual(l.passkeyImportNotice, .leftover(count: 2), "消えたわけではない")
+        l.query = ""
+        g.passkeyNotice = .notImportedYet
+        l.reload()
+        XCTAssertEqual(l.visiblePasskeyImportNotice, .notImportedYet)
+        g.passkeyNotice = nil
+        src.emit(.idle(lastSyncedAt: Date()))
+        XCTAssertNil(l.visiblePasskeyImportNotice, "取り込めたら消える")
+        l.stop()
+        XCTAssertNil(ItemListViewModel(gateway: UnavailableItemsGateway()).passkeyImportNotice)
+    }
+
+    func testPasskeyImportNoticeIsBuiltFromTheCountAndTheFailure() {
+        XCTAssertNil(PasskeyImportNotice.from(remaining: 0, failed: false))
+        XCTAssertEqual(PasskeyImportNotice.from(remaining: 3, failed: false), .leftover(count: 3))
+        XCTAssertEqual(PasskeyImportNotice.from(remaining: 0, failed: true), .notImportedYet)
+        XCTAssertEqual(PasskeyImportNotice.from(remaining: 1, failed: true), .leftover(count: 1), "残った件数を優先する")
+        XCTAssertEqual(
+            PasskeyImportNotice.leftover(count: 3).message,
+            "自動入力で保存したパスキーのうち、3 件を保管庫に入れられませんでした。サイトでパスキーを登録し直してください。"
+        )
+        XCTAssertEqual(
+            PasskeyImportNotice.notImportedYet.message,
+            "自動入力で保存したパスキーを、まだ保管庫に入れられていません。同期が終わってから、もう一度 GilKaxa を開いてください。"
+        )
+    }
+
     // MARK: パスワード変更を促す一覧(FR-011)
 
     func testPasswordReviewEntryCountsLoginsAndHidesWhenNoneOrSearching() {

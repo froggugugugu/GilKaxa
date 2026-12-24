@@ -385,6 +385,7 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         // パスキー(T119): 拡張が登録したのと同じ状態(受け渡し領域に 1 件。保管庫にはまだ無い)を作っておく
         let staged = server.stageSamplePasskey(vault: vault, rpId: "example.com", userName: "hanako")
         XCTAssertTrue(vault.passkeyCredentialIdentities.isEmpty, "取り込むまでは保管庫に無い")
+        XCTAssertNil(items.passkeyImportNotice(), "解錠のときの取り込みで残ったものは無い(本物の Kotlin の状態を読む)")
         runtime.close()
         XCTAssertEqual(store.items.count, 1, "生体の口に預かっている")
 
