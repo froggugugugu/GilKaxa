@@ -127,7 +127,7 @@ flowchart LR
 | KMP のモジュール依存 | Gradle の `dependencies` と `shared/*/build.gradle.kts` の `api` / `implementation` を静的に検査するテスト(例: 禁止モジュールへの依存があれば失敗する Gradle タスク `checkLayers`)【仮定】 | Gradle(JDK 導入後) |
 | UI から暗号への直接参照 | `apps/**` に `sodium` / `shared.crypto` の import がないことを `grep` で検査するスクリプト `tools/check-layers.sh` | シェル(導入不要) |
 | サーバーの依存方向 | `tools/check-layers.sh` が `go list -deps` で §3.1 の表に反する import を検査する(2026-11-28 前倒し)。api → store の「型のみ」は機械的に区別しにくいので対象外 | Docker(golang イメージ) |
-| サーバーに暗号依存がないこと | `go list -m all` に libsodium バインディング、`golang.org/x/crypto/nacl` が含まれないことを検査 | Docker |
+| サーバーに復号の手段がないこと | libsodium バインディングを依存に含めない。`golang.org/x/crypto/nacl` は `nacl/box`(とその内部の `nacl/secretbox`)だけを許し、import してよいのは `server/internal/auth/family_seal.go`(家族リカバリーのサーバーの断片を、要求の一時公開鍵宛てに匿名の封 `SealAnonymous` で封じる処理。ADR-004 の 2026-12-25 人間の決定 I-1)だけ。そのファイルは封じるだけで、開く側(`Open` 系)・鍵の生成・`secretbox` を呼ばない。テスト `TestNoNaClOrLibsodiumInDeps`(`server/internal/api/noleak_test.go`)が依存とソースの両方で検査する(2026-12-25 改訂) | Docker |
 | 循環依存 | Go はコンパイラが拒否。Gradle は循環をビルドエラーにする | — |
 
 ## 4. ディレクトリ構成
@@ -482,6 +482,8 @@ make check-layers       # tools/check-layers.sh
 | Mac / Android / Chrome 拡張 | `apps/macos` `apps/android` `apps/extensions/chrome`、`shared/platform` の `actual` 追加 | M3 |
 | 証明書ローテーション | `/v1/admin/cert-rotation` | M3 |
 | Headscale | `ops/` に手順書を追加するだけ(コード変更なし) | 将来 |
+
+2026-12-25 改訂注記: この表は M1 の時点の見通し。その後の実装は次のとおり(正は各 ADR)。共有・鍵の世代は実装済み(ADR-020。`0003_sharing.sql`。世代の正は `vault.key_generation`)。家族リカバリーはサーバーと契約まで実装済み(ADR-004 改訂。`0004_family_recovery.sql` と `/v1/recovery/*`。端末側は未)。CXP 取り込みは `shared/app/importer` に実装済み。Mac アプリの置き場は `apps/macos` ではなく `apps/ios`(同じ Xcode プロジェクトのターゲット `GilKaxaMac`。ADR-021)、共通部の Apple 向けの実体は `appleMain`。Chrome 拡張は `apps/extensions/chrome`(ADR-024・025)。Android と証明書ローテーションは未着手。
 
 ### 16.2 ADR 候補
 

@@ -81,24 +81,24 @@ flowchart LR
 
 | カテゴリ         | 技術                                          |
 | ---------------- | --------------------------------------------- |
-| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.12-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21 と iOS)/ iOS アプリ: SwiftUI(最小 iOS 17.0。`apps/ios`) |
+| 言語・フレームワーク | サーバー: Go 1.26(`server/go.mod` の `go 1.26.0`、Docker は `golang:1.26.12-bookworm`)/ 共通部: Kotlin 2.4.21(Kotlin Multiplatform、JVM 21・iOS・macosArm64。Apple 向けの実体は `appleMain`)/ iOS アプリ: SwiftUI(最小 iOS 17.0。`apps/ios`)/ Mac アプリ: SwiftUI(arm64・最小 macOS 14。ターゲット `GilKaxaMac`。`apps/ios/GilKaxa.xcodeproj` の中。Bundle ID は iOS と同じ)/ Chrome 拡張: Manifest V3(`apps/extensions/chrome`。権限は activeTab・scripting・nativeMessaging。npm の依存なし) |
 | HTTP サーバー   | Go 標準の `net/http`(ServeMux のメソッド付きパターン)。TLS 1.3 以上(`ops.ServerTLSConfig`) |
-| 暗号            | libsodium 1.0.22(公式 tarball を minisign 検証して自前ビルド。`shared/crypto/native/build-libsodium.sh`)。JVM は JNA 5.19.1、iOS は cinterop で静的リンク |
+| 暗号            | libsodium 1.0.22(公式 tarball を minisign 検証して自前ビルド。`shared/crypto/native/build-libsodium.sh`)。JVM は JNA 5.19.1、iOS と macOS は cinterop で静的リンク(既定のビルドは `ios-sim-arm64` / `ios-arm64` / `macos-arm64` / `macos-arm64-static` の 4 ターゲット)。サーバーは `golang.org/x/crypto` v0.56.0 の XChaCha20-Poly1305・BLAKE2b と `nacl/box` の `SealAnonymous`(家族リカバリーの断片の保存と封。封じるだけ) |
 | 状態管理        | Kotlin Coroutines 1.11.0(`StateFlow`) |
 | ローカル DB     | SQLDelight 2.4.1(SQLite。方言は STRICT なし) |
 | サーバー DB     | SQLite: `modernc.org/sqlite` v1.63.0(CGO なし) |
 | ネットワーク(共通部) | Ktor 3.6.2(`ktor-client-okhttp` / `ktor-client-darwin`) |
 | 暗号化バックアップ | `filippo.io/age` v1.3.2 |
 | 招待・復旧の QR | `rsc.io/qr` v0.2.0 |
-| 契約            | OpenAPI 3(`protocol/openapi.yaml`。検証に `openapi-generator-cli` 7.12.0) |
+| 契約            | OpenAPI 3(`protocol/openapi.yaml`。検証に `openapi-generator-cli` 7.12.0。現行の規約バージョンは 2、最小 1)。拡張と Mac アプリの電文は `protocol/native-messaging/messages.schema.json` |
 | テストベクタ生成 | Python 3.13 + PyNaCl 1.5.0(`protocol/vectors/generate.py`) |
 | iOS のビルド    | 共通部を XCFramework `GkxApp` で取り込む(`apps/ios/scripts/build-gkx-framework.sh`)。`xcodebuild`(`make ios-*`) |
 | 依存の固定      | 版の集約は `gradle/libs.versions.toml`。ロックは各モジュールの `gradle.lockfile`(`shared/*/`)。Go は `server/go.sum` |
 | 配備            | Tailscale `tailscale/tailscale:v1.92.5`(compose のサイドカー)と gilkaxad の 2 コンテナ(`server/compose.yaml`) |
-| コード品質      | `go vet`・`govulncheck`・`gosec` v2.30.0(`make server-vet`)。CI は `.github/workflows/ci.yml`(必須チェック: `server` / `shared-ios` / `lockfiles`) |
-| 依存方向チェック | `tools/check-layers.sh`(UI から暗号への import)と Gradle の `checkLayers`(`build.gradle.kts`) |
+| コード品質      | `go vet`・`govulncheck`・`gosec` v2.30.0(`make server-vet`)。CI は `.github/workflows/ci.yml`(必須チェック: `server` / `shared-ios` / `lockfiles`。`shared-ios` は `make ios-check` と `make mac-test` も回す) |
+| 依存方向チェック | `tools/check-layers.sh`(UI から暗号への import)と Gradle の `checkLayers`(`build.gradle.kts`)。Keychain の指定は `tools/check-keychain.sh`(`make ios-check`) |
 | Git Hooks       | §9 を参照(M1 のリポジトリ側には未設定) |
-| テスト          | Go: `go test` と `go test -fuzz`(`make server-fuzz-all`)。結合: `make interop-test` / `make restore-interop-test`(Docker の実 gilkaxad)。iOS: `make ios-test`。KMP: `./gradlew allTests`(JVM と iOS シミュレータ)。ベクタ: `make vectors-check` |
+| テスト          | Go: `go test` と `go test -fuzz`(`make server-fuzz-all`)。結合: `make interop-test` / `make restore-interop-test`(Docker の実 gilkaxad)。iOS: `make ios-test`。Mac: `make mac-test`(署名なし)。Chrome 拡張: `make ext-test`(node --test)。KMP: `./gradlew allTests`(JVM・iOS シミュレータ・macOS)。ベクタ: `make vectors-check`。テスト用の口が配布物に無いこと: `make server-check-testhooks` |
 
 ---
 
@@ -119,6 +119,7 @@ make server-fuzz FUZZ_PKG=./internal/auth FUZZ_TARGET=FuzzParseHeaders FUZZ_TIME
 make server-fuzz-all              # FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ
 make interop-test                 # Go と Kotlin の署名の相互確認 + 実 gilkaxad との結合(Docker が無ければ Skip)
 make restore-interop-test         # 復元後の再同期の結合(Docker が無ければ Skip)
+make server-check-testhooks       # 配布するバイナリに時計を進める口が無い・タグ gkxtest のバイナリには有る・その口のテストが通る
 
 # ビルド・起動
 make server-build                 # dist/gilkaxad-linux-{amd64,arm64}(CGO なし)
@@ -136,18 +137,26 @@ make vectors-check                # 再生成の一致 + JSON Schema + 別経路
 make ios-xcframework              # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build                    # xcodebuild build
 make ios-test                     # xcodebuild test
-make ios-check                    # ハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照の検査
+make ios-check                    # ハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査 + Keychain の指定の検査(tools/check-keychain.sh)
 make ios-uitest                   # XCUITest(Loopback の 5 シナリオ)
 make ios-uitest-server            # XCUITest を Docker の実 gilkaxad で(無ければ Skip)
 make ios-devices / ios-spike-s3 / ios-spike-s2   # 実機(H4)のスパイク S-3 / S-2(IOS_DEVICE= IOS_TEAM=、S-2 は STEP=1|2|3)
+
+# Mac アプリ(apps/ios の GilKaxaMac ターゲット。署名なし。MAC_DEST / MAC_DD / MAC_SIGN で変えられる)
+make mac-build                    # xcodebuild build(既定の宛先は platform=macOS,arch=arm64)
+make mac-test                     # xcodebuild test(署名なしではエンタイトルメントが付かない。Keychain・App Group・Touch ID の実際の挙動は確かめられない)
+
+# Chrome 拡張(apps/extensions/chrome。node と zip だけ)
+make ext-test                     # node --test
+make ext-package                  # ウェブストアへ上げる zip を dist/ に作る(入れるファイルは scripts/package.sh の一覧)
 
 # CI 用のロックファイル再生成
 make ci-lock-gradle
 make ci-lock-go
 
 # 共通部(KMP。JDK 21 と Xcode が前提)
-shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 を取得・検証・ビルド
-./gradlew allTests                # JVM と iOS シミュレータのテスト
+shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 を取得・検証・ビルド(引数なし = ios-sim-arm64 / ios-arm64 / macos-arm64 / macos-arm64-static)
+./gradlew allTests                # JVM・iOS シミュレータ・macOS(arm64)のテスト
 ./gradlew checkLayers             # shared/* のモジュール依存方向の検査(`make shared-check-layers` はこれに暗号の置き場・ユースケース間 import の検査を加える)
 ./gradlew :shared:<m>:dependencies --write-locks   # 依存ロックの更新(<m> = crypto / domain / storage / sync / app / platform / testvectors)
 ```

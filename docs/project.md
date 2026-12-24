@@ -2,14 +2,16 @@
 
 ## 概要
 
-GilKaxa は家族向けのパスワード保管庫。M1 は次の 3 つで構成する。
+GilKaxa は家族向けのパスワード保管庫。次の 5 つで構成する(M1 = サーバー・共通部・iOS。M2 で共有の保管庫と家族リカバリーをサーバーと契約に足した。M3 の Mac アプリは作りかけ、Chrome 拡張は Mac アプリを通して入力する)。
 
 - **サーバー** `server/`(Go 1.26、単一バイナリ `gilkaxad`)。SQLite に暗号文だけを保存する同期サーバー。Tailscale 上でだけ待ち受ける
-- **共通部** `shared/`(Kotlin Multiplatform、JVM と iOS)。暗号コア・ドメイン・同期・ローカル DB
+- **共通部** `shared/`(Kotlin Multiplatform、JVM・iOS・macOS(arm64))。暗号コア・ドメイン・同期・ローカル DB。Apple 向けの実体は `appleMain` / `appleTest`(iOS と macOS で共用)
 
 - **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。自動入力拡張 `apps/ios/AutoFill/`(ターゲット `GilKaxaAutoFill`。本体に同梱。Face ID の後に候補の一覧と入力を出す。読み取り専用)。本体と拡張の両方に入るソースは `apps/ios/Shared/`。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
+- **Mac アプリ** ターゲット `GilKaxaMac`(iOS と同じ Xcode プロジェクト `apps/ios/GilKaxa.xcodeproj`。arm64・最小 macOS 14。Bundle ID は iOS と同じ。作りかけ。ADR-021〜023)。テストは `apps/ios/MacTests/`
+- **Chrome 拡張** `apps/extensions/chrome/`(MV3。権限は `activeTab`・`scripting`・`nativeMessaging` だけ。Mac アプリとネイティブメッセージングで話す。ADR-024・025)
 
-契約は `protocol/`(OpenAPI と相互運用テストベクタ)で結ぶ。
+契約は `protocol/`(OpenAPI と相互運用テストベクタ。拡張と Mac アプリのあいだの電文は `protocol/native-messaging/`)で結ぶ。
 
 ## コマンド
 
@@ -27,6 +29,7 @@ make server-build        # dist/gilkaxad-linux-{amd64,arm64}
 make server-image        # buildx で amd64 / arm64 のイメージを OCI tar(server/dist/)に出力
 make server-image-load   # 単一アーキ(ARCH=arm64|amd64)をローカルに載せる
 make server-image-smoke  # ARCH=amd64|arm64。一時ボリューム・一時ポートで起動し /v1/hello と SPKI 指紋を確認(GKX_SMOKE_REQUIRE_NATIVE=1 でエミュレーションを禁止)
+make server-check-testhooks # 配布するバイナリに「時計を進める口」が無い・ビルドタグ gkxtest のバイナリには有る・その口のテストが通る(Docker)
 make server-up           # server/compose.yaml を起動(server/.env が必要)
 make server-fuzz         # FUZZ_PKG / FUZZ_TARGET で指定(既定は internal/auth の FuzzParseHeaders)
 make server-fuzz-all     # Makefile の FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ回す
@@ -38,18 +41,22 @@ make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻
 make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
-make ios-check           # apps/ios(本体と自動入力拡張)のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査
+make ios-check           # apps/ios(本体と自動入力拡張)のハードコード色・URL 手入力欄・#if DEBUG の外からの LoopbackServer 参照・pbxproj の Team ID の検査 + Keychain の指定の検査(tools/check-keychain.sh。apps/ と shared/。ADR-022)
 make ios-uitest          # XCUITest(Loopback の 7 シナリオ)
 make ios-uitest-server   # XCUITest を Docker の実 gilkaxad で 5 シナリオ(導入・CRUD・オフライン復帰・キットで新端末登録・パスワード忘却の復旧。Docker が無ければ Skip。GKX_UITEST_ONLY で絞れる)
 make ios-devices         # つながっている実機の UDID
 make ios-spike-s3        # 実機で KDF のベンチ(IOS_DEVICE= IOS_TEAM=)。結果は GKX-S3 の行
 make ios-spike-s2        # 実機で Secure Enclave の包みと無効化(STEP=1|2|3 IOS_DEVICE= IOS_TEAM=)
 make ios-spike-s4        # 実機に入っている Debug ビルドを S-4 の計測の用意で起動(IOS_DEVICE= COUNT=。手順は docs/spikes/S-4.md)
+make mac-build           # Mac アプリ(GilKaxaMac)を署名なしで作る(MAC_DEST 既定は platform=macOS,arch=arm64。MAC_DD = derivedData、MAC_SIGN = 署名を切る引数)
+make mac-test            # Mac アプリのテスト(署名なし。エンタイトルメントが付かないので Keychain・App Group・Touch ID の実際の挙動は確かめられない)
+make ext-test            # Chrome 拡張のテスト(node --test。npm の依存なし)
+make ext-package         # ウェブストアへ上げる zip を apps/extensions/chrome/dist/ に作る(入れるファイルは scripts/package.sh の一覧)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)
 make ci-lock-go          # CI 用。go mod tidy
 
-shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証・ビルド
-./gradlew allTests                         # JVM と iOS シミュレータのテスト
+shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証・ビルド(引数なし = ios-sim-arm64 / ios-arm64 / macos-arm64 / macos-arm64-static の 4 つ)
+./gradlew allTests                         # JVM・iOS シミュレータ・macOS(arm64)のテスト
 ./gradlew checkLayers checkLayersSelfTest :shared:crypto:checkNoPrimitivesOutsideCrypto :shared:crypto:checkNoPrimitivesSelfTest :shared:app:checkUseCaseImports   # = make shared-check-layers
 ./gradlew :shared:<m>:dependencies --write-locks   # ロック更新
 ```
@@ -60,10 +67,12 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 
 | カテゴリ | 技術 |
 | -------- | ---- |
-| サーバー | Go 1.26(イメージは 1.26.12)、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr`、異常の通知メールは標準ライブラリの `net/smtp`(設定したときだけ。環境変数の一覧は `ops/setup.md` §2) |
-| 共通部 | Kotlin 2.4.21(KMP)、libsodium 1.0.22(JVM は JNA、iOS は cinterop)、TOTP の HMAC は OS 標準(iOS は CommonCrypto、JVM は JCA。ADR-005)、Ktor、SQLDelight、Coroutines |
+| サーバー | Go 1.26(イメージは 1.26.12)、`net/http`、SQLite(`modernc.org/sqlite`)、age(バックアップ暗号化)、`rsc.io/qr`、`golang.org/x/crypto`(保存する断片の AEAD と、家族リカバリーの匿名の封 `nacl/box` の `SealAnonymous`。封じるだけで開く側は持たない)、異常の通知メールは標準ライブラリの `net/smtp`(設定したときだけ。環境変数の一覧は `ops/setup.md` §2) |
+| 共通部 | Kotlin 2.4.21(KMP。JVM・iOS・macosArm64)、libsodium 1.0.22(JVM は JNA、iOS と macOS は cinterop)、TOTP の HMAC は OS 標準(iOS は CommonCrypto、JVM は JCA。ADR-005)、Ktor、SQLDelight、Coroutines |
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`)。署名の Team ID は手元だけの `apps/ios/Config/Local.xcconfig`(Git 管理外。雛形は `Local.xcconfig.example`)に置き、pbxproj には書かない |
-| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios` / `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
+| macOS | SwiftUI、arm64、最小 macOS 14。ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj` の中。Bundle ID は iOS と同じ `app.gilkaxa.ios`)。Keychain は data protection keychain に固定(ADR-022) |
+| Chrome 拡張 | Manifest V3(`apps/extensions/chrome`)。ビルドの道具なし(node のテストと zip だけ)。電文の契約は `protocol/native-messaging/messages.schema.json` |
+| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios`(`make ios-check` と `make mac-test` も回す)/ `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 
@@ -74,9 +83,10 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 - **端末署名**: `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig` を要求(既定)
 - **招待トークン**: パスの `token` と本文の端末署名
 - **本文の署名**: ヘッダ認証ではなく本文の `signature` を検証
+- **端末署名 + ○○_auth_sig**: 端末署名に加えて、account_auth 鍵(パスワードと SK から導く)の署名を本文に要求(今のパスワードを知っている証明)
 - **なし**: 認証なし
 
-全エンドポイント(`GET /v1/hello` を除く)は `X-GK-Proto` を要求する。現行版と一つ前を受理し、それ以外は 426。
+全エンドポイント(`GET /v1/hello` を除く)は `X-GK-Proto` を要求する。現行版(2。共有の保管庫と家族リカバリーから)と一つ前(1)を受理し、それ以外は 426。
 
 | メソッド | パス | 認証 | 用途 |
 | -------- | ---- | ---- | ---- |
@@ -87,31 +97,52 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | POST | `/v1/auth/recovery-challenge` | なし | 復旧用のチャレンジと `recovery_wrap` の取得 |
 | POST | `/v1/auth/recover` | 本文の署名(復旧コード由来) | パスワード忘却からの復旧 |
 | GET | `/v1/restore-declaration` | 端末署名 | 現在の `restore_id` に対する復元の宣言(無ければ 404。署名の検証は端末) |
+| GET | `/v1/members` | 端末署名 | 名簿(管理者が署名したメンバーの一覧。署名の検証は端末。ADR-020) |
 | GET | `/v1/me` | 端末署名 | 自分のメンバー情報 |
 | PUT | `/v1/me/credentials` | 端末署名 + `current_auth_sig` | パスワードと復旧の資格情報の置き換え |
 | GET | `/v1/sync` | 端末署名 | 変更の取得(カーソル方式) |
-| PUT | `/v1/vaults/{vault_id}/items/{item_id}` | 端末署名 | アイテム版の作成(ベース版番号で競合を判定) |
+| POST | `/v1/vaults` | 端末署名 | 共有の保管庫の作成(作った人が持ち主) |
+| PUT | `/v1/vaults/{vault_id}/members/{member_id}` | 端末署名(持ち主) | 保管庫にメンバーを足す・権限を変える |
+| DELETE | `/v1/vaults/{vault_id}/members/{member_id}` | 端末署名(持ち主・本人) | 保管庫からメンバーを外す・自分から抜ける(鍵は「作り直し待ち」になる) |
+| POST | `/v1/vaults/{vault_id}/rotate` | 端末署名(持ち主) | 保管庫の鍵の作り直し(世代を 1 つ進める) |
+| GET | `/v1/vaults/{vault_id}/items` | 端末署名 | 保管庫の現行の版の取り直し(途中から入ったメンバー用) |
+| PUT | `/v1/vaults/{vault_id}/items/{item_id}` | 端末署名 | アイテム版の作成(ベース版番号で競合を判定。その後に鍵の世代を判定) |
 | DELETE | `/v1/vaults/{vault_id}/items/{item_id}` | 端末署名 | アイテムの削除(tombstone) |
 | GET | `/v1/vaults/{vault_id}/items/{item_id}/versions` | 端末署名 | 版の履歴 |
+| GET | `/v1/recovery/config` | 端末署名 | 家族リカバリーの自分の設定と、自分が承認者になっている相手の一覧(ADR-004 改訂) |
+| PUT | `/v1/recovery/config` | 端末署名 + `current_auth_sig` | 家族リカバリーの設定・設定し直し(承認者は 1 人) |
+| DELETE | `/v1/recovery/config` | 端末署名 | 家族リカバリーの設定をやめる |
+| POST | `/v1/recovery/requests` | 端末署名(承認者) | 復旧の要求を始める(48 時間の待機が始まる) |
+| GET | `/v1/recovery/status` | 端末署名(無効化された本人の端末も条件つきで可) | 要求の状態と、取り消せる完了(`undo`) |
+| POST | `/v1/recovery/requests/{request_id}/cancel` | 端末署名(本人・承認者・管理者。無効化された本人の端末も条件つきで可) | 要求を止める |
+| POST | `/v1/recovery/requests/{request_id}/collect` | なし(封は要求の一時公開鍵宛て) | 48 時間後に断片・封筒・名簿を受け取る |
+| POST | `/v1/recovery/requests/{request_id}/complete` | 本文の署名(RS 由来) | 完了。新しい端末・資格情報・復旧コードを登録する |
+| POST | `/v1/recovery/undo` | 端末署名(復旧の前から有った端末)+ `old_auth_sig` | 完了の取り消し(30 日以内。旧い資格情報に戻す) |
 | POST | `/v1/admin/invites` | 端末署名(管理者) | 招待の発行 |
 | POST | `/v1/admin/members/{member_id}/approve` | 端末署名(管理者) | メンバーの承認 |
+| POST | `/v1/admin/members/{member_id}/disable` | 端末署名(管理者) | 家族の削除(取り消せない。管理者は対象にできない) |
+| GET | `/v1/admin/ownerless-vaults` | 端末署名(管理者) | 持ち主の居ない共有の保管庫の一覧 |
+| PUT | `/v1/admin/vaults/{vault_id}/owner` | 端末署名(管理者) | 持ち主の居ない共有の保管庫に持ち主を指名する |
+| PUT | `/v1/admin/roster` | 端末署名(管理者) | 名簿を新しい版に置き換える(署名は検証せず保存。検証は端末) |
 | POST | `/v1/admin/devices/{device_id}/revoke` | 端末署名(管理者) | 端末の無効化 |
 | POST | `/v1/admin/restore-declaration` | 端末署名(管理者) | 復元の宣言の登録(署名は検証せず保存。検証は端末) |
-| GET | `/v1/admin/status` | 端末署名(管理者) | 運用状態(最後の復旧、最後のバックアップ、セルフチェック `self_check` の 4 項目と直し方を含む) |
+| GET | `/v1/admin/status` | 端末署名(管理者) | 運用状態(最後の復旧、最後のバックアップ、セルフチェック `self_check` の 5 項目と直し方を含む) |
 
 ## ストア一覧
 
 | ストア | 責務 |
 | ------ | ---- |
-| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`) |
+| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`) |
 | 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq` |
 | 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーの受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。`members` はメモリのみ(再起動で消える。未解決) |
 
-サーバーの SQLite は 13 テーブル(`0001` の 12 + `0002` の `restore_declaration`)。
+無効化された端末は、どの口でも 401 `device_revoked`。例外は `GET /v1/recovery/status` と `cancel` の 2 つだけ(自分への要求が進行中で、無効化が要求の開始の 30 日前より後の端末)。
+
+サーバーの SQLite は 20 テーブル(`0001` の 12 + `0002` の `restore_declaration` + `0003` の `member_roster` / `membership_removed` / `vault_rotation` + `0004` の `recovery_config` / `recovery_share` / `recovery_request` / `recovery_undo`)。
 
 ## 制約事項
 
 - パスエイリアス: 該当なし(Go は `gilkaxa/server` モジュール、Kotlin は `gkx.*` パッケージ)
-- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
+- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。待機の 48 時間のような時刻に依る結合は、ビルドタグ `gkxtest` のバイナリの「時計を進める口」で行う(配布物には入らない。`make server-check-testhooks`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
 - Git Hooks: `project-config.md` §9 を参照

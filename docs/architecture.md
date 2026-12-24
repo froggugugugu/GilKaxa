@@ -15,6 +15,8 @@
 - ログは `ops.NewLogger`(JSON)で出す。許可リスト(`server/internal/ops/logging.go` の `logAllowedKeys`)に無い属性は値を `[REDACTED]` に伏せる。新しい属性は許可リストに足す。
 - **共通部**: 組み立ての入口は `shared/app/.../gkx/app/wiring`。`AppFactory` が起動(libsodium → ローカル DB → 導入済みの判定。失敗は `LaunchException`)を行い `AppRuntime` を返す。`AppRuntime` は `AppState`(`NotEnrolled` / `Locked` / `Unlocked` / `Closed`)を持ち、解錠すると `UnlockedVault`(アイテム・同期・管理系のユースケースの束)になる。Swift にはここだけを公開する。
 - **iOS**: `apps/ios/GilKaxa/App/GilKaxaApp.swift` から `DI/AppContainer.swift` が `AppFactory` を呼ぶ。
+- **Mac**(作りかけ): ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj`。ADR-021)。共通部は同じ `GkxApp` を macOS(arm64)向けに取り込む。
+- **Chrome 拡張**: `apps/extensions/chrome/service_worker.js`(MV3)。Mac アプリとネイティブメッセージングで話し、保管庫の中身を持たない(ADR-024・025)。
 
 ## ディレクトリ構成
 
@@ -24,11 +26,12 @@ server/
 ├── internal/
 │   ├── api/               # HTTP ハンドラ、ルーター、バージョン交換
 │   ├── service/           # 同期・メンバー・保管庫・復旧のルール
-│   ├── auth/              # 端末署名の検証、リプレイ防止、レート制限
+│   ├── auth/              # 端末署名の検証、リプレイ防止、レート制限、家族リカバリーの署名対象と断片の封(family_recovery.go / family_seal.go)
 │   ├── store/             # SQLite 接続、マイグレーション、クエリ
 │   ├── ops/               # バックアップ・復元、削除ジョブ、証明書、QR、初回招待、ログの許可リスト
 │   └── config/            # 環境変数の読み込み
-├── migrations/            # 0001_init.sql、0002_restore.sql(前進のみ)
+├── migrations/            # 0001_init.sql 〜 0004_family_recovery.sql(前進のみ)
+├── scripts/               # check-testhooks.sh(テスト用の口が配布物に無いことの確認)
 ├── compose.yaml           # gilkaxad と Tailscale サイドカー
 └── Dockerfile
 shared/
@@ -40,11 +43,13 @@ shared/
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
 apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Sync / Admin / Security)。Tests/ と UITests/ を持つ
-protocol/                  # openapi.yaml、vectors/(契約の一次情報)
-tools/                     # check-layers.sh など
+├── MacTests/              # Mac アプリ(同じ Xcode プロジェクトのターゲット GilKaxaMac)のテスト
+apps/extensions/chrome/    # Chrome 拡張(MV3)。test/ と scripts/package.sh
+protocol/                  # openapi.yaml、vectors/(契約の一次情報)、native-messaging/(拡張と Mac アプリの電文の契約)
+tools/                     # check-layers.sh、check-keychain.sh など
 ```
 
-共通部の各モジュールは `src/commonMain`、`src/jvmMain`、`src/iosMain` に分かれる。`expect` / `actual` は `platform` と `crypto` にある。
+共通部の各モジュールは `src/commonMain`、`src/jvmMain`、`src/appleMain`(iOS と macOS で共用)に分かれる。`expect` / `actual` は `platform` と `crypto` にある。
 
 ## レイヤーと依存方向
 
@@ -61,7 +66,9 @@ tools/                     # check-layers.sh など
 | `internal/ops` | `store` |
 | `internal/store` | 標準ライブラリと SQLite ドライバのみ |
 
-- `internal/*` に libsodium、AEAD の復号、パスワード関連の依存を入れない。サーバーは平文と鍵を扱わない(ARCH §3.2)。
+- `internal/*` に libsodium、利用者のデータの復号、パスワード関連の依存を入れない。サーバーは平文と利用者の鍵を扱わない(ARCH §3.2)。
+- サーバーが自分で行う暗号は `internal/auth` の家族リカバリーの 2 つだけ(ADR-004 改訂): 自分の断片を `server_secret` 由来の鍵で保存する AEAD(`family_recovery.go`)と、その断片を要求の一時公開鍵宛てに封じる匿名の封(`family_seal.go`。`nacl/box` の `SealAnonymous`。開く側は書かない)。サービス層には暗号を持ち込まず、api が `internal/auth` に頼む。範囲は `internal/api` の `TestNoNaClOrLibsodiumInDeps` が検査する(ARCH §3.3)。
+- 認証の中間層の例外は 1 つだけ: 無効化された本人の端末に `GET /v1/recovery/status` と `cancel` を条件つきで許す `Authenticator.RequireRecoveryWatch`。ほかの経路は `Require`。
 - 循環依存は禁止(Go のコンパイラが拒否する)。
 - 依存方向は `tools/check-layers.sh`(`make check-layers`)が Docker 上の `go list -deps` で検査する。`CI=true` で Docker が無ければ失敗。api → store の「型のみ」は import からは区別できず対象外(レビューで確認する)。
 - 起動時に age 公開鍵の形式を検査する。HTTP は `ReadTimeout` 30 秒 / `WriteTimeout` 60 秒、blob は 512 KiB 上限(413)。履歴の削除は「上書きされた時刻から 30 日」。バックアップが失敗したら 1 時間後に再試行し、起動時に `.tmp-*` を掃除する。compose の `/tmp` は tmpfs。
@@ -86,10 +93,12 @@ tools/                     # check-layers.sh など
 ## テスト構成
 
 - **サーバー**: テストは対象パッケージと同じディレクトリに `*_test.go` として置く。ファジングは `*_fuzz_test.go`(`internal/auth`、`internal/api` など)。結合テストは `server/cmd/gilkaxad/integration_test.go` と `server/internal/api/*_test.go`(`httptest` と一時 SQLite)。
-- **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/iosTest` に置く。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
+- **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/appleTest`(iOS シミュレータと macOS で走る)に置く。iOS だけのテストは `src/iosTest`(`shared/app` の `KeychainDeviceKeyVaultTest` だけ)。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
 - **iOS**: `apps/ios/Tests`(ViewModel と、共通部との橋渡し `*BridgeTests`)。共通部の `LoopbackServer`(DEBUG・テスト専用の模擬サーバー)で本物の `AppFactory` / `UnlockedVault` を通信なしで動かす。XCUITest(`apps/ios/UITests`)は `LoopbackUITests`(5 シナリオ。`make ios-test` にも含まれ約 8 分)と `RealServerUITests`(`make ios-uitest-server` だけで動く)。`make ios-test`。
+- **Mac**: `apps/ios/MacTests`(`make mac-test`。署名なし)。**Chrome 拡張**: `apps/extensions/chrome/test`(`make ext-test`)。
 - **結合**: `make interop-test` と `make restore-interop-test` は Docker 上の実 `gilkaxad` に Kotlin のクライアントを通す(`shared/sync/src/jvmTest/.../interop/`)。
-- **CI**: `.github/workflows/ci.yml` の `server` / `shared-ios` / `lockfiles`。
+- **テスト用の口**: 時計を進める口はビルドタグ `gkxtest` のファイル(`server/cmd/gilkaxad/testhooks_gkxtest.go`)にだけ書く。配布物に入らないことは `make server-check-testhooks` と `make server-image-smoke` が確かめる。
+- **CI**: `.github/workflows/ci.yml` の `server` / `shared-ios`(`make ios-check` と `make mac-test` を含む)/ `lockfiles`。
 - **ベクタ**: `protocol/vectors/` を Go と Kotlin の両方が読む。ベクタを変えたら両方のテストを実行する。
 
 ## ドキュメント責務

@@ -1,6 +1,6 @@
 # 開発パターン集
 
-プロジェクト固有のコード規約と落とし穴をまとめる。構成は `docs/architecture.md`、スキーマは `docs/data-model.md`、ルーティングは `docs/project.md` を参照する。M1 は サーバー(Go)、共通部(KMP)、iOS アプリ(`apps/ios`)が対象。
+プロジェクト固有のコード規約と落とし穴をまとめる。構成は `docs/architecture.md`、スキーマは `docs/data-model.md`、ルーティングは `docs/project.md` を参照する。対象は サーバー(Go)、共通部(KMP)、iOS アプリ(`apps/ios`)、Mac アプリ(`apps/ios` のターゲット `GilKaxaMac`。作りかけ)、Chrome 拡張(`apps/extensions/chrome`)。
 
 ---
 
@@ -20,6 +20,7 @@
 - `BEGIN IMMEDIATE` → SQL → `user_version` の更新 → `COMMIT` を同一接続で行う(`server/internal/store/migrate.go`)。
 - DB の版がバイナリより新しければ `ErrSchemaTooNew` で起動を拒否する(前進のみ)。既存 DB に適用する前に `VACUUM INTO` でバックアップを取る。
 - SQL ファイル(`0001_init.sql`)には `BEGIN` / `COMMIT` / `PRAGMA user_version` を書かない(ランナーが行う)。
+- 複数の表を読んで 1 つの応答を作る読み取りは `store.View`(1 つの読み取り取引)で行う。書き込みは `store.Update`。
 
 ### 1.3 ローカル DB(SQLDelight)
 
@@ -42,7 +43,9 @@
 
 - 版の競合は時計ではなくサーバー採番の `seq` とベース版番号(`base_version`)で判定する。端末時計のずれで結果を変えない(決定論)。
 - 逆行の判定は `seq` を基準にする。版番号と `seq` の両方を見る(`protocol/vectors/rollback_detection.json`)。
-- 判定順は 権限(403)→ 存在(404)→ `base_version`(409)(`server/internal/service/item.go` と `shared/domain` の `VersionLedger` で同じ)。
+- 判定順は 権限(403)→ 存在(404)→ `base_version`(409)→ 鍵の世代(409 `stale_key_generation`)(`server/internal/service/item.go` と `shared/domain` の `VersionLedger` で同じ)。
+- 土台 0(新規作成)の変更が、最新が削除(tombstone)のアイテムに 409 で当たったら、後勝ちで封じ直さず「送れなかった変更」に回す(理由 `deleted_on_server`)。利用者が再送を選ぶと、削除の次の版として送る(ADR-008。2026-12-25 人間の決定)。
+- サーバーで時刻から状態が決まる読み取り(家族リカバリーの「受け取れる」・失効・取り消しの期限)は、store の注入時計 `store.Queries.Now()` を使う(`time.Now` を直接呼ばない)。
 - 時刻は Unix 秒の整数で持つ。
 
 ---
@@ -69,6 +72,10 @@
 - iOS: `make ios-test`(Xcode と iPhone 17 のシミュレータが前提。`IOS_DEST` で変更)。共通部は `make ios-xcframework` で書き出した `GkxApp` を使う。XCUITest は `make ios-uitest`(DEBUG の起動引数 `-gkxLoopback 1` でプロセス内の模擬サーバー)と `make ios-uitest-server`(Docker の実 gilkaxad。無ければ Skip)。
 - 結合: `make interop-test` と `make restore-interop-test` は Docker 必須(無いと Skip で exit 0)。Docker があるのに結合が Skip された場合は Makefile が失敗にする。
 - `make server-fuzz-all` は `Makefile` の `FUZZ_ALL` を順に回す。Fuzz の対象を足したらそこへ足す。
+- サーバーのテスト用の口(時計を進める `/v1/test/advance-clock`)は、ビルドタグ `gkxtest` のファイルにだけ書く(`TestTestClockOnlyInTaggedFile` が検査)。配布するバイナリは `GILKAXA_TEST_CLOCK` を未知の環境変数として起動を拒む。確認は `make server-check-testhooks`。
+- サーバーのテストで名簿を作るときは `t121RosterOf`(`server/internal/api/vaults_test.go`)を使う(名簿はメンバーの表と照合される)。
+- 認証の例外(`RequireRecoveryWatch`)を使う経路を足すときは、`TestDecisionRevokedDeviceMayWatchAndCancelOnly` の負例にも足す。サーバーで NaCl を import してよいのは `internal/auth/family_seal.go` だけ(`TestNoNaClOrLibsodiumInDeps`)。
+- Mac: `make mac-test`(署名なし。Keychain・App Group・Touch ID の実際の挙動は確かめられない)。Chrome 拡張: `make ext-test`(node のテスト)。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
 
 ---
@@ -89,7 +96,7 @@
 | バックアップが失敗する | `VACUUM INTO` の出力先が既存の非空ファイル | 存在しないパスを指定する。書き込みプールとは別の接続で実行する |
 | `/v1/...` の `PathValue` が空になる | `mux.Handler(r)` で選んだハンドラを直接呼ぶと、ServeMux がパターン値を入れない | `server/internal/api/router.go` で `rt.mux.ServeHTTP` 経由で呼ぶ(修正済み) |
 | `crypto_pwhash_str_verify` がコンパイルエラーになる(iOS) | `String?` 版と `CValuesRef<ByteVar>?` 版のオーバーロードが曖昧 | `hash.cstr.getPointer(memScope)` で C 文字列のポインタを渡す |
-| 空の `ByteArray` で cinterop がクラッシュする | `addressOf(0)` は範囲外 | 空のときは 1 バイトのダミー領域を渡す(`iosMain` の `ByteArray.ptr`) |
+| 空の `ByteArray` で cinterop がクラッシュする | `addressOf(0)` は範囲外 | 空のときは 1 バイトのダミー領域を渡す(`appleMain` の `ByteArray.ptr`) |
 | cinterop で `.a` が見つからない | `staticLibraries` だけでは探索されない | `extraOpts("-libraryPath", ...)` をターゲット別に渡す |
 | libsodium の `.a` の sha256 が毎回変わる | `ar` のタイムスタンプ | `ZERO_AR_DATE=1` と `SOURCE_DATE_EPOCH` を固定する |
 | JVM で libsodium が読めない | 実行時のライブラリ探索 | システムプロパティ `gkx.sodium.path` > 環境変数 `GKX_SODIUM_LIB` > 名前 `sodium` の順。絶対パスで渡す |
@@ -131,8 +138,24 @@
 | 公開鍵がすり替わった・秘密の値が 0 や位数以上の P-256 の鍵を iOS が受け入れる | `SecKeyCreateWithData` は公開鍵と秘密の値の対も、値の範囲も確かめない(シミュレータで確認) | 読み込みの成否を信用しない。「署名して、入っている公開鍵で検証する」で確かめる(`P256.sign` が毎回行う) |
 | ツールバーのボタンに重ねた印(`overlay`)が出ない | ツールバーは `Label` からアイコンだけを取り出して描くので、`Label` に重ねたものは描かれない | `Image` に重ねる(`AdminEntryBadgedButton`) |
 | DEBUG の操作パネルに行を足したら、別の XCUITest が要素を見つけられなくなった | List は画面の外の行を作らない。途中に行を足すと、既存の行が画面の外へ出る | 行は最後に足す。起動引数で済むならパネルに足さない(`-gkxSelfCheck bad\|ok`)。テストは `tapVisible(in:)` で押す |
-| XCUITest のランナーが起動前に kill される・途中で打ち切られる | 同じ derivedData への xcodebuild の同時実行、または同じ Mac のほかのプロジェクトのビルドとテスト(load average が高い) | iOS のビルドとテストは同時に 1 つ。専用のシミュレータ(`IOS_DEST='platform=iOS Simulator,name=GilKaxa-test'`)を使い、負荷の低いときにフォアグラウンドで回す。並行して回すなら derivedData を分ける |
+| XCUITest のランナーが起動前に kill される・途中で打ち切られる | 同じ derivedData への xcodebuild の同時実行、または同じ Mac のほかのプロジェクトのビルドとテスト(load average が高い) | iOS のビルドとテストは同時に 1 つ。専用のシミュレータを ID で指定して(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`)使い、負荷の低いときにフォアグラウンドで回す。並行して回すなら derivedData を分ける |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members` はメモリのみ(storage に表が無い) | 未解決。起動後の同期で再取得する |
+| 既存のベクタに 1 件足しただけで Kotlin のテストが落ちる | 件数を固定で確かめるテストがある(`KeyHierarchyTest` の `item_aead`) | 既存のファイルに足さず、新しいベクタのファイルに置く(例: `key_rotation.json`) |
+| ベクタのスキーマを直したら差分が全行になる | `protocol/vectors/schema/vector-file.schema.json` は手書きの書式 | JSON として書き戻さない。変える kind の定義だけを文字列で差し替える |
+| ベクタの JSON が 64 KB を超えると JVM のテストがコンパイルできない(`UTF8 string too large`) | クラスファイルの文字列定数は UTF-8 で 65535 バイトまで | `shared/crypto/build.gradle.kts` の `generateVectorSources` が自動で分割する(手で分けない) |
+| 「包みが残っていない」ことの検査が空振りする | `store.ListKeyWraps` の引数は(メンバー, 保管庫)の順。逆に渡すと 0 件が返る | 引数の順を確かめる。0 件を期待するテストは、先に 1 件以上ある状態でも確かめる |
+| スキーマ版や規約バージョンを上げたら関係ないテストが落ちる | 固定値で確かめているテストがある(`store_test`・`restore_test`・`main_test`・各 `NewRouter(Deps{Proto: …})`) | 上げるときに一緒に直す |
+| `store.Clock` を `==` で比べると panic する | `ClockFunc`(関数の型)が入っていると、インターフェースの比較が実行時に落ちる | 時計は比べない(nil かどうかだけを見る) |
+| 配布するイメージに `GILKAXA_TEST_CLOCK=1` を付けると起動しない | 配布するバイナリには時計を進める口が無く、未知の `GILKAXA_` 変数として起動を拒む(意図どおり) | 時刻に依る結合は、タグ `gkxtest` で作ったバイナリで行う |
+| `server_secret` を戻さずに DB だけ復元すると、家族リカバリーが使えない | サーバーの断片は `server_secret` 由来の鍵で封じて DB に置く | バックアップ(`.tar.age`)から 4 つをまとめて戻す。セルフチェックの `family_recovery` が開けない件数を知らせる。戻せなければ各自が設定し直す |
+| Mac のリンクで `_sqlite3_load_extension` などが未定義になる | SQLDelight のネイティブドライバが、macOS の SDK の libsqlite3 に無い関数への参照を持つ(使わない) | Mac のターゲットは `DEAD_CODE_STRIPPING = YES`(ADR-021) |
+| iOS のビルドが libsodium の `.a` が無くて失敗する | 共通部に macosArm64 を足したので、iOS のビルドでも `macos-arm64-static` の libsodium が要る | `shared/crypto/native/build-libsodium.sh`(引数なしで 4 ターゲット) |
+| iOS と macOS のネイティブのテストが互いの後始末で落ちる | 同じ Gradle のビルドで両方のテストが走る | テスト用の後始末の Gradle タスクを 2 つのターゲットで共用しない |
+| macOS で Keychain の項目がログイン Keychain に入る | SecItem に `kSecUseDataProtectionKeychain` を付けていない | すべての SecItem の問い合わせに付ける(iOS は無視する。ADR-022)。`tools/check-keychain.sh`(`make ios-check`)が検査する |
+| 自分のコミットに、ほかの人の変更が紛れる(またはその逆) | 索引に載せた変更(`git mv` / `git add`)は、次に誰がコミットしても入る(同じ作業ツリーを複数のエージェントが使う) | コミットの前に `git diff --cached --stat` を見る |
+| シミュレータが見つからず `make ios-test` が始まらない | 新しい iOS のランタイムが入ると、`name=` の宛先は OS:latest を探して見つからない | 宛先は ID で指定する(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`) |
+| Chrome 拡張の入力がページで `ReferenceError` になる | `chrome.scripting.executeScript` は関数の本文だけを送る | `apps/extensions/chrome/fill.js` の関数は、外の名前(import・ファイルの上の定数)を参照しない |
+| Chrome 拡張の zip にファイルが入っていない | zip に入れるファイルは一覧で決めている | `apps/extensions/chrome/scripts/package.sh` の一覧に足す |
 
 ## 9. shared の規約
 
