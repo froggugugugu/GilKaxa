@@ -596,5 +596,116 @@ for v in docs["restore_acceptance"]["vectors"]:
     if got != v["expected"]:
         fail(f"{v['id']}: {got} != {v['expected']}")
 
+# vault_key_wrap_v2(共有の保管庫の鍵の包み。ADR-020)。生成器(PyNaCl)とは別経路 = libsodium 本体の crypto_box_open_easy
+def box_open(ct, nonce, pk, sk):
+    if len(ct) < 16:
+        return None
+    out = B(len(ct) - 16 or 1)
+    r = S.crypto_box_open_easy(out, ct, U64(len(ct)), nonce, pk, sk)
+    return out.raw[:len(ct) - 16] if r == 0 else None
+
+
+def vkwrap_open(wrapped, sender_pk, recipient_sk, vault_id, generation):
+    pt = box_open(wrapped[24:], wrapped[:24], sender_pk, recipient_sk) if len(wrapped) == 109 else None
+    if pt is None:
+        return None, "box_open_failed"
+    head = b"GKX-VKWRAP-v2" + H(vault_id.replace("-", "")) + generation.to_bytes(8, "big")
+    if len(pt) != 69 or not pt.startswith(head):
+        return None, "context_mismatch"
+    return pt[len(head):], None
+
+
+for v in docs["vault_key_wrap_v2"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "wrap":
+        spk, _ = box_kp(H(i["sender_seed_hex"]))
+        rpk, rsk = box_kp(H(i["recipient_seed_hex"]))
+        w = H(e["wrapped_vk_hex"])
+        vk, why = vkwrap_open(w, spk, rsk, i["vault_id"], i["key_generation"])
+        if (spk.hex(), rpk.hex()) != (e["sender_pk_hex"], e["recipient_pk_hex"]) or vk is None or vk.hex() != i["vault_key_hex"]:
+            fail(f"{v['id']}: 包みが開かない・鍵が違う({why})")
+        if w[:24].hex() != i["nonce_hex"] or len(w) != e["wrapped_length"] or base64.b64encode(w).decode() != e["wrapped_vk_b64"]:
+            fail(f"{v['id']}: ノンス・長さ・Base64")
+        if H(e["plaintext_hex"]) != b"GKX-VKWRAP-v2" + H(i["vault_id"].replace("-", "")) + i["key_generation"].to_bytes(8, "big") + H(i["vault_key_hex"]):
+            fail(f"{v['id']}: 平文の組み立て")
+    else:
+        _, rsk = box_kp(H(i["recipient_seed_hex"]))
+        vk, why = vkwrap_open(H(i["wrapped_vk_hex"]), H(i["sender_pk_hex"]), rsk, i["vault_id"], i["key_generation"])
+        if vk is not None or why != e["reason"]:
+            fail(f"{v['id']}: 開けてはいけない包みの結果が期待と違う({why})")
+
+# member_roster(名簿。管理者署名。ADR-020)。署名対象を生成器とは別に組み立てる
+for v in docs["member_roster"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "sign":
+        ms = sorted(i["members"], key=lambda m: m["member_id"])
+        if len({m["member_id"] for m in ms}) != len(ms):
+            fail(f"{v['id']}: member_id の重複")
+        msg = f"GKX-ROSTER-v1\n{i['server_id']}\n{i['version']}\n{len(ms)}"
+        for m in ms:
+            msg += f"\n{m['member_id']}\n{m['personal_pk_b64']}\n{m['status']}\n" + base64.b64encode(m["display_name"].encode()).decode()
+        pk = ed_pk(H(i["admin_sign_seed_hex"]))
+        if msg != e["message_utf8"] or msg.encode().hex() != e["message_hex"] or pk.hex() != e["admin_sign_pk_hex"]:
+            fail(f"{v['id']}: 署名対象または公開鍵の不一致")
+        if sign_verify(H(e["signature_hex"]), msg.encode(), pk) != e["signature_verifies"]:
+            fail(f"{v['id']}: 署名検証の結果が期待と違う")
+        if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+            fail(f"{v['id']}: signature_b64")
+    else:
+        if i["server_id"] != i["pinned_server_id"]:
+            got = {"action": "reject", "reason": "server_id_mismatch"}
+        elif not i["signature_verifies"]:
+            got = {"action": "reject", "reason": "bad_signature"}
+        elif i["version"] < i["accepted_version"]:
+            got = {"action": "reject", "reason": "roster_rollback"}
+        elif i["version"] > i["accepted_version"]:
+            got = {"action": "accept"}
+        else:
+            got = {"action": "unchanged"} if i["same_signature_as_accepted"] else {"action": "reject", "reason": "roster_version_reused"}
+        if got != e:
+            fail(f"{v['id']}: {got} != {e}")
+
+# key_rotation(鍵の世代。ADR-020 判断 4 / 5)。判定を生成器とは別の書き方でたどり直し、暗号は libsodium で開き直す
+for v in docs["key_rotation"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "server_write":
+        head, base = i["head_version"], i["base_version"]
+        missing = head == 0 and (i["delete"] or base != 0)
+        if missing:
+            got = {"status": 404, "code": "not_found"}
+        elif base != head:
+            got = {"status": 409, "code": "version_conflict"}
+        elif i["delete"] and i["head_deleted"]:
+            got = {"status": 404, "code": "not_found"}
+        elif not i["delete"] and i["key_generation"] != i["vault_generation"]:
+            got = {"status": 409, "code": "stale_key_generation", "key_generation": i["vault_generation"]}
+        else:
+            got = {"status": 200, "version": head + 1,
+                   "stored_key_generation": i["vault_generation"] if i["delete"] else i["key_generation"],
+                   "stored_resealed": (not i["delete"]) and i["resealed"]}
+    elif v["mode"] == "device_generation":
+        k, n = i["known_generation"], i["incoming_generation"]
+        got = {"action": "reject", "reason": "generation_rollback"} if n < k else ({"action": "unchanged"} if n == k else {"action": "accept"})
+    elif v["mode"] == "history":
+        vs = i["versions"]
+        if [x["version"] for x in vs] != list(range(1, len(vs) + 1)) or vs[0]["resealed"]:
+            fail(f"{v['id']}: 版の並びが 1 からの連番でない、または最初の版が封じ直し")
+        if any(a["key_generation"] > b["key_generation"] for a, b in zip(vs, vs[1:])) or vs[-1]["key_generation"] > i["vault_generation"]:
+            fail(f"{v['id']}: 世代が逆行している")
+        got = {"head_version": len(vs), "displayed_version": max(x["version"] for x in vs if not x["resealed"]),
+               "needs_reseal": vs[-1]["key_generation"] < i["vault_generation"] and not vs[-1]["deleted"]}
+    else:
+        blob = H(i["blob_hex"])
+        pt = aead_open(blob[24:], item_ad(i), blob[:24], H(i["vault_keys_hex"][str(i["open_key_generation"])]))
+        got = {"opens": pt is not None}
+        if pt is not None:
+            got["padded_plaintext_hex"] = pt.hex()
+        if (i["sealed_key_generation"] == i["open_key_generation"]) != got["opens"]:
+            fail(f"{v['id']}: 世代が同じときだけ開くはず")
+        if len({k for k in i["vault_keys_hex"].values()}) != len(i["vault_keys_hex"]):
+            fail(f"{v['id']}: 世代ごとの鍵が同じ")
+    if got != e:
+        fail(f"{v['id']}: {got} != {e}")
+
 print("FAILED" if errors else "ALL OK", len(errors))
 sys.exit(1 if errors else 0)

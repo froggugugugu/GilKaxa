@@ -1680,6 +1680,414 @@ def gen_passkey(out):
           "`mode: verify` の `signature_hex` は負例で DER でない値も入る。")
 
 
+# ---------------------------------------------------------------- vault_key_wrap_v2(ADR-020 判断 1)
+
+VKWRAP_PREFIX = b"GKX-VKWRAP-v2"
+VKWRAP_PT_LEN = len(VKWRAP_PREFIX) + 16 + 8 + 32          # 69
+VKWRAP_LEN = 24 + VKWRAP_PT_LEN + 16                      # 109
+
+
+def vkwrap_plaintext(vault_id: str, generation: int, vk: bytes, prefix: bytes = VKWRAP_PREFIX) -> bytes:
+    return prefix + uuid_bytes(vault_id) + generation.to_bytes(8, "big") + vk
+
+
+def vkwrap_open(wrapped: bytes, sender_pk: bytes, recipient_sk: bytes, vault_id: str, generation: int):
+    """端末の開き方。戻り値は (VK または None, 理由)。"""
+    if len(wrapped) != VKWRAP_LEN:
+        return None, "box_open_failed"
+    try:
+        pt = nb.crypto_box_open(wrapped[24:], wrapped[:24], sender_pk, recipient_sk)
+    except Exception:
+        return None, "box_open_failed"
+    head = VKWRAP_PREFIX + uuid_bytes(vault_id) + generation.to_bytes(8, "big")
+    if len(pt) != VKWRAP_PT_LEN or pt[:len(head)] != head:
+        return None, "context_mismatch"
+    return pt[len(head):], None
+
+
+def gen_vault_key_wrap_v2(out):
+    vs = []
+    src = "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy"
+    owner_seed = det("vkwrap:owner-seed", 32)
+    member_seed = det("vkwrap:member-seed", 32)
+    opk, osk = box_keypair(owner_seed)
+    mpk, msk = box_keypair(member_seed)
+    owner_id = uuid("vkwrap:owner")
+    vault = uuid("vkwrap:vault-A")
+
+    def wrap(vid, desc, sender_seed, recipient_seed, vault_id, gen, vk_label):
+        spk, ssk = box_keypair(sender_seed)
+        rpk, rsk = box_keypair(recipient_seed)
+        vk = det(vk_label, 32)
+        nonce = det(vid + ":nonce", 24)
+        pt = vkwrap_plaintext(vault_id, gen, vk)
+        wrapped = nonce + nb.crypto_box(pt, nonce, rpk, ssk)
+        assert len(pt) == VKWRAP_PT_LEN and len(wrapped) == VKWRAP_LEN
+        got, why = vkwrap_open(wrapped, spk, rsk, vault_id, gen)
+        assert got == vk and why is None
+        v = {"id": vid, "mode": "wrap", "description": desc, "source": src,
+             "input": {"sender_seed_hex": sender_seed.hex(), "recipient_seed_hex": recipient_seed.hex(), "wrapped_by": owner_id,
+                       "vault_id": vault_id, "key_generation": gen, "vault_key_hex": vk.hex(), "nonce_hex": nonce.hex()},
+             "expected": {"sender_pk_hex": spk.hex(), "recipient_pk_hex": rpk.hex(), "plaintext_hex": pt.hex(),
+                          "wrapped_vk_hex": wrapped.hex(), "wrapped_vk_b64": b64(wrapped), "wrapped_length": len(wrapped)}}
+        vs.append(v)
+        return v
+
+    w1 = wrap("vkwrap-owner-self", "持ち主が自分宛てに包む(保管庫の作成。送り主 = 宛先)", owner_seed, owner_seed, vault, 1, "vkwrap:vk-A-1")
+    w2 = wrap("vkwrap-owner-to-member", "持ち主がメンバー宛てに包む(メンバーの追加。世代 1)", owner_seed, member_seed, vault, 1, "vkwrap:vk-A-1")
+    wrap("vkwrap-generation-2", "作り直しの後の世代 2(鍵が変わる)", owner_seed, member_seed, vault, 2, "vkwrap:vk-A-2")
+    wrap("vkwrap-large-generation", "大きな世代(u64 ビッグエンディアンの固定幅)", owner_seed, member_seed, vault, 4294967297, "vkwrap:vk-A-big")
+
+    wrapped2 = bytes.fromhex(w2["expected"]["wrapped_vk_hex"])
+    base = {"wrapped_vk_hex": wrapped2.hex(), "recipient_seed_hex": member_seed.hex(), "sender_pk_hex": opk.hex(),
+            "vault_id": vault, "key_generation": 1}
+
+    def neg(vid, desc, reason, **kw):
+        i = dict(base)
+        i.update(kw)
+        _, rsk = box_keypair(bytes.fromhex(i["recipient_seed_hex"]))
+        got, why = vkwrap_open(bytes.fromhex(i["wrapped_vk_hex"]), bytes.fromhex(i["sender_pk_hex"]), rsk, i["vault_id"], i["key_generation"])
+        assert got is None and why == reason, (vid, why)
+        vs.append({"id": vid, "mode": "open_fails", "description": desc, "source": src + "。負例", "input": i,
+                   "expected": {"opens": False, "reason": reason}})
+
+    neg("neg-vkwrap-other-vault", "同じメンバー宛ての包みを、別の保管庫の包みとして渡す(保管庫の入れ替え)。箱は開くが文脈が合わない",
+        "context_mismatch", vault_id=uuid("vkwrap:vault-B"))
+    neg("neg-vkwrap-other-generation", "世代 1 の包みを世代 2 として渡す(世代の入れ替え)", "context_mismatch", key_generation=2)
+    spk_x, ssk_x = box_keypair(det("vkwrap:server-made-seed", 32))
+    neg("neg-vkwrap-claimed-other-sender", "送り主を別のメンバーと偽る(wrapped_by の書き換え)。その人の公開鍵では開かない",
+        "box_open_failed", sender_pk_hex=spk_x.hex())
+    forged_nonce = det("neg-vkwrap-forged:nonce", 24)
+    forged = forged_nonce + nb.crypto_box(vkwrap_plaintext(vault, 1, det("vkwrap:attacker-vk", 32)), forged_nonce, mpk, ssk_x)
+    neg("neg-vkwrap-forged-by-server", "サーバーが自分の鍵で作った包みを持ち主のものとして差し込む(攻撃者の知る VK を使わせる)",
+        "box_open_failed", wrapped_vk_hex=forged.hex())
+    neg("neg-vkwrap-wrong-recipient", "別のメンバー宛ての包みを開こうとする", "box_open_failed",
+        recipient_seed_hex=det("vkwrap:other-member-seed", 32).hex())
+    t = bytearray(wrapped2)
+    t[-1] ^= 1
+    neg("neg-vkwrap-tag-flipped", "末尾 1 ビットを反転した", "box_open_failed", wrapped_vk_hex=bytes(t).hex())
+    t = bytearray(wrapped2)
+    t[0] ^= 1
+    neg("neg-vkwrap-nonce-flipped", "ノンスの先頭 1 ビットを反転した", "box_open_failed", wrapped_vk_hex=bytes(t).hex())
+    n3 = det("neg-vkwrap-prefix:nonce", 24)
+    other_prefix = n3 + nb.crypto_box(vkwrap_plaintext(vault, 1, det("vkwrap:vk-A-1", 32), b"GKX-FRSHARE-v"), n3, mpk, osk)
+    assert len(other_prefix) == VKWRAP_LEN
+    neg("neg-vkwrap-other-prefix", "同じ送り主・宛先・長さで、接頭辞だけが違う平文(別の用途の包みの流用)", "context_mismatch",
+        wrapped_vk_hex=other_prefix.hex())
+    n4 = det("neg-vkwrap-bare:nonce", 24)
+    bare = n4 + nb.crypto_box(det("vkwrap:vk-A-1", 32), n4, mpk, osk)
+    neg("neg-vkwrap-bare-key", "文脈なしで VK だけを箱に入れた包み(長さが違う)", "box_open_failed", wrapped_vk_hex=bare.hex())
+    sealed = seal_deterministic(det("vkwrap:vk-A-1", 32), mpk, det("neg-vkwrap-sealed:eph", 32))
+    neg("neg-vkwrap-m1-sealed", "M1 の匿名の包み(crypto_box_seal、80 バイト)を共有の包みとして渡す", "box_open_failed", wrapped_vk_hex=sealed.hex())
+
+    write(out, "vault_key_wrap_v2.json", "vault_key_wrap_v2",
+          "共有の保管庫の鍵の包み(ADR-020)。wrapped_vk = nonce(24) ‖ crypto_box(平文, nonce, 宛先の personal_pk, 送り主の personal_sk)。"
+          "平文 = \"GKX-VKWRAP-v2\" ‖ vault_id(16B) ‖ key_generation(u64 BE) ‖ VK(32B)= 69 バイト。全体は 109 バイト。",
+          ["docs/adr/ADR_020_vault-sharing.md 判断 1", "protocol/openapi.yaml VaultKeyWrap", "libsodium crypto_box_easy"], vs,
+          ENC_COMMON + " `wrap` は入力から wrapped_vk を再計算できる(ノンスは入力の固定値。本番はランダム)。`sender_seed_hex` / `recipient_seed_hex` は "
+          "crypto_box_seed_keypair の種。`wrapped_by` は送り主のメンバー ID(API の項目。暗号の入力ではない)。"
+          "`open_fails` は、宛先の秘密鍵・送り主とされる公開鍵(`sender_pk_hex`)・期待する保管庫 ID と世代で開こうとして失敗すること。"
+          "`reason` は `box_open_failed`(長さが 109 でない、または箱が開かない)か `context_mismatch`(箱は開くが、接頭辞・保管庫 ID・世代が期待と違う)。")
+
+
+# ---------------------------------------------------------------- member_roster(ADR-020 判断 3)
+
+ROSTER_STATUSES = ("active", "disabled")
+
+
+def roster_message(server_id: str, version: int, members: list) -> str:
+    """名簿の署名対象。メンバーは member_id の昇順に並べ直す(入力の順序によらない)。"""
+    ms = sorted(members, key=lambda m: m["member_id"])
+    lines = ["GKX-ROSTER-v1", server_id, str(version), str(len(ms))]
+    for m in ms:
+        assert m["status"] in ROSTER_STATUSES
+        lines += [m["member_id"], m["personal_pk_b64"], m["status"], b64(m["display_name"].encode("utf-8"))]
+    return "\n".join(lines)
+
+
+def roster_expected(i, sig: bytes, verifies: bool):
+    msg = roster_message(i["server_id"], i["version"], i["members"])
+    pk, _ = ed_keypair(bytes.fromhex(i["admin_sign_seed_hex"]))
+    return {"message_utf8": msg, "message_hex": msg.encode("utf-8").hex(), "admin_sign_pk_hex": pk.hex(),
+            "signature_hex": sig.hex(), "signature_b64": b64(sig), "signature_verifies": verifies}
+
+
+def roster_decide(i):
+    """端末の受け入れ判定(検査の順)。"""
+    if i["server_id"] != i["pinned_server_id"]:
+        return "reject", "server_id_mismatch"
+    if not i["signature_verifies"]:
+        return "reject", "bad_signature"
+    if i["version"] < i["accepted_version"]:
+        return "reject", "roster_rollback"
+    if i["version"] == i["accepted_version"]:
+        if i["same_signature_as_accepted"]:
+            return "unchanged", None
+        return "reject", "roster_version_reused"
+    return "accept", None
+
+
+def gen_member_roster(out):
+    vs = []
+    src = "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)"
+    admin_seed = det("roster:admin-sign-seed", 32)
+    apk, ask = ed_keypair(admin_seed)
+    server_id = det("roster:server-id", 16).hex()
+
+    def member(label, name, status="active"):
+        return {"member_id": uuid("roster:" + label), "personal_pk_b64": b64(box_keypair(det(f"roster:{label}:personal-seed", 32))[0]),
+                "display_name": name, "status": status}
+
+    admin, hanako, taro, jiro = member("admin", "管理者"), member("hanako", "花子"), member("taro", "Taro"), member("jiro", "次郎\n(改行と \"引用符\")")
+
+    def pos(vid, desc, version, members):
+        i = {"server_id": server_id, "version": version, "members": members, "admin_sign_seed_hex": admin_seed.hex()}
+        msg = roster_message(server_id, version, members).encode("utf-8")
+        sig = ed_sign(msg, ask)
+        assert ed_verify(sig, msg, apk)
+        v = {"id": vid, "mode": "sign", "description": desc, "source": src, "input": i, "expected": roster_expected(i, sig, True)}
+        vs.append(v)
+        return v
+
+    pos("roster-admin-only", "導入直後(管理者 1 人だけ。管理者自身の公開鍵も名簿で確かめる)", 1, [admin])
+    three = sorted([admin, hanako, taro], key=lambda m: m["member_id"])
+    p3 = pos("roster-three-members", "3 人(member_id の昇順)", 2, three)
+    pos("roster-unsorted-input", "入力の順序が昇順でなくても、署名対象は昇順に並べ直す(上と同じ署名対象・同じ署名)", 2, list(reversed(three)))
+    assert vs[-1]["expected"]["signature_hex"] == p3["expected"]["signature_hex"]
+    pos("roster-disabled-and-odd-name", "家族から外した人(disabled)と、改行・引用符を含む表示名(表示名は Base64 にして連結する)", 3,
+        sorted([admin, hanako, dict(taro, status="disabled"), jiro], key=lambda m: m["member_id"]))
+    pos("roster-large-version", "大きな版(10 進の文字列)", 4294967297, three)
+
+    base = p3["input"]
+    sig0 = bytes.fromhex(p3["expected"]["signature_hex"])
+    msg0 = p3["expected"]["message_utf8"].encode("utf-8")
+
+    def mut_members(f):
+        ms = [dict(m) for m in base["members"]]
+        return f(ms)
+
+    def swap_names(ms):
+        ms[0]["display_name"], ms[1]["display_name"] = ms[1]["display_name"], ms[0]["display_name"]
+        return ms
+
+    def set_field(idx, key, value):
+        def f(ms):
+            ms[idx][key] = value
+            return ms
+        return f
+    other_pk = b64(box_keypair(det("roster:attacker:personal-seed", 32))[0])
+    negs = [
+        ("neg-roster-names-swapped", "2 人の表示名を入れ替えた(画面で選んだ人と鍵の持ち主が食い違う)", {"members": mut_members(swap_names)}),
+        ("neg-roster-status-reenabled", "外した人を有効に戻した", None),
+        ("neg-roster-pk-replaced", "公開鍵をすり替えた", {"members": mut_members(set_field(1, "personal_pk_b64", other_pk))}),
+        ("neg-roster-member-added", "署名に無いメンバーを足した", {"members": sorted(base["members"] + [member("intruder", "侵入者")], key=lambda m: m["member_id"])}),
+        ("neg-roster-member-dropped", "メンバーを 1 人落とした", {"members": base["members"][:-1]}),
+        ("neg-roster-version-bumped", "古い名簿の版だけを大きくした(外す前の名簿を新しいものとして見せ直す)", {"version": base["version"] + 5}),
+        ("neg-roster-other-server", "別のサーバーの名簿を持ち込んだ", {"server_id": det("roster:other-server-id", 16).hex()}),
+    ]
+    for vid, desc, kw in negs:
+        i = dict(base)
+        s0 = sig0
+        if vid == "neg-roster-status-reenabled":
+            dis = vs[3]
+            i = dict(dis["input"])
+            i["members"] = [dict(m, status="active") for m in i["members"]]
+            s0 = bytes.fromhex(dis["expected"]["signature_hex"])
+        else:
+            i.update(kw)
+        assert not ed_verify(s0, roster_message(i["server_id"], i["version"], i["members"]).encode("utf-8"), apk)
+        vs.append({"id": vid, "mode": "sign", "description": desc + "。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+                   "source": src + "。負例", "input": i, "expected": roster_expected(i, s0, False)})
+    bad = bytes([sig0[0] ^ 1]) + sig0[1:]
+    assert not ed_verify(bad, msg0, apk)
+    vs.append({"id": "neg-roster-sig-bitflip", "mode": "sign", "description": "署名の 1 ビットだけを変えた", "source": src + "。負例",
+               "input": base, "expected": roster_expected(base, bad, False)})
+    _, sk_x = ed_keypair(det("roster:not-admin-seed", 32))
+    sig_x = ed_sign(msg0, sk_x)
+    assert not ed_verify(sig_x, msg0, apk)
+    vs.append({"id": "neg-roster-wrong-key", "mode": "sign", "description": "管理者署名鍵ではない鍵(サーバーが作った鍵)で署名した",
+               "source": src + "。負例", "input": base, "expected": roster_expected(base, sig_x, False)})
+    unsorted_msg = "\n".join(msg0.decode("utf-8").split("\n")[:4] + sum([msg0.decode("utf-8").split("\n")[4 + 4 * k:8 + 4 * k] for k in (2, 1, 0)], []))
+    sig_u = ed_sign(unsorted_msg.encode("utf-8"), ask)
+    assert unsorted_msg != msg0.decode("utf-8") and not ed_verify(sig_u, msg0, apk)
+    vs.append({"id": "neg-roster-signed-unsorted", "mode": "sign", "description": "管理者鍵で、メンバーを昇順に並べずに作った署名対象に署名した値は検証に失敗する(並べ方は 1 通り)",
+               "source": src + "。負例", "input": base, "expected": roster_expected(base, sig_u, False)})
+    for vid, prefix, desc in [("neg-roster-signed-as-approve", "GKX-APPROVE-v1", "承認の接頭辞"),
+                              ("neg-roster-signed-as-restore", "GKX-RESTORE-v1", "復元の宣言の接頭辞")]:
+        other = (prefix + msg0.decode("utf-8")[len("GKX-ROSTER-v1"):]).encode("utf-8")
+        sig_o = ed_sign(other, ask)
+        assert not ed_verify(sig_o, msg0, apk)
+        vs.append({"id": vid, "mode": "sign", "description": f"管理者鍵で、接頭辞だけが違う署名対象({desc})に署名した値は名簿としては検証に失敗する(署名の用途分離)",
+                   "source": src + "。負例", "input": base, "expected": roster_expected(base, sig_o, False)})
+
+    other_server = det("roster:other-server-id", 16).hex()
+    cases = [
+        ("accept-first", "まだ名簿を受け入れていない端末(受け入れ済みの版 0)が版 1 を受ける", server_id, 1, 0, True, False),
+        ("accept-newer", "受け入れ済みより大きい版", server_id, 5, 4, True, False),
+        ("accept-skip", "版が飛んでいても、大きければ受け入れる", server_id, 9, 4, True, False),
+        ("unchanged-same", "同じ版・同じ署名(読み直し)は何も変えない", server_id, 4, 4, True, True),
+        ("reject-rollback", "受け入れ済みより小さい版(サーバーが外す前の名簿を見せ直す)", server_id, 3, 4, True, False),
+        ("reject-version-reused", "同じ版で署名が違う(同じ版の別の名簿)", server_id, 4, 4, True, False),
+        ("reject-bad-signature", "署名が検証できない(版が大きくても受け入れない)", server_id, 5, 4, False, False),
+        ("reject-server-id", "端末が固定している server_id と違う(署名や版より先に見る)", other_server, 5, 4, True, False),
+        ("reject-bad-signature-before-rollback", "署名が検証できず、版も小さい(理由は署名)", server_id, 3, 4, False, False),
+    ]
+    for vid, desc, sid, ver, acc, ok, same in cases:
+        i = {"pinned_server_id": server_id, "server_id": sid, "version": ver, "accepted_version": acc,
+             "signature_verifies": ok, "same_signature_as_accepted": same}
+        action, reason = roster_decide(i)
+        e = {"action": action}
+        if reason:
+            e["reason"] = reason
+        vs.append({"id": vid, "mode": "acceptance", "description": desc, "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+                   "input": i, "expected": e})
+
+    write(out, "member_roster.json", "member_roster",
+          "メンバーの名簿(ADR-020)。管理者署名鍵が、全メンバーの member_id・personal_pk・状態・表示名と、名簿の版・server_id を束縛する。"
+          "端末は固定済みの管理者署名公開鍵で検証し、受け入れた版より小さい版を拒む。",
+          ["docs/adr/ADR_020_vault-sharing.md 判断 3", "protocol/openapi.yaml Roster / getMembers / putRoster"], vs,
+          ENC_COMMON + " `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-ROSTER-v1`、server_id、version(10 進)、人数(10 進)、"
+          "続けてメンバーごとに 4 行(member_id、personal_pk の Base64、status、表示名の UTF-8 の Base64)。メンバーは member_id の昇順"
+          "(入力の順序によらず並べ直す)。status は `active` / `disabled`(承認待ちの人は名簿に入れない)。"
+          "`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。")
+
+
+# ---------------------------------------------------------------- key_rotation(鍵の世代。ADR-020 判断 4 / 5)
+
+
+def rotation_server_write(i):
+    """サーバーの書き込みの判定(権限は別。version_sequence と同じ順のあとに世代を見る)。"""
+    head = i["head_version"]
+    if i["delete"]:
+        if head == 0:
+            return {"status": 404, "code": "not_found"}
+        if i["base_version"] != head:
+            return {"status": 409, "code": "version_conflict"}
+        if i["head_deleted"]:
+            return {"status": 404, "code": "not_found"}
+        # 削除は暗号文を持たないので世代を確かめない。版には保管庫の今の世代を入れる
+        return {"status": 200, "version": head + 1, "stored_key_generation": i["vault_generation"], "stored_resealed": False}
+    if head == 0 and i["base_version"] != 0:
+        return {"status": 404, "code": "not_found"}
+    if i["base_version"] != head:
+        return {"status": 409, "code": "version_conflict"}
+    if i["key_generation"] != i["vault_generation"]:
+        return {"status": 409, "code": "stale_key_generation", "key_generation": i["vault_generation"]}
+    return {"status": 200, "version": head + 1, "stored_key_generation": i["key_generation"], "stored_resealed": i["resealed"]}
+
+
+def rotation_device_generation(i):
+    """端末が同期で受けた保管庫の世代の受け入れ。"""
+    if i["incoming_generation"] < i["known_generation"]:
+        return {"action": "reject", "reason": "generation_rollback"}
+    if i["incoming_generation"] == i["known_generation"]:
+        return {"action": "unchanged"}
+    return {"action": "accept"}
+
+
+def rotation_history(i):
+    """封じ直しの版の扱い: 更新者・更新日時は封じ直しでない最新の版から取る。封じ直しが要るのは、最新の版の世代が古いとき。"""
+    vs = i["versions"]
+    head = vs[-1]
+    edits = [v for v in vs if not v["resealed"]]
+    return {
+        "head_version": head["version"],
+        "displayed_version": edits[-1]["version"],
+        "needs_reseal": (not head["deleted"]) and head["key_generation"] < i["vault_generation"],
+    }
+
+
+def gen_key_rotation(out):
+    vs = []
+    src_w = "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代"
+    w_cases = [
+        ("write-current-generation", "今の世代で封じた更新は受け入れる", 3, False, 3, 2, 2, False, False),
+        ("write-create-current-generation", "今の世代で封じた新規作成", 0, False, 0, 2, 2, False, False),
+        ("write-old-generation", "古い世代で封じた書き込み(作り直しを知らない端末)は 409。本文に今の世代", 3, False, 3, 2, 1, False, False),
+        ("write-create-old-generation", "古い世代で封じた新規作成も 409", 0, False, 0, 2, 1, False, False),
+        ("write-future-generation", "保管庫より先の世代は 409(サーバーがまだ知らない世代)", 3, False, 3, 2, 3, False, False),
+        ("write-default-generation-after-rotation", "世代を省いた書き込み(M1 の形。1 とみなす)は、作り直した後は 409", 3, False, 3, 2, 1, False, False),
+        ("write-version-conflict-before-generation", "版も世代も古いときは、版の食い違い(最新版つきの 409)を先に返す", 3, False, 2, 2, 1, False, False),
+        ("write-missing-before-generation", "無いアイテムへの更新は、世代が古くても 404", 0, False, 2, 2, 1, False, False),
+        ("write-reseal", "封じ直し(中身は同じ。新しい世代・印つき)は新しい版になる", 3, False, 3, 2, 2, True, False),
+        ("write-reseal-conflict", "封じ直しが版の食い違いになったら 409(端末はその版をあきらめて次の機会に回す)", 4, False, 3, 2, 2, True, False),
+        ("write-reseal-old-generation", "封じ直しの途中でさらに作り直されたら 409(今の世代で作り直す)", 3, False, 3, 3, 2, True, False),
+        ("delete-ignores-generation", "削除は世代を問わない。版には保管庫の今の世代が入る", 3, False, 3, 2, 1, False, True),
+        ("delete-version-conflict", "削除でも版の食い違いは 409", 3, False, 2, 2, 2, False, True),
+        ("delete-already-deleted", "削除済みの削除は 404", 3, True, 3, 2, 2, False, True),
+        ("write-restore-after-delete", "tombstone への書き込み(復活)も今の世代が要る", 3, True, 3, 2, 2, False, False),
+    ]
+    for vid, desc, head, head_del, base, vgen, kgen, resealed, delete in w_cases:
+        i = {"head_version": head, "head_deleted": head_del, "base_version": base, "vault_generation": vgen,
+             "key_generation": kgen, "resealed": resealed, "delete": delete}
+        vs.append({"id": vid, "mode": "server_write", "description": desc, "source": src_w, "input": i, "expected": rotation_server_write(i)})
+
+    src_d = "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)"
+    for vid, desc, known, incoming in [
+        ("generation-first", "初めて受ける保管庫(受け入れ済みの世代 0)", 0, 1),
+        ("generation-same", "同じ世代(読み直し・作り直し待ちの印だけの変更)", 2, 2),
+        ("generation-next", "作り直し(+1)", 2, 3),
+        ("generation-skip", "しばらく同期していない端末(複数回の作り直し)", 2, 5),
+        ("generation-rollback", "受け入れ済みより小さい世代(サーバーが古い世代を見せ直す)は拒む", 3, 2),
+        ("generation-rollback-to-first", "世代 1 への逆行", 2, 1),
+    ]:
+        i = {"known_generation": known, "incoming_generation": incoming}
+        vs.append({"id": vid, "mode": "device_generation", "description": desc, "source": src_d, "input": i, "expected": rotation_device_generation(i)})
+
+    src_h = "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)"
+
+    def ver(n, gen, resealed=False, deleted=False):
+        return {"version": n, "key_generation": gen, "resealed": resealed, "deleted": deleted}
+
+    for vid, desc, vgen, versions in [
+        ("history-no-rotation", "作り直しなし", 1, [ver(1, 1), ver(2, 1)]),
+        ("history-needs-reseal", "作り直した後、まだ封じ直していない(最新の版が古い世代)", 2, [ver(1, 1), ver(2, 1)]),
+        ("history-resealed", "封じ直した後: 表示する更新者・更新日時は版 2(封じ直しの版 3 ではない)", 2, [ver(1, 1), ver(2, 1), ver(3, 2, True)]),
+        ("history-edit-after-reseal", "封じ直しの後の編集は編集として数える", 2, [ver(1, 1), ver(2, 2, True), ver(3, 2)]),
+        ("history-edit-instead-of-reseal", "封じ直す前に編集された(新しい世代で書かれるので封じ直しは要らない)", 2, [ver(1, 1), ver(2, 2)]),
+        ("history-resealed-twice", "2 回の作り直しで 2 回封じ直された: 表示は版 1 のまま", 3, [ver(1, 1), ver(2, 2, True), ver(3, 3, True)]),
+        ("history-second-rotation", "封じ直しの後にもう一度作り直された: また封じ直しが要る", 3, [ver(1, 1), ver(2, 2, True)]),
+        ("history-deleted", "削除済み(tombstone)は封じ直さない", 2, [ver(1, 1), ver(2, 1, False, True)]),
+    ]:
+        i = {"vault_generation": vgen, "versions": versions}
+        vs.append({"id": vid, "mode": "history", "description": desc, "source": src_h, "input": i, "expected": rotation_history(i)})
+
+    # 世代が違えば鍵が違う: 別の世代の鍵では開けない(AD は item_aead と同じで、世代を含まない)
+    vault_id, item_id = uuid("rotation-vault"), uuid("rotation-item")
+    keys = {g: det(f"rotation-vk-gen{g}", 32) for g in (1, 2, 3)}
+    src_o = "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*"
+    for vid, desc, sealed_gen, open_gen, version in [
+        ("open-same-generation-1", "世代 1 で封じた版を世代 1 の鍵で開く", 1, 1, 4),
+        ("open-same-generation-2", "世代 2 で封じ直した版を世代 2 の鍵で開く", 2, 2, 5),
+        ("open-old-version-with-new-key", "世代 1 の版(履歴)は世代 2 の鍵では開けない(古い世代の鍵を持ち続ける理由)", 1, 2, 4),
+        ("open-new-version-with-old-key", "世代 2 の版は世代 1 の鍵では開けない(外された人が古い鍵で読めない)", 2, 1, 5),
+        ("open-server-lies-about-generation", "サーバーが版の世代を偽っても(世代 3 と言う)、開けないだけで別の内容にはならない", 2, 3, 5),
+    ]:
+        nonce = det(f"{vid}:nonce", 24)
+        padded = nb.sodium_pad('{"t":"login","n":"rotation"}'.encode("utf-8"), 32)
+        ad = item_ad(vault_id, item_id, version, 1)
+        blob = nonce + aead_enc(padded, ad, nonce, keys[sealed_gen])
+        got = aead_dec(blob[24:], ad, nonce, keys[open_gen])
+        assert (got == padded) == (sealed_gen == open_gen)
+        i = {"vault_id": vault_id, "item_id": item_id, "version": version, "schema_ver": 1,
+             "sealed_key_generation": sealed_gen, "open_key_generation": open_gen,
+             "vault_keys_hex": {str(g): k.hex() for g, k in keys.items()}, "blob_hex": blob.hex()}
+        e = {"opens": got is not None}
+        if got is not None:
+            e["padded_plaintext_hex"] = got.hex()
+        vs.append({"id": vid, "mode": "open", "description": desc, "source": src_o, "input": i, "expected": e})
+
+    write(out, "key_rotation.json", "key_rotation",
+          "保管庫の鍵の世代(ADR-020 判断 4 / 5)。サーバーの書き込みの判定(世代の食い違いは 409 stale_key_generation)、"
+          "端末の世代の受け入れ(逆行を拒む)、封じ直しの版の扱い、世代の違う鍵で開けないこと。",
+          ["docs/adr/ADR_020_vault-sharing.md 判断 4 / 5", "protocol/openapi.yaml putItem / deleteItem / rotateVaultKey"], vs,
+          ENC_COMMON + " `server_write` は権限(403)を通った後のサーバーの判定で、順は 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。"
+          "`head_version` 0 はアイテムが無いこと。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。"
+          "`device_generation` の `known_generation` は端末が受け入れ済みの世代(無ければ 0)。"
+          "`history` の `versions` は版の昇順で、`displayed_version` は更新者・更新日時の表示に使う版(封じ直しでない最新の版)。"
+          "`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。")
+
+
 def main():
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
@@ -1701,6 +2109,9 @@ def main():
     gen_restore_acceptance(out)
     gen_totp(out)
     gen_passkey(out)
+    gen_vault_key_wrap_v2(out)
+    gen_member_roster(out)
+    gen_key_rotation(out)
 
 
 if __name__ == "__main__":

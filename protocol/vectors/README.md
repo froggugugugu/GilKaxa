@@ -25,6 +25,9 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `restore_acceptance.json` | `restore_id` と宣言に対する端末の判定(通常 / 確認待ち / 拒否 / 受け入れ。18 件) | Kotlin(同期エンジン) |
 | `totp.json` | TOTP(RFC 6238 付録 B の 18 件)と HOTP(RFC 4226 付録 D の 10 件)、境界 7 件(時刻 0・周期の切り替わり・60 秒周期・7 桁・先頭が 0)。HMAC は OS 標準(ADR-005) | Kotlin |
 | `passkey.json` | パスキー(WebAuthn。ADR-019)。登録の authenticatorData・COSE 公開鍵・attestationObject(3 件)、利用の署名対象と ES256 の署名(2 件)、署名の検証(正例 3 = RFC 6979 付録 A.2.5 の 2 件を含む + 負例 6)、保存しない鍵(6 件)。署名は OS 標準(ADR-005) | Kotlin |
+| `vault_key_wrap_v2.json` | 共有の保管庫の鍵の包み(ADR-020)。送り主つき・文脈つきの `crypto_box`(正例 4 + 負例 10: 別の保管庫・別の世代・送り主の偽り・サーバーが作った包み・別の宛先・改ざん・別の接頭辞・文脈なし・M1 の匿名の包み) | Kotlin |
+| `member_roster.json` | メンバーの名簿(ADR-020)。管理者署名の署名対象(正例 5 + 負例 12: 表示名の入れ替え・状態・公開鍵・人数・版・server_id の改ざん、別の鍵、並べ方、別の接頭辞)と、端末の受け入れ判定(9 件) | Kotlin: 署名・検証 |
+| `key_rotation.json` | 保管庫の鍵の世代(ADR-020)。サーバーの書き込みの判定(15 件: 世代の食い違いは 409 `stale_key_generation`。版の食い違いが先)、端末の世代の受け入れ(6 件: 逆行を拒む)、封じ直しの版の扱い(8 件)、世代の違う鍵で開けないこと(正例 2 + 負例 3) | 両側(サーバーは `server_write`) |
 | `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
 
 ## 形式
@@ -57,6 +60,10 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 - **approve_signature**: 署名対象は `"GKX-APPROVE-v1\n" ‖ member_id(ASCII) ‖ "\n" ‖ personal_pk(生 32 バイト)`(`message_hex` と一致すること。生バイトを含むので UTF-8 文字列では持たない)。`admin_sign_seed_hex` の Ed25519 鍵で署名して `signature_hex` と一致し(正例)、`signature_verifies` どおりに検証が通る / 失敗すること。
 - **restore_declaration**: 署名対象は `"GKX-RESTORE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq ‖ "\n" ‖ declared_at`(UTF-8、ID は 16 進 32 文字の文字列のまま、整数は 10 進、末尾改行なし)で、`message_utf8` と一致すること。`admin_sign_seed_hex` の Ed25519 鍵で署名して `signature_hex` と一致し(正例)、`signature_verifies` どおりに検証が通る / 失敗すること。`confirm_code` は `SHA-256("GKX-RESTORE-CODE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq)` の先頭 10 バイトを Crockford Base32(大文字 16 文字)にして 4 文字ごとにハイフンで区切った値(サーバーの `gilkaxad restore` と管理者の端末が同じ値を出す)。
 - **restore_acceptance**: `server.restore_id == local.restore_id` なら、`head_seq >= max(cursor, restore_head_seq)` で `proceed`、小さければ `reject`(`head_seq_regress`。宣言があっても同じ)。違うとき、宣言が無ければ `pending`。宣言があれば次の順に検査し、最初に外れた理由で `reject`: `server_id_mismatch` → `restore_id_mismatch`(宣言とサーバーの提示)→ `bad_signature` → `declaration_replayed`(`declared_at <= declared_at_floor`)→ `declared_at_in_future`(`declared_at > now + 86400`)→ `older_than_declared`(`server.head_seq < declaration.head_seq`)。すべて通れば `accept` で、`cut_seq` は `base_restore_id == local.restore_id` なら宣言の `head_seq`、違えば 0、`new_cursor = min(cursor, cut_seq)`。
+- **vault_key_wrap_v2(`wrap`)**: `sender_seed_hex` / `recipient_seed_hex` から `crypto_box_seed_keypair` で鍵を作り、平文 `"GKX-VKWRAP-v2" ‖ vault_id(16B) ‖ key_generation(u64 ビッグエンディアン) ‖ VK(32B)`(69 バイト。`plaintext_hex`)を `nonce_hex` と `crypto_box_easy(平文, nonce, 宛先の公開鍵, 送り主の秘密鍵)` で封じ、`nonce ‖ 箱` が `wrapped_vk_hex`(109 バイト)と一致すること。開く側は `crypto_box_open_easy(箱, nonce, 送り主の公開鍵, 宛先の秘密鍵)` の後、接頭辞・保管庫 ID・世代が期待どおりであることを確かめてから末尾 32 バイトを VK として使う。送り主の公開鍵は、名簿(`member_roster`)で確かめた `wrapped_by` のメンバーのものを使う。`open_fails` は `reason` どおりに失敗すること(`box_open_failed`: 長さが 109 でない・箱が開かない / `context_mismatch`: 箱は開くが文脈が違う)。
+- **member_roster(`sign`)**: 署名対象は UTF-8 の行を LF でつないだもの(末尾改行なし): `GKX-ROSTER-v1`、`server_id`、`version`(10 進)、人数(10 進)、続けてメンバーごとに `member_id`、`personal_pk_b64`、`status`、表示名の UTF-8 の Base64 の 4 行。メンバーは `member_id` の昇順に並べ直す(`roster-unsorted-input` は並べ直した結果が同じ署名になることの確認)。`message_utf8` と一致し、`admin_sign_seed_hex` の Ed25519 鍵で署名して `signature_hex` と一致し(正例)、`signature_verifies` どおりに検証が通る / 失敗すること。`member_id` が重複する名簿は受け入れない。
+- **member_roster(`acceptance`)**: 検査の順は `server_id_mismatch`(端末が固定している値と違う)→ `bad_signature` → 版。版が受け入れ済み(`accepted_version`。無ければ 0)より小さければ `reject`(`roster_rollback`)、大きければ `accept`、同じなら署名が同じとき `unchanged`、違うとき `reject`(`roster_version_reused`)。
+- **key_rotation**: `server_write` は権限を通った後のサーバーの判定(存在 → `base_version` → 世代)。`device_generation` は同期で受けた保管庫の世代を端末が受け入れるか。`history` は版の並びから、表示に使う版(封じ直しでない最新の版)と、封じ直しが要るか(最新の版の世代 < 保管庫の世代、かつ削除済みでない)を求める。`open` は `vault_keys_hex[open_key_generation]` で `blob_hex` を開く(AD は item_aead と同じ)。
 - **proto_negotiation**: `x_gk_proto` がない・非整数・空は 426 `invalid_proto`、`[server_min_proto, server_proto]` 外は 426 `unsupported_proto`、内は 200。
 
 ## 設計に書かれていない形式(【仮定】。変えるときは設計とベクタを同時に更新)
@@ -76,6 +83,9 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 9. **`min_proto`**: M1 は現行(1)のみなので `min_proto = 1`。受理判定は `min_proto <= X-GK-Proto <= proto`。
 
 10. **復元の宣言**(ARCH 付録 B.3a): 上の `restore_declaration` と `restore_acceptance`。`restore_id` は 16 バイト乱数の小文字 16 進。時計のずれの許容は 1 日(86400 秒)。
+
+11. **共有の保管庫の鍵の包みと名簿**(ADR-020): 上の `vault_key_wrap_v2` と `member_roster`。包みの中の保管庫 ID は 16 バイトの生値、名簿の中の ID は文字列。名簿の表示名は Base64 にして連結する(改行を含んでも行の数が変わらない)。名簿に入れる状態は `active` / `disabled` で、承認待ちの人は入れない。
+12. **鍵の世代**(ADR-020): 上の `key_rotation`。アイテムの AD に世代は入れない(`item_aead.json` は変えていない。世代の違う鍵で開けない負例は `key_rotation.json` の `open` に置いた。既存のファイルの件数を固定で確かめているテストがあるため)。端末が受け入れた世代より小さい世代を拒む規則(`generation_rollback`)と、表示に使う版(`displayed_version`)は ADR-020 の決定からの具体化で、端末の実装(T122 / T125)で確かめる。
 
 ## crypto_box_seal を決定論的に作る方法
 
