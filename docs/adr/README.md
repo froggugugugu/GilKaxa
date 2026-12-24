@@ -1,6 +1,6 @@
 # ADR 一覧
 
-設計判断の記録(Nygard 形式)。ADR-001〜011 は `docs/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012〜017 は M1 で新しく決めたもの、ADR-018 以降は M2。
+設計判断の記録(Nygard 形式)。ADR-001〜011 は `docs/design/ARCH_GilKaxa.md` §16.2 の候補を確定したもの、ADR-012〜017 は M1 で新しく決めたもの、ADR-018〜020 は M2、ADR-021 以降は M3(Mac)。
 
 | # | タイトル | ステータス |
 | - | -------- | ---------- |
@@ -24,5 +24,10 @@
 | ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定)。改訂案あり(Proposed。2026-12-19。ログインの保存の提案) |
 | ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。AAGUID と flags は T117 で具体化。取り込みは S-7 で確定) |
 | ADR-020 | [共有の保管庫は署名つきの名簿と送り主つきの鍵の包みで配り、鍵の世代は保管庫とアイテム版に番号で持つ](ADR_020_vault-sharing.md) | Accepted(人間の決定。2026-12-25。D-1〜D-9 は推奨どおり) |
+| ADR-021 | [Mac アプリは macOS ネイティブのターゲットにし、Swift のソースと共通部の appleMain を iOS と共有する](ADR_021_mac-app.md) | Accepted(人間の決定。2026-12-25。T202 で確認) |
+| ADR-022 | [Mac の保存と鍵は iOS と同じ形にし、Keychain は data protection keychain に固定する](ADR_022_mac-storage-keys.md) | Accepted(人間の決定。2026-12-25。App Group と生体の共有は S-8 待ち) |
+| ADR-023 | [Chrome 拡張は鍵も一覧も持たず、Native Messaging とソケットで Mac アプリに 1 件を求める](ADR_023_chrome-native-messaging.md) | Accepted(人間の決定。2026-12-25。S-10 待ち) |
+| ADR-024 | [Chrome のパスキーは OS のプロバイダに任せ、拡張で WebAuthn を差し替えない](ADR_024_chrome-passkey.md) | Proposed(S-9 待ち。no なら差し替え案へ) |
+| ADR-025 | [Mac は App Sandbox で App Store 配布にし、Chrome のホストのマニフェストは利用者が選んだフォルダに書く](ADR_025_mac-distribution.md) | Accepted(人間の決定。2026-12-25。S-10 と審査待ち) |
 
 新しい判断は `/adr` の雛形(`.agents/skills/adr/references/adr-template.md`)で足し、この表に 1 行足す。置き換えるときは旧 ADR を `Superseded by ADR-NNN` にする。
