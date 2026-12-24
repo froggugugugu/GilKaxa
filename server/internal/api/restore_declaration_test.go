@@ -28,7 +28,7 @@ func t71Env(t *testing.T) *t17Env {
 	clock := store.ClockFunc(func() time.Time { return time.Unix(t17Now, 0) })
 	a := auth.New(auth.Config{Store: e.st, Clock: clock, RateLimit: 1_000_000})
 	ds := service.NewDeviceService(e.st)
-	e.h = NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: t70Server, ServerVersion: "t", Restore: service.NewRestoreService(e.st)},
+	e.h = NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: t70Server, ServerVersion: "t", Restore: service.NewRestoreService(e.st)},
 		ItemsModule(service.NewItemService(e.st), a, nil), SyncModule(service.NewSyncService(e.st), a, nil),
 		AdminStatusModule(ds, a), RestoreDeclarationModule(service.NewRestoreDeclarationService(e.st), a))
 	return e

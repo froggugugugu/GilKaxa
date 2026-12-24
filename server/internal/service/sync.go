@@ -22,8 +22,10 @@ type SyncChange struct {
 	VaultID    string
 	Vault      *store.Vault
 	Membership *store.Membership
-	KeyWrap    *store.KeyWrap
-	Item       *store.ItemVersion
+	// MembershipRemoved が true なら、Membership のメンバーは保管庫から外れた(Membership は外れる直前の値。ADR-020 判断 8)。
+	MembershipRemoved bool
+	KeyWrap           *store.KeyWrap
+	Item              *store.ItemVersion
 }
 
 // SyncPage は GET /v1/sync の結果。
@@ -34,7 +36,12 @@ type SyncPage struct {
 	HeadSeq int64
 	Members []store.Member
 	Restore RestoreState
+	// RosterVersion は名簿の今の版(無ければ 0)。
+	RosterVersion int64
 }
+
+// ProtoSharing は共有の保管庫を扱える最小の規約バージョン(ADR-020 D-8)。これより小さい版の端末には個人の保管庫だけを見せる。
+const ProtoSharing = 2
 
 // SyncService は呼び出し元がメンバーの保管庫の変更を seq 順に返す(FR-004)。
 type SyncService struct {
@@ -50,6 +57,14 @@ func NewSyncService(st *store.Store) *SyncService { return &SyncService{st: st} 
 //     他メンバー宛ての key_wrap や物理削除済みの版は出力から省くが、Cursor は進める。
 //   - HeadSeq は変更の取得より後に読む(Cursor <= HeadSeq)。Members は全員分。
 func (s *SyncService) Pull(ctx context.Context, memberID string, since int64, limit int) (SyncPage, error) {
+	return s.PullFor(ctx, memberID, ProtoSharing, since, limit)
+}
+
+// PullFor は Pull を、要求の規約バージョン proto に合わせて行う(ADR-020 D-8 / 判断 8)。
+//   - proto < ProtoSharing: 個人の保管庫の変更だけを返す(M1 の端末は鍵の世代・送り主つきの包みを扱えない)。
+//   - proto >= ProtoSharing: 共有の保管庫も返す。保管庫から外れたことは、membership の変更(MembershipRemoved)として
+//     外された本人(その 1 件だけ)と残りのメンバーに届ける。
+func (s *SyncService) PullFor(ctx context.Context, memberID string, proto int, since int64, limit int) (SyncPage, error) {
 	if limit < 1 {
 		limit = DefaultSyncLimit
 	}
@@ -57,15 +72,18 @@ func (s *SyncService) Pull(ctx context.Context, memberID string, since int64, li
 		limit = MaxSyncLimit
 	}
 	q := s.st.R
-	mss, err := q.ListMembershipsForMember(ctx, memberID)
+	vaults, err := q.ListVaultsForMember(ctx, memberID)
 	if err != nil {
 		return SyncPage{}, err
 	}
-	vaultIDs := make([]string, 0, len(mss))
-	for _, m := range mss {
-		vaultIDs = append(vaultIDs, m.VaultID)
+	sharing := proto >= ProtoSharing
+	vaultIDs := make([]string, 0, len(vaults))
+	for _, v := range vaults {
+		if sharing || v.Kind == "personal" {
+			vaultIDs = append(vaultIDs, v.ID)
+		}
 	}
-	raw, err := q.ListChanges(ctx, vaultIDs, since, limit+1)
+	raw, err := q.ListChangesForMember(ctx, vaultIDs, memberID, sharing, since, limit+1)
 	if err != nil {
 		return SyncPage{}, err
 	}
@@ -93,6 +111,9 @@ func (s *SyncService) Pull(ctx context.Context, memberID string, since int64, li
 	if page.Restore, err = readRestore(ctx, q); err != nil {
 		return SyncPage{}, err
 	}
+	if page.RosterVersion, err = q.RosterVersion(ctx); err != nil {
+		return SyncPage{}, err
+	}
 	return page, nil
 }
 
@@ -115,6 +136,16 @@ func (s *SyncService) resolve(ctx context.Context, q *store.Queries, memberID st
 		var m store.Membership
 		if m, err = q.GetMembership(ctx, parts[0], parts[1]); err == nil {
 			out.Membership = &m
+		} else if errors.Is(err, store.ErrNotFound) {
+			// 外れた記録があり、この変更がその 1 件なら「外れた」として届ける。それより古い変更は省く。
+			var r store.MembershipRemoved
+			if r, err = q.GetMembershipRemoved(ctx, parts[0], parts[1]); err == nil {
+				if r.Seq != c.Seq {
+					return out, false, nil
+				}
+				out.Membership = &store.Membership{VaultID: r.VaultID, MemberID: r.MemberID, Role: r.Role, KeyGeneration: r.KeyGeneration}
+				out.MembershipRemoved = true
+			}
 		}
 	case "key_wrap":
 		// ref = "vault_id:member_id:generation"。他メンバー宛ては返さない。

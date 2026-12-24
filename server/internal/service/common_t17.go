@@ -22,6 +22,14 @@ var (
 	ErrItemConflict = errors.New("service: item version conflict")
 )
 
+// StaleKeyGenerationError は、要求の鍵の世代が保管庫の今の世代と違う(409 stale_key_generation。ADR-020 判断 4)。
+// Current は保管庫の今の世代。
+type StaleKeyGenerationError struct {
+	Current int64
+}
+
+func (e *StaleKeyGenerationError) Error() string { return "service: stale key generation" }
+
 // ItemConflictError は ErrItemConflict の詳細。Latest は保存済みの最新版。
 type ItemConflictError struct {
 	Latest store.ItemVersion

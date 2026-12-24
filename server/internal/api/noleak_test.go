@@ -141,26 +141,28 @@ func kdf(label, secret string) []byte {
 // ---- ダミー平文(ここで決める) ----
 
 const (
-	plMasterPW   = "NOLEAK-マスターパスワード-correct-horse-battery-7f3a9"
-	plMasterPW2  = "NOLEAK-新マスターパスワード-staple-8c21d"
-	plMasterPW3  = "NOLEAK-再設定マスターパスワード-gamma-3e90b"
-	plSecretKey  = "A3-NOLEAKSK-4F9K2M-8QXZ7R-W5TPN-C6H2D"
-	plRecovery   = "RC-NOLEAK-7QWER-T2YUI-9OPAS-D4FGH"
-	plRecovery2  = "RC-NOLEAK2-ZXCVB-N8MQW-E3RTY-U6IOP"
-	plMemberPW   = "NOLEAK-メンバーのパスワード-lima-5b7d1"
-	plMemberSK   = "A3-NOLEAKMB-2B7C4D-9ZXQ1-L8MNP-T5RWY"
-	plMemberRC   = "RC-NOLEAKMB-5HJKL-Q3ZXC-V7BNM-A9SDF"
-	plVaultName  = "NOLEAK家族の共有金庫"
-	plItemName   = "NOLEAK銀行ログイン"
-	plItemURL    = "https://nolealk-bank.example.invalid/login?user=nolealk"
-	plItemUser   = "taro.nolealk@example.invalid"
-	plItemPass   = "P@ssw0rd-NOLEAK-9d41c-ほげ"
-	plItemName2  = "NOLEAK更新後のアイテム名"
-	plItemPass2  = "P@ssw0rd-NOLEAK-rotated-77e2a"
-	plItemNote   = "NOLEAKメモ: 暗証番号は 4729"
-	plItemName3  = "NOLEAK削除予定のカード"
-	plItemPass3  = "NOLEAK-card-1234-5678-9012"
-	plMemberItem = "NOLEAKメンバー用Wi-Fi パスワード wifi-NOLEAK-5566"
+	plMasterPW    = "NOLEAK-マスターパスワード-correct-horse-battery-7f3a9"
+	plMasterPW2   = "NOLEAK-新マスターパスワード-staple-8c21d"
+	plMasterPW3   = "NOLEAK-再設定マスターパスワード-gamma-3e90b"
+	plSecretKey   = "A3-NOLEAKSK-4F9K2M-8QXZ7R-W5TPN-C6H2D"
+	plRecovery    = "RC-NOLEAK-7QWER-T2YUI-9OPAS-D4FGH"
+	plRecovery2   = "RC-NOLEAK2-ZXCVB-N8MQW-E3RTY-U6IOP"
+	plMemberPW    = "NOLEAK-メンバーのパスワード-lima-5b7d1"
+	plMemberSK    = "A3-NOLEAKMB-2B7C4D-9ZXQ1-L8MNP-T5RWY"
+	plMemberRC    = "RC-NOLEAKMB-5HJKL-Q3ZXC-V7BNM-A9SDF"
+	plVaultName   = "NOLEAK家族の共有金庫"
+	plSharedVault = "NOLEAK夫婦だけの共有の保管庫"
+	plSharedItem  = "NOLEAK共有のアイテムの秘密"
+	plItemName    = "NOLEAK銀行ログイン"
+	plItemURL     = "https://nolealk-bank.example.invalid/login?user=nolealk"
+	plItemUser    = "taro.nolealk@example.invalid"
+	plItemPass    = "P@ssw0rd-NOLEAK-9d41c-ほげ"
+	plItemName2   = "NOLEAK更新後のアイテム名"
+	plItemPass2   = "P@ssw0rd-NOLEAK-rotated-77e2a"
+	plItemNote    = "NOLEAKメモ: 暗証番号は 4729"
+	plItemName3   = "NOLEAK削除予定のカード"
+	plItemPass3   = "NOLEAK-card-1234-5678-9012"
+	plMemberItem  = "NOLEAKメンバー用Wi-Fi パスワード wifi-NOLEAK-5566"
 )
 
 type itemPlain struct{ Name, URL, Username, Password, Note string }
@@ -223,10 +225,11 @@ func newNoleakEnv(t *testing.T) *noleakEnv {
 	secret := bytes.Repeat([]byte{7}, 32)
 	ed := EnrollDeps{Enroll: service.NewEnrollService(st, clock), Auth: a, Secret: secret, Clock: clock, Limits: bigLimits}
 	ds := service.NewDeviceService(st)
-	h := NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: "srv-noleak", ServerVersion: "0.0.0-test", Logger: logger},
+	h := NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: "srv-noleak", ServerVersion: "0.0.0-test", Logger: logger},
 		InvitesModule(od), AdminMembersModule(od), AdminDevicesModule(ds, a), AdminStatusModule(ds, a),
 		AuthEnrollModule(ed), MeModule(ed),
-		ItemsModule(service.NewItemService(st), a, logger), SyncModule(service.NewSyncService(st), a, logger))
+		ItemsModule(service.NewItemService(st), a, logger), SyncModule(service.NewSyncService(st), a, logger),
+		VaultsModule(service.NewVaultService(st, clock), a, logger), RosterModule(service.NewRosterService(st), a))
 	reqs := &syncBuf{}
 	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -385,6 +388,44 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	e.itemDelete(admin, item2, 1)
 	blobM := e.itemPut(member, mItem, 0, itemPlain{Name: plMemberItem, Password: plMemberItem})
 
+	// 3b. 共有の保管庫(ADR-020): メンバーが作り、名前(meta)もアイテムも暗号文だけを送る。管理者は選ばれていない。
+	p2 := onbReq{proto: 2}
+	sharedVault, sharedItem := "aaaaaaaa-0000-4000-8000-0000000000f1", t17ItemID(4)
+	sharedVK := make([]byte, 32)
+	rand.Read(sharedVK)
+	sharedMeta := seal(t, sharedVK, []byte(`{"name":"`+plSharedVault+`"}`))
+	sharedWrap := make([]byte, WrappedVKV2Len) // 送り主つきの包み(crypto_box)の代わり。長さだけ同じ
+	rand.Read(sharedWrap)
+	mkVault, _ := json.Marshal(map[string]any{"id": sharedVault, "meta_blob": b64s(sharedMeta), "wrapped_vk": b64s(sharedWrap)})
+	wantStatus(t, e.send(member.m.priv, member.m.deviceID, "POST", "/v1/vaults", mkVault, p2), 201, "")
+	sharedBlob := sealItem(t, sharedVK, itemPlain{Name: plSharedItem, Password: plSharedItem})
+	putShared, _ := json.Marshal(map[string]any{"base_version": 0, "blob": b64s(sharedBlob), "key_generation": 1})
+	wantStatus(t, e.send(member.m.priv, member.m.deviceID, "PUT", "/v1/vaults/"+sharedVault+"/items/"+sharedItem, putShared, p2), 200, "")
+	// 選ばれていない人(管理者を含む)は、共有の保管庫の版も包みも、他人の個人の保管庫も取れない
+	for _, path := range []string{"/v1/vaults/" + sharedVault + "/items", "/v1/vaults/" + sharedVault + "/items/" + sharedItem + "/versions",
+		"/v1/vaults/" + member.vaultID + "/items", "/v1/vaults/" + member.vaultID + "/items/" + mItem + "/versions"} {
+		wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "GET", path, nil, p2), 403, "not_member")
+	}
+	adminSync := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/sync?since=0&limit=1000", nil, p2)
+	wantStatus(t, adminSync, 200, "")
+	for name, v := range map[string][]byte{"共有の保管庫の meta": sharedMeta, "共有の保管庫の包み": sharedWrap, "共有のアイテム": sharedBlob,
+		"メンバーの個人のアイテム": blobM, "メンバーの個人の保管庫の包み": member.stored["vault.wrapped_vk"]} {
+		if strings.Contains(adminSync.Body.String(), b64s(v)) {
+			t.Fatalf("管理者の同期に %s が含まれる", name)
+		}
+	}
+	if strings.Contains(adminSync.Body.String(), sharedVault) || strings.Contains(adminSync.Body.String(), member.vaultID) {
+		t.Fatal("管理者の同期に他人の保管庫の ID が含まれる")
+	}
+	// 作った本人には届く(検査が空振りでない)。版 1 の端末には共有の保管庫を見せない
+	memberSync := e.send(member.m.priv, member.m.deviceID, "GET", "/v1/sync?since=0&limit=1000", nil, p2)
+	if memberSync.Code != 200 || !strings.Contains(memberSync.Body.String(), b64s(sharedBlob)) || !strings.Contains(memberSync.Body.String(), b64s(sharedWrap)) {
+		t.Fatalf("作った本人の同期に共有の保管庫が無い: %d", memberSync.Code)
+	}
+	if old := e.send(member.m.priv, member.m.deviceID, "GET", "/v1/sync?since=0&limit=1000", nil, onbReq{}); old.Code != 200 || strings.Contains(old.Body.String(), sharedVault) {
+		t.Fatalf("版 1 の同期に共有の保管庫が出た: %d", old.Code)
+	}
+
 	// 4. 同期
 	rec := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/sync?since=0", nil, onbReq{})
 	if rec.Code != 200 {
@@ -422,8 +463,9 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 		leakSecret{"新 wrap 鍵", kdf("wrap", plMasterPW2)}, leakSecret{"再設定 wrap 鍵", kdf("wrap", plMasterPW3)},
 		leakSecret{"新 RC wrap 鍵", kdf("rc-wrap", plRecovery2)},
 	)
+	secrets = append(secrets, leakSecret{"共有の保管庫の鍵 VK", sharedVK})
 	for _, s := range []string{plVaultName, plItemName, plItemURL, plItemUser, plItemPass, plItemNote,
-		plItemName2, plItemPass2, plItemName3, plItemPass3, plMemberItem} {
+		plItemName2, plItemPass2, plItemName3, plItemPass3, plMemberItem, plSharedVault, plSharedItem} {
 		secrets = append(secrets, leakSecret{"平文 " + s[:10], []byte(s)})
 	}
 
@@ -459,7 +501,8 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 		t.Errorf("DB(本体・wal・shm)に平文: %v", hits)
 	}
 	// 陽性対照: 実際に保存されるはずの暗号文・公開鍵が DB にある(検査が空振りでない)
-	pos := map[string][]byte{"item1 v1 blob": blob1v1, "item1 v2 blob": blob1v2, "member item blob": blobM}
+	pos := map[string][]byte{"item1 v1 blob": blob1v1, "item1 v2 blob": blob1v2, "member item blob": blobM,
+		"共有の保管庫の meta": sharedMeta, "共有の保管庫の包み": sharedWrap, "共有のアイテム": sharedBlob}
 	for who, en := range map[string]*enrolled{"admin": admin, "member": member} {
 		for k, v := range en.stored {
 			pos[who+"."+k] = v

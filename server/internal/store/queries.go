@@ -292,6 +292,20 @@ type Vault struct {
 	Kind      string // personal / shared
 	MetaBlob  []byte
 	CreatedAt int64
+	// OwnerMember は持ち主(ADR-020 判断 2)。nil = 持ち主が居ない(家族から外れ、管理者がまだ指名していない)。
+	OwnerMember *string
+	// KeyGeneration は保管庫の鍵の今の世代(1 から。InsertVault は 0 を 1 として扱う)。
+	KeyGeneration int64
+	// RotationPending はメンバーが外れたあと、まだ鍵を作り直していない印。
+	RotationPending bool
+}
+
+const vaultCols = `id, kind, meta_blob, created_at, owner_member, key_generation, rotation_pending`
+
+func scanVault(s interface{ Scan(...any) error }) (Vault, error) {
+	var v Vault
+	err := s.Scan(&v.ID, &v.Kind, &v.MetaBlob, &v.CreatedAt, &v.OwnerMember, &v.KeyGeneration, &v.RotationPending)
+	return v, err
 }
 
 // appendChange は change_log に 1 行足して seq を返す。
@@ -305,8 +319,11 @@ func (q *Queries) appendChange(ctx context.Context, vaultID, kind, ref string) (
 
 // InsertVault は保管庫を追加し、change_log(kind=vault)に積んで seq を返す。トランザクション内で呼ぶこと。
 func (q *Queries) InsertVault(ctx context.Context, v Vault) (int64, error) {
-	if _, err := q.x.ExecContext(ctx, `INSERT INTO vault (id, kind, meta_blob, created_at) VALUES (?,?,?,?)`,
-		v.ID, v.Kind, v.MetaBlob, v.CreatedAt); err != nil {
+	if v.KeyGeneration == 0 {
+		v.KeyGeneration = 1
+	}
+	if _, err := q.x.ExecContext(ctx, `INSERT INTO vault (`+vaultCols+`) VALUES (?,?,?,?,?,?,?)`,
+		v.ID, v.Kind, v.MetaBlob, v.CreatedAt, v.OwnerMember, v.KeyGeneration, v.RotationPending); err != nil {
 		return 0, mapErr(err)
 	}
 	return q.appendChange(ctx, v.ID, "vault", v.ID)
@@ -322,24 +339,22 @@ func (q *Queries) UpdateVaultMeta(ctx context.Context, id string, metaBlob []byt
 
 // GetVault は保管庫を返す。無ければ ErrNotFound。
 func (q *Queries) GetVault(ctx context.Context, id string) (Vault, error) {
-	var v Vault
-	err := q.x.QueryRowContext(ctx, `SELECT id, kind, meta_blob, created_at FROM vault WHERE id = ?`, id).
-		Scan(&v.ID, &v.Kind, &v.MetaBlob, &v.CreatedAt)
+	v, err := scanVault(q.x.QueryRowContext(ctx, `SELECT `+vaultCols+` FROM vault WHERE id = ?`, id))
 	return v, notFound(err)
 }
 
 // ListVaultsForMember はメンバーが membership を持つ保管庫を返す。
 func (q *Queries) ListVaultsForMember(ctx context.Context, memberID string) ([]Vault, error) {
-	rows, err := q.x.QueryContext(ctx, `SELECT v.id, v.kind, v.meta_blob, v.created_at FROM vault v
-		JOIN membership m ON m.vault_id = v.id WHERE m.member_id = ? ORDER BY v.created_at, v.id`, memberID)
+	rows, err := q.x.QueryContext(ctx, `SELECT v.id, v.kind, v.meta_blob, v.created_at, v.owner_member, v.key_generation, v.rotation_pending
+		FROM vault v JOIN membership m ON m.vault_id = v.id WHERE m.member_id = ? ORDER BY v.created_at, v.id`, memberID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Vault
 	for rows.Next() {
-		var v Vault
-		if err := rows.Scan(&v.ID, &v.Kind, &v.MetaBlob, &v.CreatedAt); err != nil {
+		v, err := scanVault(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -414,12 +429,14 @@ type KeyWrap struct {
 	MemberID      string
 	KeyGeneration int64
 	WrappedVK     []byte
+	// WrappedBy は包んだメンバー(送り主つきの包み。ADR-020 判断 1)。nil = M1 の匿名の包み(個人の保管庫)。
+	WrappedBy *string
 }
 
 // InsertKeyWrap は包んだ保管庫鍵を追加し、change_log(kind=key_wrap、ref="vault_id:member_id:generation")に積んで seq を返す。
 func (q *Queries) InsertKeyWrap(ctx context.Context, w KeyWrap) (int64, error) {
-	if _, err := q.x.ExecContext(ctx, `INSERT INTO vault_key_wrap (vault_id, member_id, key_generation, wrapped_vk) VALUES (?,?,?,?)`,
-		w.VaultID, w.MemberID, w.KeyGeneration, w.WrappedVK); err != nil {
+	if _, err := q.x.ExecContext(ctx, `INSERT INTO vault_key_wrap (vault_id, member_id, key_generation, wrapped_vk, wrapped_by) VALUES (?,?,?,?,?)`,
+		w.VaultID, w.MemberID, w.KeyGeneration, w.WrappedVK, w.WrappedBy); err != nil {
 		return 0, mapErr(err)
 	}
 	return q.appendChange(ctx, w.VaultID, "key_wrap", w.VaultID+":"+w.MemberID+":"+itoa(w.KeyGeneration))
@@ -427,7 +444,7 @@ func (q *Queries) InsertKeyWrap(ctx context.Context, w KeyWrap) (int64, error) {
 
 // ListKeyWraps はメンバーの包まれた鍵を返す。vaultID が空なら全保管庫。
 func (q *Queries) ListKeyWraps(ctx context.Context, memberID, vaultID string) ([]KeyWrap, error) {
-	query := `SELECT vault_id, member_id, key_generation, wrapped_vk FROM vault_key_wrap WHERE member_id = ?`
+	query := `SELECT vault_id, member_id, key_generation, wrapped_vk, wrapped_by FROM vault_key_wrap WHERE member_id = ?`
 	args := []any{memberID}
 	if vaultID != "" {
 		query += ` AND vault_id = ?`
@@ -441,7 +458,7 @@ func (q *Queries) ListKeyWraps(ctx context.Context, memberID, vaultID string) ([
 	var out []KeyWrap
 	for rows.Next() {
 		var w KeyWrap
-		if err := rows.Scan(&w.VaultID, &w.MemberID, &w.KeyGeneration, &w.WrappedVK); err != nil {
+		if err := rows.Scan(&w.VaultID, &w.MemberID, &w.KeyGeneration, &w.WrappedVK, &w.WrappedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, w)
@@ -461,6 +478,9 @@ type ItemVersion struct {
 	Deleted      bool
 	AuthorMember string
 	CreatedAt    int64
+	// KeyGeneration はこの版を封じた鍵の世代(AppendItemVersion は 0 を 1 として扱う)。Resealed は封じ直しだけの版の印(ADR-020 判断 4 / 5)。
+	KeyGeneration int64
+	Resealed      bool
 }
 
 // AppendItemVersion は item の次の版を追加する。change_log への採番と item_version の挿入を同じトランザクションで行う
@@ -481,23 +501,26 @@ func (q *Queries) AppendItemVersion(ctx context.Context, v ItemVersion) (ItemVer
 	if v.Blob == nil {
 		v.Blob = []byte{}
 	}
+	if v.KeyGeneration == 0 {
+		v.KeyGeneration = 1
+	}
 	seq, err := q.appendChange(ctx, v.VaultID, "item", v.ItemID+":"+itoa(v.Version))
 	if err != nil {
 		return ItemVersion{}, err
 	}
 	v.Seq = seq
-	if _, err := q.x.ExecContext(ctx, `INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at)
-		VALUES (?,?,?,?,?,?,?,?)`, v.VaultID, v.ItemID, v.Version, v.Seq, v.Blob, v.Deleted, v.AuthorMember, v.CreatedAt); err != nil {
+	if _, err := q.x.ExecContext(ctx, `INSERT INTO item_version (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		v.VaultID, v.ItemID, v.Version, v.Seq, v.Blob, v.Deleted, v.AuthorMember, v.CreatedAt, v.KeyGeneration, v.Resealed); err != nil {
 		return ItemVersion{}, mapErr(err)
 	}
 	return v, nil
 }
 
-const itemCols = `vault_id, item_id, version, seq, blob, deleted, author_member, created_at`
+const itemCols = `vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed`
 
 func scanItem(s interface{ Scan(...any) error }) (ItemVersion, error) {
 	var v ItemVersion
-	err := s.Scan(&v.VaultID, &v.ItemID, &v.Version, &v.Seq, &v.Blob, &v.Deleted, &v.AuthorMember, &v.CreatedAt)
+	err := s.Scan(&v.VaultID, &v.ItemID, &v.Version, &v.Seq, &v.Blob, &v.Deleted, &v.AuthorMember, &v.CreatedAt, &v.KeyGeneration, &v.Resealed)
 	return v, err
 }
 

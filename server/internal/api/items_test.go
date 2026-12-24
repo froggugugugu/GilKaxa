@@ -109,25 +109,32 @@ func t17New(t *testing.T) *t17Env {
 		t.Fatal(err)
 	}
 	a := auth.New(auth.Config{Store: st, Clock: clock, RateLimit: 1_000_000})
-	e.h = NewRouter(Deps{Proto: 1, MinProto: 1},
-		ItemsModule(service.NewItemService(st), a, nil), SyncModule(service.NewSyncService(st), a, nil))
+	e.h = NewRouter(Deps{Proto: 2, MinProto: 1},
+		ItemsModule(service.NewItemService(st), a, nil), SyncModule(service.NewSyncService(st), a, nil),
+		VaultsModule(service.NewVaultService(st, clock), a, nil), RosterModule(service.NewRosterService(st), a))
 	return e
 }
 
 // do は actor の端末署名つきでリクエストを送る。
 func (e *t17Env) do(actor, method, pathAndQuery, body string) *httptest.ResponseRecorder {
 	e.t.Helper()
+	return e.doProto(actor, method, pathAndQuery, body, 2)
+}
+
+// doProto は do を、指定した X-GK-Proto で送る(版 1 の端末には共有の保管庫を見せない。ADR-020 D-8)。
+func (e *t17Env) doProto(actor, method, pathAndQuery, body string, proto int64) *httptest.ResponseRecorder {
+	e.t.Helper()
 	a := e.actors[actor]
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	nb := base64.StdEncoding.EncodeToString(nonce)
-	sig := ed25519.Sign(a.priv, auth.Canonical(method, pathAndQuery, []byte(body), t17Now, nb, 1))
+	sig := ed25519.Sign(a.priv, auth.Canonical(method, pathAndQuery, []byte(body), t17Now, nb, proto))
 	req := httptest.NewRequest(method, pathAndQuery, strings.NewReader(body))
 	req.Header.Set(auth.HeaderDevice, a.device)
 	req.Header.Set(auth.HeaderTs, fmt.Sprint(t17Now))
 	req.Header.Set(auth.HeaderNonce, nb)
 	req.Header.Set(auth.HeaderSig, base64.StdEncoding.EncodeToString(sig))
-	req.Header.Set(auth.HeaderProto, "1")
+	req.Header.Set(auth.HeaderProto, fmt.Sprint(proto))
 	rec := httptest.NewRecorder()
 	e.h.ServeHTTP(rec, req)
 	return rec

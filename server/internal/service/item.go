@@ -9,6 +9,8 @@ import (
 
 // ItemService はアイテム版の書き込みと履歴の読み取り(付録 B.3)。
 // 判定順は VersionLedger(shared/domain)と同じ: 権限(403)→ 存在(404)→ base_version(409)。
+// 鍵の世代(409 stale_key_generation。ADR-020 判断 4)は最後に見る(どちらの 409 でも端末は最新を受けて封じ直すので、
+// 先に版の食い違いを返す方が往復が少ない)。
 type ItemService struct {
 	st *store.Store
 }
@@ -20,16 +22,23 @@ func NewItemService(st *store.Store) *ItemService { return &ItemService{st: st} 
 // 不一致は *ItemConflictError。アイテムが無いのに baseVersion != 0 は ErrItemNotFound。
 // 最新版が tombstone でも、一致する baseVersion なら復元の版として追加できる。
 func (s *ItemService) Put(ctx context.Context, m store.Member, vaultID, itemID string, baseVersion int64, blob []byte) (store.ItemVersion, error) {
-	return s.write(ctx, m, vaultID, itemID, baseVersion, blob, false)
+	return s.write(ctx, m, vaultID, itemID, baseVersion, blob, false, 1, false)
+}
+
+// PutSealed は Put に、blob を封じた鍵の世代 keyGeneration と、封じ直しだけの版の印 resealed を付ける。
+// keyGeneration が保管庫の今の世代と違えば *StaleKeyGenerationError(版の判定の後)。
+func (s *ItemService) PutSealed(ctx context.Context, m store.Member, vaultID, itemID string, baseVersion int64, blob []byte, keyGeneration int64, resealed bool) (store.ItemVersion, error) {
+	return s.write(ctx, m, vaultID, itemID, baseVersion, blob, false, keyGeneration, resealed)
 }
 
 // Delete は tombstone 版(deleted = true、空の blob)を追加する。
 // アイテムが無い、または最新版が既に tombstone なら ErrItemNotFound(判定は権限 → base_version の後)。
+// tombstone は暗号文を持たないので世代を確かめない(版には保管庫の今の世代を入れる)。
 func (s *ItemService) Delete(ctx context.Context, m store.Member, vaultID, itemID string, baseVersion int64) (store.ItemVersion, error) {
-	return s.write(ctx, m, vaultID, itemID, baseVersion, nil, true)
+	return s.write(ctx, m, vaultID, itemID, baseVersion, nil, true, 0, false)
 }
 
-func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID string, base int64, blob []byte, del bool) (store.ItemVersion, error) {
+func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID string, base int64, blob []byte, del bool, keyGen int64, resealed bool) (store.ItemVersion, error) {
 	var out store.ItemVersion
 	err := s.st.Update(ctx, func(q *store.Queries) error {
 		role, err := memberRole(ctx, q, vaultID, m.ID)
@@ -58,9 +67,18 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 		if del && head.Deleted {
 			return ErrItemNotFound
 		}
+		vault, err := q.GetVault(ctx, vaultID)
+		if err != nil {
+			return err
+		}
+		if del {
+			keyGen, resealed = vault.KeyGeneration, false
+		} else if keyGen != vault.KeyGeneration {
+			return &StaleKeyGenerationError{Current: vault.KeyGeneration}
+		}
 		v, err := q.AppendItemVersion(ctx, store.ItemVersion{
 			VaultID: vaultID, ItemID: itemID, Version: head.Version + 1,
-			Blob: blob, Deleted: del, AuthorMember: m.ID,
+			Blob: blob, Deleted: del, AuthorMember: m.ID, KeyGeneration: keyGen, Resealed: resealed,
 		})
 		if err != nil {
 			var ce *store.VersionConflictError

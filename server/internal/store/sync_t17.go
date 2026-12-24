@@ -5,9 +5,9 @@ import "context"
 // GetKeyWrap は 1 世代分の包まれた鍵を返す。無ければ ErrNotFound(T17: 同期の key_wrap 変更の解決に使う)。
 func (q *Queries) GetKeyWrap(ctx context.Context, vaultID, memberID string, generation int64) (KeyWrap, error) {
 	var w KeyWrap
-	err := q.x.QueryRowContext(ctx, `SELECT vault_id, member_id, key_generation, wrapped_vk FROM vault_key_wrap
+	err := q.x.QueryRowContext(ctx, `SELECT vault_id, member_id, key_generation, wrapped_vk, wrapped_by FROM vault_key_wrap
 		WHERE vault_id = ? AND member_id = ? AND key_generation = ?`, vaultID, memberID, generation).
-		Scan(&w.VaultID, &w.MemberID, &w.KeyGeneration, &w.WrappedVK)
+		Scan(&w.VaultID, &w.MemberID, &w.KeyGeneration, &w.WrappedVK, &w.WrappedBy)
 	return w, notFound(err)
 }
 

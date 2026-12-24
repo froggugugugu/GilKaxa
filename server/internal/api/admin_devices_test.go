@@ -47,7 +47,7 @@ func t18New(t *testing.T) *t17Env {
 	clock := store.ClockFunc(func() time.Time { return time.Unix(t17Now, 0) })
 	a := auth.New(auth.Config{Store: e.st, Clock: clock, RateLimit: 1_000_000})
 	ds := service.NewDeviceService(e.st)
-	e.h = NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test"},
+	e.h = NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test"},
 		ItemsModule(service.NewItemService(e.st), a, nil), SyncModule(service.NewSyncService(e.st), a, nil),
 		AdminDevicesModule(ds, a), AdminStatusModule(ds, a))
 	return e
@@ -189,7 +189,7 @@ func TestT18StatusAdminOnlyAndNoSecrets(t *testing.T) {
 		Devices       []map[string]any `json:"devices"`
 	}
 	t17Decode(t, rec, &got)
-	if got.ServerID != "srv" || got.SchemaVersion < 1 || got.Proto != 1 || len(got.Members) != 5 || len(got.Devices) != 6 {
+	if got.ServerID != "srv" || got.SchemaVersion < 1 || got.Proto != 2 || len(got.Members) != 5 || len(got.Devices) != 6 {
 		t.Fatalf("status = %s", body)
 	}
 	if got.LastBackup == nil || got.LastBackup["ok"] != true || len(got.Checks) != 1 {
@@ -249,7 +249,7 @@ func TestT134StatusSelfCheck(t *testing.T) {
 	}
 	var cur *SelfCheckStatus
 	a := auth.New(auth.Config{Store: e.st, Clock: store.ClockFunc(func() time.Time { return time.Unix(t17Now, 0) }), RateLimit: 1_000_000})
-	e.h = NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test", SelfCheck: func() *SelfCheckStatus { return cur }},
+	e.h = NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test", SelfCheck: func() *SelfCheckStatus { return cur }},
 		AdminStatusModule(service.NewDeviceService(e.st), a))
 	// まだ 1 回も確認していない: null
 	if v, _ := selfCheck(); v != nil {

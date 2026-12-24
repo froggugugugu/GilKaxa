@@ -585,3 +585,220 @@ func TestRestoreDeclaration(t *testing.T) {
 		t.Fatalf("restore_id が進んだ後: %v", err)
 	}
 }
+
+// ---- 共有の保管庫(T121 / T124。ADR-020) ----
+
+const (
+	sharedVaultID = "00000000-0000-4000-8000-0000000000c1"
+	thirdID       = "00000000-0000-4000-8000-0000000000b2"
+)
+
+func wrap109(tag byte) []byte { return bytes.Repeat([]byte{tag}, 109) }
+
+// 選ばれていないメンバーは vault_key_wrap も版も取得できない。見るだけは書けない。管理者でも他人の個人の保管庫は取れない。
+func TestSharedVaultAccess(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	admin, mem := seed(t, st, "viewer")
+	third := member(thirdID, "member", "active")
+	const personal = "00000000-0000-4000-8000-0000000000c2" // mem の個人の保管庫
+	if err := st.Update(ctx, func(q *store.Queries) error {
+		if err := q.InsertMember(ctx, third); err != nil {
+			return err
+		}
+		owner := memID
+		if _, err := q.InsertVault(ctx, store.Vault{ID: personal, Kind: "personal", MetaBlob: []byte("P-META"), CreatedAt: 1, OwnerMember: &owner}); err != nil {
+			return err
+		}
+		if _, err := q.UpsertMembership(ctx, store.Membership{VaultID: personal, MemberID: memID, Role: "editor", KeyGeneration: 1}); err != nil {
+			return err
+		}
+		_, err := q.InsertKeyWrap(ctx, store.KeyWrap{VaultID: personal, MemberID: memID, KeyGeneration: 1, WrappedVK: []byte("P-WRAP")})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vaults, items, sync := NewVaultService(st, testClock()), NewItemService(st), NewSyncService(st)
+
+	// mem が共有の保管庫を作り、third を「見るだけ」で入れる。admin は選ばれていない
+	if _, err := vaults.Create(ctx, mem, sharedVaultID, []byte("S-META"), wrap109(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaults.Create(ctx, mem, sharedVaultID, []byte("S-META"), wrap109(1)); !errors.Is(err, ErrIDConflict) {
+		t.Fatalf("同じ ID: %v", err)
+	}
+	if _, err := vaults.PutMember(ctx, mem, sharedVaultID, thirdID, "viewer", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(2)}}); err != nil {
+		t.Fatal(err)
+	}
+	const item = "00000000-0000-4000-8000-00000000e001"
+	if _, err := items.PutSealed(ctx, mem, sharedVaultID, item, 0, []byte("S-BLOB"), 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := items.Put(ctx, mem, personal, item, 0, []byte("P-BLOB")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 管理者(選ばれていない): 共有の保管庫も、他人の個人の保管庫も、同期にも一覧にも履歴にも出ない
+	page, err := sync.Pull(ctx, adminID, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range page.Changes {
+		if c.VaultID == sharedVaultID || c.VaultID == personal {
+			t.Fatalf("管理者の同期に他人の保管庫が出た: %+v", c)
+		}
+	}
+	for _, vid := range []string{sharedVaultID, personal} {
+		if _, _, err := vaults.CurrentItems(ctx, admin, vid, "", 10); !errors.Is(err, ErrVaultNotMember) {
+			t.Fatalf("管理者の一覧(%s): %v", vid, err)
+		}
+		if _, err := items.Versions(ctx, admin, vid, item); !errors.Is(err, ErrVaultNotMember) {
+			t.Fatalf("管理者の履歴(%s): %v", vid, err)
+		}
+		if _, err := items.PutSealed(ctx, admin, vid, item, 1, []byte("x"), 1, false); !errors.Is(err, ErrVaultNotMember) {
+			t.Fatalf("管理者の書き込み(%s): %v", vid, err)
+		}
+		if _, err := vaults.PutMember(ctx, admin, vid, adminID, "editor", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(9)}}); !errors.Is(err, ErrVaultNotMember) {
+			t.Fatalf("管理者が自分を足す(%s): %v", vid, err)
+		}
+		if _, err := vaults.Rotate(ctx, admin, vid, 1, nil, []MemberWrap{{MemberID: adminID, WrappedVK: wrap109(9)}}); !errors.Is(err, ErrVaultNotMember) {
+			t.Fatalf("管理者の作り直し(%s): %v", vid, err)
+		}
+	}
+	// 見るだけ: 読めるが書けない。自分宛ての包みだけが届く。メンバーの操作はできない
+	if _, err := items.PutSealed(ctx, third, sharedVaultID, item, 1, []byte("x"), 1, false); !errors.Is(err, ErrViewerCannotWrite) {
+		t.Fatalf("見るだけの書き込み: %v", err)
+	}
+	if _, err := items.Delete(ctx, third, sharedVaultID, item, 1); !errors.Is(err, ErrViewerCannotWrite) {
+		t.Fatalf("見るだけの削除: %v", err)
+	}
+	if _, err := vaults.PutMember(ctx, third, sharedVaultID, adminID, "viewer", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(9)}}); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("見るだけのメンバー追加: %v", err)
+	}
+	if got, _, err := vaults.CurrentItems(ctx, third, sharedVaultID, "", 10); err != nil || len(got) != 1 || string(got[0].Blob) != "S-BLOB" {
+		t.Fatalf("見るだけの一覧: %+v %v", got, err)
+	}
+	page, _ = sync.Pull(ctx, thirdID, 0, 1000)
+	wraps := 0
+	for _, c := range page.Changes {
+		if c.KeyWrap != nil {
+			wraps++
+			if c.KeyWrap.MemberID != thirdID || !bytes.Equal(c.KeyWrap.WrappedVK, wrap109(2)) || c.KeyWrap.WrappedBy == nil || *c.KeyWrap.WrappedBy != memID {
+				t.Fatalf("見るだけに届いた包み = %+v", c.KeyWrap)
+			}
+		}
+		if c.VaultID == personal {
+			t.Fatalf("他人の個人の保管庫が届いた: %+v", c)
+		}
+	}
+	if wraps != 1 {
+		t.Fatalf("見るだけに届いた包みの数 = %d", wraps)
+	}
+	// 版 1 の端末には共有の保管庫を出さない
+	old, _ := sync.PullFor(ctx, memID, 1, 0, 1000)
+	for _, c := range old.Changes {
+		if c.VaultID != personal {
+			t.Fatalf("版 1 に共有の保管庫が出た: %+v", c)
+		}
+	}
+	if len(old.Changes) == 0 {
+		t.Fatal("版 1 に個人の保管庫が出ない")
+	}
+
+	// 作り直し(third を外す): 外された人は新しい世代の包みを取得できない
+	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}, {MemberID: thirdID, WrappedVK: wrap109(4)}}); !errors.Is(err, ErrKeyWrapsMismatch) {
+		t.Fatalf("外す人への包み: %v", err)
+	}
+	v, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}})
+	if err != nil || v.KeyGeneration != 2 || v.RotationPending {
+		t.Fatalf("作り直し: %+v %v", v, err)
+	}
+	page, _ = sync.Pull(ctx, thirdID, 0, 1000)
+	removed := 0
+	for _, c := range page.Changes {
+		if c.KeyWrap != nil || c.Item != nil || c.Vault != nil {
+			t.Fatalf("外された人に包み・版・保管庫が届いた: %+v", c)
+		}
+		if c.Membership != nil && c.MembershipRemoved && c.Membership.MemberID == thirdID {
+			removed++
+		}
+	}
+	if removed != 1 || len(page.Changes) != 1 {
+		t.Fatalf("外された人の同期 = %+v", page.Changes)
+	}
+	if ws, _ := st.R.ListKeyWraps(ctx, thirdID, ""); len(ws) != 0 {
+		t.Fatalf("外された人宛ての包みが残っている: %d", len(ws))
+	}
+	if _, _, err := vaults.CurrentItems(ctx, third, sharedVaultID, "", 10); !errors.Is(err, ErrVaultNotMember) {
+		t.Fatalf("外された後の一覧: %v", err)
+	}
+	var stale *StaleKeyGenerationError
+	if _, err := items.PutSealed(ctx, mem, sharedVaultID, item, 1, []byte("x"), 1, false); !errors.As(err, &stale) || stale.Current != 2 {
+		t.Fatalf("古い世代での書き込み: %v", err)
+	}
+	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, nil, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(5)}}); !errors.As(err, &stale) {
+		t.Fatalf("二重の作り直し: %v", err)
+	}
+	if rs, _ := st.R.ListVaultRotations(ctx, sharedVaultID); len(rs) != 1 || rs[0].KeyGeneration != 2 || rs[0].RotatedBy != memID || rs[0].RemovedMembers != thirdID {
+		t.Fatalf("作り直しの記録 = %+v", rs)
+	}
+}
+
+func TestDisableMemberService(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	admin, mem := seed(t, st, "editor")
+	ms, vaults := NewMemberService(st, testClock()), NewVaultService(st, testClock())
+	if _, err := vaults.Create(ctx, mem, sharedVaultID, []byte{1}, wrap109(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaults.PutMember(ctx, mem, sharedVaultID, adminID, "viewer", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(2)}}); err != nil {
+		t.Fatal(err)
+	}
+	roster := RosterInput{Version: 1, Sig: bytes.Repeat([]byte{1}, 64), Members: []RosterMember{{MemberID: adminID, PersonalPK: "AA==", DisplayName: "a", Status: "active"}}}
+	if _, err := ms.Disable(ctx, mem, memID, roster, "dev-mem-1"); !errors.Is(err, ErrNotAdmin) {
+		t.Fatalf("管理者でない: %v", err)
+	}
+	if _, err := ms.Disable(ctx, admin, adminID, roster, "dev-admin-1"); !errors.Is(err, ErrCannotDisableAdmin) {
+		t.Fatalf("管理者の削除: %v", err)
+	}
+	if _, err := ms.Disable(ctx, admin, "nobody", roster, "dev-admin-1"); !errors.Is(err, ErrMemberNotFound) {
+		t.Fatalf("居ないメンバー: %v", err)
+	}
+	var ie *InputError
+	if _, err := ms.Disable(ctx, admin, memID, RosterInput{Version: 1}, "dev-admin-1"); !errors.As(err, &ie) {
+		t.Fatalf("形の不正な名簿: %v", err)
+	}
+	if m, _ := st.R.GetMember(ctx, memID); m.Status != "active" {
+		t.Fatalf("拒否されたのに削除された: %s", m.Status)
+	}
+	m, err := ms.Disable(ctx, admin, memID, roster, "dev-admin-1")
+	if err != nil || m.Status != "disabled" {
+		t.Fatalf("削除: %+v %v", m, err)
+	}
+	v, _ := st.R.GetVault(ctx, sharedVaultID)
+	if v.OwnerMember != nil || !v.RotationPending {
+		t.Fatalf("持ち主だった保管庫 = %+v", v)
+	}
+	if ws, _ := st.R.ListKeyWraps(ctx, memID, ""); len(ws) != 0 {
+		t.Fatalf("削除した人宛ての包みが残っている: %d", len(ws))
+	}
+	// 管理者は持ち主を指名できるが、自分が居ない保管庫の中身は取れない
+	ol, err := vaults.Ownerless(ctx, admin)
+	if err != nil || len(ol) != 2 { // seed の保管庫(持ち主なし)と、今回のもの
+		t.Fatalf("持ち主なし = %+v %v", ol, err)
+	}
+	if _, err := vaults.AppointOwner(ctx, admin, sharedVaultID, memID); !errors.Is(err, ErrVaultMemberNotFound) {
+		t.Fatalf("削除した人の指名: %v", err)
+	}
+	v, err = vaults.AppointOwner(ctx, admin, sharedVaultID, adminID)
+	if err != nil || v.OwnerMember == nil || *v.OwnerMember != adminID {
+		t.Fatalf("指名: %+v %v", v, err)
+	}
+	if got, _ := st.R.GetMembership(ctx, sharedVaultID, adminID); got.Role != "editor" {
+		t.Fatalf("指名された人の権限 = %s", got.Role)
+	}
+	if _, err := vaults.AppointOwner(ctx, admin, sharedVaultID, adminID); !errors.Is(err, ErrOwnerExists) {
+		t.Fatalf("持ち主の居る保管庫: %v", err)
+	}
+}

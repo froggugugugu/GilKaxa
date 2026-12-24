@@ -38,9 +38,10 @@ const (
 // purgeInterval は削除ジョブの実行間隔(起動直後にも 1 回実行する)。
 const purgeInterval = time.Hour
 
-// 規約バージョン(付録 B.2)。M1 の現行版は 1(一つ前が無いので min も 1)。
+// 規約バージョン(付録 B.2)。現行版は 2(M2。共有の保管庫と鍵の世代。ADR-020 D-8)。一つ前の 1(M1)も受理する。
+// 版 1 の端末には共有の保管庫を見せない(service.ProtoSharing)。
 const (
-	protoCurrent  = 1
+	protoCurrent  = 2
 	protoMin      = 1
 	serverVersion = "0.1.0"
 )
@@ -177,6 +178,8 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		api.AdminDevicesModule(ds, a),
 		api.AdminStatusModule(ds, a),
 		api.RestoreDeclarationModule(service.NewRestoreDeclarationService(st), a),
+		api.VaultsModule(service.NewVaultService(st, clock), a, log),
+		api.RosterModule(service.NewRosterService(st), a),
 	)
 
 	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)・日次バックアップ・セルフチェック。

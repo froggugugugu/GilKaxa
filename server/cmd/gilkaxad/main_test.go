@@ -135,7 +135,7 @@ func TestRunServesHelloOverTLS(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	var h map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil || resp.StatusCode != 200 || h["proto"] != 1.0 {
+	if err := json.NewDecoder(resp.Body).Decode(&h); err != nil || resp.StatusCode != 200 || h["proto"] != 2.0 || h["min_proto"] != 1.0 {
 		t.Fatalf("hello: %d %v %v", resp.StatusCode, h, err)
 	}
 	if id, _ := h["server_id"].(string); id == "" || id == "unset" {

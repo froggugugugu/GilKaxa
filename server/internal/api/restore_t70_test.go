@@ -38,7 +38,7 @@ func t70JSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 // 契約: hello は restore_epoch / restore_id / restore_declared を返す。復元後は新しい値。T71 前は declared = false。
 func TestT70HelloRestoreFields(t *testing.T) {
 	e := t17New(t)
-	h := NewRouter(Deps{Proto: 1, MinProto: 1, ServerID: t70Server, ServerVersion: "t", Restore: service.NewRestoreService(e.st)})
+	h := NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: t70Server, ServerVersion: "t", Restore: service.NewRestoreService(e.st)})
 	got := t70JSON(t, do(h, "GET", "/v1/hello", nil, ""))
 	if got["restore_epoch"] != 0.0 || got["restore_id"] != t70Restore || got["restore_declared"] != false {
 		t.Fatalf("復元前: %v", got)

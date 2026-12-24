@@ -26,10 +26,27 @@ type itemJSON struct {
 	Deleted      bool   `json:"deleted"`
 	AuthorMember string `json:"author_member"`
 	CreatedAt    int64  `json:"created_at"`
+	// 封じた鍵の世代と、封じ直しだけの版の印(ADR-020 判断 4 / 5)。
+	KeyGeneration int64 `json:"key_generation"`
+	Resealed      bool  `json:"resealed"`
 }
 
 func toItemJSON(v store.ItemVersion) itemJSON {
-	return itemJSON{v.VaultID, v.ItemID, v.Version, v.Seq, base64.StdEncoding.EncodeToString(v.Blob), v.Deleted, v.AuthorMember, v.CreatedAt}
+	return itemJSON{v.VaultID, v.ItemID, v.Version, v.Seq, base64.StdEncoding.EncodeToString(v.Blob), v.Deleted, v.AuthorMember, v.CreatedAt,
+		v.KeyGeneration, v.Resealed}
+}
+
+// staleKeyGenerationResponse は OpenAPI の StaleKeyGenerationError(409)。key_generation は保管庫の今の世代。
+type staleKeyGenerationResponse struct {
+	Error         errorBody `json:"error"`
+	KeyGeneration int64     `json:"key_generation"`
+}
+
+func writeStaleKeyGeneration(w http.ResponseWriter, current int64) {
+	WriteJSON(w, http.StatusConflict, staleKeyGenerationResponse{
+		Error:         errorBody{Code: "stale_key_generation", Message: "key_generation does not match the vault"},
+		KeyGeneration: current,
+	})
 }
 
 type putItemResponse struct {
@@ -91,7 +108,7 @@ func (h *itemsHandler) put(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	base, blob, err := ParsePutItemRequest(body)
+	req, err := ParsePutItem(body)
 	if errors.Is(err, errItemBlobTooLarge) {
 		WriteError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "blob too large")
 		return
@@ -101,7 +118,7 @@ func (h *itemsHandler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	v, err := h.svc.Put(r.Context(), p.Member, vaultID, itemID, base, blob)
+	v, err := h.svc.PutSealed(r.Context(), p.Member, vaultID, itemID, req.BaseVersion, req.Blob, req.KeyGeneration, req.Resealed)
 	h.finish(w, r, v, err)
 }
 
@@ -160,7 +177,10 @@ func (h *itemsHandler) writeServiceError(w http.ResponseWriter, r *http.Request,
 
 func writeItemError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
 	var ce *service.ItemConflictError
+	var se *service.StaleKeyGenerationError
 	switch {
+	case errors.As(err, &se):
+		writeStaleKeyGeneration(w, se.Current)
 	case errors.As(err, &ce):
 		WriteJSON(w, http.StatusConflict, itemConflictResponse{
 			Error:  errorBody{Code: "version_conflict", Message: "base_version does not match the latest version"},
@@ -185,31 +205,53 @@ func writeItemError(w http.ResponseWriter, r *http.Request, log *slog.Logger, er
 // base_version は 0 以上の整数で必須、blob は標準 Base64(パディングあり)で空は不可、復号後 512 KiB 以下(超過は errItemBlobTooLarge)。未知のフィールドは無視し、
 // 末尾に余分な JSON があれば拒否する。受理したとき blob を再エンコードすると入力と一致する。
 func ParsePutItemRequest(body []byte) (baseVersion int64, blob []byte, err error) {
+	req, err := ParsePutItem(body)
+	return req.BaseVersion, req.Blob, err
+}
+
+// PutItemBody は PUT の本文の解析結果。KeyGeneration は省略なら 1、Resealed は省略なら false。
+type PutItemBody struct {
+	BaseVersion   int64
+	Blob          []byte
+	KeyGeneration int64
+	Resealed      bool
+}
+
+// ParsePutItem は ParsePutItemRequest に加えて、任意の key_generation(1 以上の整数)と resealed(真偽値)を読む。
+func ParsePutItem(body []byte) (PutItemBody, error) {
 	var req struct {
-		BaseVersion *int64  `json:"base_version"`
-		Blob        *string `json:"blob"`
+		BaseVersion   *int64  `json:"base_version"`
+		Blob          *string `json:"blob"`
+		KeyGeneration *int64  `json:"key_generation"`
+		Resealed      bool    `json:"resealed"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if err := dec.Decode(&req); err != nil {
-		return 0, nil, err
+		return PutItemBody{}, err
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return 0, nil, errBadItemBody
+		return PutItemBody{}, errBadItemBody
 	}
 	if req.BaseVersion == nil || *req.BaseVersion < 0 || req.Blob == nil || *req.Blob == "" {
-		return 0, nil, errBadItemBody
+		return PutItemBody{}, errBadItemBody
+	}
+	gen := int64(1)
+	if req.KeyGeneration != nil {
+		if gen = *req.KeyGeneration; gen < 1 {
+			return PutItemBody{}, errBadItemBody
+		}
 	}
 	if strings.ContainsAny(*req.Blob, "\r\n") { // 標準デコーダは改行を読み飛ばすので明示的に拒否する
-		return 0, nil, errBadItemBody
+		return PutItemBody{}, errBadItemBody
 	}
 	b, err := base64.StdEncoding.Strict().DecodeString(*req.Blob)
 	if err != nil || len(b) == 0 {
-		return 0, nil, errBadItemBody
+		return PutItemBody{}, errBadItemBody
 	}
 	if len(b) > MaxItemBlobBytes {
-		return 0, nil, errItemBlobTooLarge
+		return PutItemBody{}, errItemBlobTooLarge
 	}
-	return *req.BaseVersion, b, nil
+	return PutItemBody{BaseVersion: *req.BaseVersion, Blob: b, KeyGeneration: gen, Resealed: req.Resealed}, nil
 }
 
 var (

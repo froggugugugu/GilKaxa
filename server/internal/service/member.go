@@ -123,7 +123,9 @@ func (s *MemberService) Redeem(ctx context.Context, in RedeemInput) (RedeemResul
 		}); err != nil {
 			return err
 		}
-		if _, err := q.InsertVault(ctx, store.Vault{ID: in.VaultID, Kind: "personal", MetaBlob: in.VaultMetaBlob, CreatedAt: now}); err != nil {
+		// 個人の保管庫の持ち主は本人(ADR-020 判断 2)。包みは M1 の匿名の形のまま(wrapped_by なし。D-2)。
+		if _, err := q.InsertVault(ctx, store.Vault{ID: in.VaultID, Kind: "personal", MetaBlob: in.VaultMetaBlob, CreatedAt: now,
+			OwnerMember: &in.MemberID}); err != nil {
 			return err
 		}
 		if _, err := q.UpsertMembership(ctx, store.Membership{VaultID: in.VaultID, MemberID: in.MemberID, Role: "editor", KeyGeneration: 1}); err != nil {
@@ -148,6 +150,13 @@ func (s *MemberService) Redeem(ctx context.Context, in RedeemInput) (RedeemResul
 // 対象が居なければ ErrMemberNotFound、管理者自身・無効化済みなら *InputError。
 // 既に承認済みなら何も変えずに現在の行を返す(冪等)。
 func (s *MemberService) Approve(ctx context.Context, actor store.Member, memberID string, approvalSig []byte) (store.Member, error) {
+	return s.ApproveWithRoster(ctx, actor, memberID, approvalSig, nil, "")
+}
+
+// ApproveWithRoster は Approve に加えて、roster があれば名簿の置き換えを同じトランザクションで行う(ADR-020 判断 3)。
+// 名簿の版が今の版以下なら *RosterConflictError で、承認も行わない。既に承認済みなら名簿も保存しない(冪等)。
+// deviceID は名簿を登録した端末(記録用)。
+func (s *MemberService) ApproveWithRoster(ctx context.Context, actor store.Member, memberID string, approvalSig []byte, roster *RosterInput, deviceID string) (store.Member, error) {
 	if actor.Role != "admin" {
 		return store.Member{}, ErrNotAdmin
 	}
@@ -167,6 +176,74 @@ func (s *MemberService) Approve(ctx context.Context, actor store.Member, memberI
 			return nil
 		}
 		if err := q.ApproveMember(ctx, memberID, approvalSig); err != nil {
+			return err
+		}
+		if roster != nil {
+			if err := putRoster(ctx, q, *roster, deviceID); err != nil {
+				return err
+			}
+		}
+		out, err = q.GetMember(ctx, memberID)
+		return err
+	})
+	return out, mapStoreErr(err)
+}
+
+// ErrCannotDisableAdmin は管理者を家族から削除しようとした(409 cannot_disable_admin)。
+var ErrCannotDisableAdmin = errors.New("service: an admin cannot be disabled")
+
+// OpsMemberDisabled は家族の削除の ops_event.kind。detail は "member_id=<uuid>" だけ。
+const OpsMemberDisabled = "member_disabled"
+
+// Disable は管理者 actor が家族 memberID を削除する(FR-023。ADR-020 判断 6)。1 つのトランザクションで次を行う。
+//   - member.status を disabled にする(以後その人の全端末の要求は認証の段で 403 member_disabled)
+//   - その人が入っていた共有の保管庫の membership と包みを消し、保管庫に作り直し待ちの印を付ける。
+//     その人が持ち主だった共有の保管庫は持ち主なしになる(管理者が指名する)
+//   - 名簿を roster(必須)に置き換える。版が今の版以下なら *RosterConflictError で、何も変えない
+//
+// 個人の保管庫は消さない(誰にも読めない暗号文として残る)。取り消す操作は無い。すでに削除済みなら何もせず成功(名簿も保存しない)。
+// 管理者以外は ErrNotAdmin、対象が居なければ ErrMemberNotFound、対象が管理者なら ErrCannotDisableAdmin。
+func (s *MemberService) Disable(ctx context.Context, actor store.Member, memberID string, roster RosterInput, deviceID string) (store.Member, error) {
+	if actor.Role != "admin" {
+		return store.Member{}, ErrNotAdmin
+	}
+	var out store.Member
+	err := s.st.Update(ctx, func(q *store.Queries) error {
+		m, err := q.GetMember(ctx, memberID)
+		if err != nil {
+			return err
+		}
+		if m.Role == "admin" {
+			return ErrCannotDisableAdmin
+		}
+		if m.Status == "disabled" {
+			out = m
+			return nil
+		}
+		if err := q.SetMemberStatus(ctx, memberID, "disabled"); err != nil {
+			return err
+		}
+		vaults, err := q.ListVaultsForMember(ctx, memberID)
+		if err != nil {
+			return err
+		}
+		for _, v := range vaults {
+			if v.Kind != "shared" {
+				continue
+			}
+			if v.OwnerMember != nil && *v.OwnerMember == memberID {
+				if err := q.SetVaultOwner(ctx, v.ID, nil); err != nil {
+					return err
+				}
+			}
+			if err := removeFromVault(ctx, q, v.ID, memberID); err != nil {
+				return err
+			}
+		}
+		if err := putRoster(ctx, q, roster, deviceID); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsMemberDisabled, "member_id="+memberID); err != nil {
 			return err
 		}
 		out, err = q.GetMember(ctx, memberID)

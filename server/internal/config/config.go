@@ -62,13 +62,13 @@ const (
 	DefaultShutdownTimeout = 10 * time.Second
 	DefaultBackupDaily     = 7
 	DefaultBackupWeekly    = 4
-	// DefaultOpsEventRetentionDays は ops_event の保持日数。【仮定】90 日(PRD の FR-029 に値の指定なし)。
+	// DefaultOpsEventRetentionDays は ops_event の保持日数。90 日(2026-12-25 人間の決定。PRD の FR-029 に値の指定なし)。
 	DefaultOpsEventRetentionDays = 90
-	// DefaultSelfCheckInterval はセルフチェックの間隔。【仮定】1 時間(PRD は「定期的に」とだけ定める)。
+	// DefaultSelfCheckInterval はセルフチェックの間隔。1 時間(2026-12-25 人間の決定。PRD は「定期的に」とだけ定める)。
 	DefaultSelfCheckInterval = time.Hour
 	// MinSelfCheckInterval は間隔の下限(短すぎる指定で ops_event とログを増やさない)。
 	MinSelfCheckInterval = time.Minute
-	// DefaultSelfCheckDiskMinMB はディスクの空きの下限(MB)。【仮定】1024 MB。
+	// DefaultSelfCheckDiskMinMB はディスクの空きの下限(MB)。1024 MB(2026-12-25 人間の決定)。
 	DefaultSelfCheckDiskMinMB = 1024
 )
 
@@ -143,7 +143,7 @@ var known = map[string]bool{
 	EnvAgeRecipient: true, EnvBackupDir: true, EnvBackupCopyDir: true, EnvBackupCopyCmd: true,
 	EnvBackupDaily: true, EnvBackupWeekly: true,
 	EnvOpsEventRetentionDays: true,
-	EnvSelfCheckInterval: true, EnvSelfCheckDiskMinMB: true,
+	EnvSelfCheckInterval:     true, EnvSelfCheckDiskMinMB: true,
 	EnvSMTPAddr: true, EnvSMTPFrom: true, EnvSMTPTo: true, EnvSMTPUsername: true, EnvSMTPPassword: true,
 	EnvSMTPAllowPlaintext: true,
 }

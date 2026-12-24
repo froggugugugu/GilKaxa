@@ -109,6 +109,7 @@ type onbReq struct {
 	ts     int64
 	badSig bool
 	devID  string
+	proto  int64 // 0 なら 1(M1 の端末)
 }
 
 func (e *onbEnv) send(priv ed25519.PrivateKey, devID, method, uri string, body []byte, o onbReq) *httptest.ResponseRecorder {
@@ -120,13 +121,16 @@ func (e *onbEnv) send(priv ed25519.PrivateKey, devID, method, uri string, body [
 	if o.devID != "" {
 		devID = o.devID
 	}
-	canon := auth.Canonical(method, uri, body, o.ts, nonce, 1)
+	if o.proto == 0 {
+		o.proto = 1
+	}
+	canon := auth.Canonical(method, uri, body, o.ts, nonce, o.proto)
 	sig := ed25519.Sign(priv, canon)
 	if o.badSig {
 		sig[0] ^= 0xff
 	}
 	req := httptest.NewRequest(method, uri, bytes.NewReader(body))
-	req.Header.Set("X-GK-Proto", "1")
+	req.Header.Set("X-GK-Proto", strconv.FormatInt(o.proto, 10))
 	req.Header.Set("X-GK-Device", devID)
 	req.Header.Set("X-GK-Ts", strconv.FormatInt(o.ts, 10))
 	req.Header.Set("X-GK-Nonce", nonce)

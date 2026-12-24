@@ -45,14 +45,18 @@ var wantTables = map[string][]string{
 	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status"},
 	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen"},
 	"invite":         {"token_hash*1", "role", "created_by", "expires_at", "used_at"},
-	"vault":          {"id*1", "kind", "meta_blob", "created_at"},
+	"vault":          {"id*1", "kind", "meta_blob", "created_at", "owner_member", "key_generation", "rotation_pending"},
 	"membership":     {"vault_id*1", "member_id*2", "role", "key_generation"},
-	"vault_key_wrap": {"vault_id*1", "member_id*2", "key_generation*3", "wrapped_vk"},
-	"item_version":   {"vault_id*1", "item_id*2", "version*3", "seq", "blob", "deleted", "author_member", "created_at"},
+	"vault_key_wrap": {"vault_id*1", "member_id*2", "key_generation*3", "wrapped_vk", "wrapped_by"},
+	"item_version":   {"vault_id*1", "item_id*2", "version*3", "seq", "blob", "deleted", "author_member", "created_at", "key_generation", "resealed"},
 	"change_log":     {"seq*1", "vault_id", "kind", "ref"},
 	"request_nonce":  {"device_id*1", "nonce*2", "ts"},
 	"ops_event":      {"ts", "kind", "detail"},
 	"auth_challenge": {"purpose*1", "challenge*2", "member_id", "expires_at"},
+	// 0003_sharing(ADR-020)
+	"member_roster":      {"id*1", "version", "members", "sig", "posted_by_device", "posted_at"},
+	"membership_removed": {"vault_id*1", "member_id*2", "seq", "role", "key_generation", "removed_at"},
+	"vault_rotation":     {"vault_id*1", "key_generation*2", "rotated_by", "removed_members", "rotated_at"},
 }
 
 func TestSchemaMatchesAppendixC(t *testing.T) {
@@ -80,7 +84,7 @@ func TestSchemaMatchesAppendixC(t *testing.T) {
 	}
 	var ver int
 	s.R.x.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver)
-	if ver != 2 {
+	if ver != 3 {
 		t.Errorf("user_version=%d", ver)
 	}
 	var mode string
@@ -447,7 +451,7 @@ func TestMetaAndDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := s.R.GetMeta(ctx)
-	if m.ServerID != "srv-1" || m.SchemaVersion != 2 {
+	if m.ServerID != "srv-1" || m.SchemaVersion != 3 {
 		t.Fatalf("%+v", m)
 	}
 	d, _ := s.R.GetDevice(ctx, "d1")
@@ -576,7 +580,7 @@ func TestMigration0002BackfillsRestoreID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !isHex32(m.RestoreID) || m.RestoreEpoch != 0 || m.RestoreBaseID != nil || m.RestoreHeadSeq != nil || m.RestoredAt != nil || m.SchemaVersion != 2 {
+	if !isHex32(m.RestoreID) || m.RestoreEpoch != 0 || m.RestoreBaseID != nil || m.RestoreHeadSeq != nil || m.RestoredAt != nil || m.SchemaVersion != 3 {
 		t.Fatalf("meta = %+v", m)
 	}
 	if b, _ := filepath.Glob(path + ".pre-v1-*"); len(b) != 1 {

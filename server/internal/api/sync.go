@@ -15,6 +15,15 @@ type syncVaultJSON struct {
 	Kind      string `json:"kind"`
 	MetaBlob  string `json:"meta_blob"`
 	CreatedAt int64  `json:"created_at"`
+	// 持ち主(居なければ null)・鍵の今の世代・作り直し待ち(ADR-020)。
+	OwnerMember     *string `json:"owner_member"`
+	KeyGeneration   int64   `json:"key_generation"`
+	RotationPending bool    `json:"rotation_pending"`
+}
+
+func toVaultJSON(v store.Vault) syncVaultJSON {
+	return syncVaultJSON{ID: v.ID, Kind: v.Kind, MetaBlob: base64.StdEncoding.EncodeToString(v.MetaBlob), CreatedAt: v.CreatedAt,
+		OwnerMember: v.OwnerMember, KeyGeneration: v.KeyGeneration, RotationPending: v.RotationPending}
 }
 
 type syncMembershipJSON struct {
@@ -22,6 +31,8 @@ type syncMembershipJSON struct {
 	MemberID      string `json:"member_id"`
 	Role          string `json:"role"`
 	KeyGeneration int64  `json:"key_generation"`
+	// Removed は保管庫から外れた印(同期でだけ true になる。false は省く)。
+	Removed bool `json:"removed,omitempty"`
 }
 
 type syncKeyWrapJSON struct {
@@ -29,6 +40,8 @@ type syncKeyWrapJSON struct {
 	MemberID      string `json:"member_id"`
 	KeyGeneration int64  `json:"key_generation"`
 	WrappedVK     string `json:"wrapped_vk"`
+	// WrappedBy は送り主(送り主つきの包み)。M1 の匿名の包みは null。
+	WrappedBy *string `json:"wrapped_by"`
 }
 
 // syncChangeJSON は Change。kind に対応する 1 つのフィールドだけが入る。
@@ -63,6 +76,8 @@ type syncPageResponse struct {
 	RestoreEpoch    int64  `json:"restore_epoch"`
 	RestoreID       string `json:"restore_id"`
 	RestoreDeclared bool   `json:"restore_declared"`
+	// RosterVersion は名簿の今の版(無ければ 0)。
+	RosterVersion int64 `json:"roster_version"`
 }
 
 // SyncModule は GET /v1/sync を登録する Module。
@@ -84,7 +99,8 @@ func syncHandler(w http.ResponseWriter, r *http.Request, svc *service.SyncServic
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	page, err := svc.Pull(r.Context(), p.Member.ID, since, limit)
+	// X-GK-Proto は NewRouter が受理範囲を確かめ済み。版 1 の端末には個人の保管庫だけを返す(ADR-020 D-8)。
+	page, err := svc.PullFor(r.Context(), p.Member.ID, requestProto(r), since, limit)
 	if err != nil {
 		log.Error("api: sync failed", "err", err)
 		WriteError(w, http.StatusInternalServerError, "internal", "internal error")
@@ -126,16 +142,19 @@ func toSyncResponse(p service.SyncPage) syncPageResponse {
 	b64 := base64.StdEncoding.EncodeToString
 	out := syncPageResponse{Changes: make([]syncChangeJSON, 0, len(p.Changes)), Cursor: p.Cursor, HasMore: p.HasMore, HeadSeq: p.HeadSeq,
 		Members:      make([]syncMemberJSON, 0, len(p.Members)),
-		RestoreEpoch: p.Restore.Epoch, RestoreID: p.Restore.ID, RestoreDeclared: p.Restore.Declared}
+		RestoreEpoch: p.Restore.Epoch, RestoreID: p.Restore.ID, RestoreDeclared: p.Restore.Declared, RosterVersion: p.RosterVersion}
 	for _, c := range p.Changes {
 		cj := syncChangeJSON{Seq: c.Seq, Kind: c.Kind, VaultID: c.VaultID}
 		switch {
 		case c.Vault != nil:
-			cj.Vault = &syncVaultJSON{c.Vault.ID, c.Vault.Kind, b64(c.Vault.MetaBlob), c.Vault.CreatedAt}
+			vj := toVaultJSON(*c.Vault)
+			cj.Vault = &vj
 		case c.Membership != nil:
-			cj.Membership = &syncMembershipJSON{c.Membership.VaultID, c.Membership.MemberID, c.Membership.Role, c.Membership.KeyGeneration}
+			cj.Membership = &syncMembershipJSON{c.Membership.VaultID, c.Membership.MemberID, c.Membership.Role, c.Membership.KeyGeneration,
+				c.MembershipRemoved}
 		case c.KeyWrap != nil:
-			cj.KeyWrap = &syncKeyWrapJSON{c.KeyWrap.VaultID, c.KeyWrap.MemberID, c.KeyWrap.KeyGeneration, b64(c.KeyWrap.WrappedVK)}
+			cj.KeyWrap = &syncKeyWrapJSON{c.KeyWrap.VaultID, c.KeyWrap.MemberID, c.KeyWrap.KeyGeneration, b64(c.KeyWrap.WrappedVK),
+				c.KeyWrap.WrappedBy}
 		case c.Item != nil:
 			ij := toItemJSON(*c.Item)
 			cj.Item = &ij

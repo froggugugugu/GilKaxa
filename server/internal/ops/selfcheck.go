@@ -40,16 +40,16 @@ const (
 
 // セルフチェックの既定値。
 const (
-	// DefaultSelfCheckDiskMinFree はディスクの空きの下限。【仮定】1 GiB(PRD に値の指定なし)。
+	// DefaultSelfCheckDiskMinFree はディスクの空きの下限。1 GiB(2026-12-25 人間の決定。PRD に値の指定なし)。
 	DefaultSelfCheckDiskMinFree = 1 << 30
-	// DefaultSelfCheckBackupMaxAge は「最後のバックアップが古い」とみなすまでの時間。日次(24 時間)の 2 回分。
+	// DefaultSelfCheckBackupMaxAge は「最後のバックアップが古い」とみなすまでの時間。日次(24 時間)の 2 回分(2026-12-25 人間の決定)。
 	DefaultSelfCheckBackupMaxAge = 48 * time.Hour
 	// DefaultSelfCheckBackupGrace は、起動してから最初のバックアップの結果を待つ時間(この間は記録が無くても正常とする)。
 	DefaultSelfCheckBackupGrace = time.Hour
-	// DefaultSelfCheckCertWarnBefore は証明書の期限の何日前から警告するか。【仮定】30 日。
+	// DefaultSelfCheckCertWarnBefore は証明書の期限の何日前から警告するか。30 日(2026-12-25 人間の決定)。
 	DefaultSelfCheckCertWarnBefore = 30 * 24 * time.Hour
 	// selfCheckNotifyStreak は、同じ項目の異常が何回続いたら通知するか。起動直後の一時的な異常
-	// (Tailscale のサイドカーがまだ上がっていない等)でメールを出さないため、2 回目で通知する。
+	// (Tailscale のサイドカーがまだ上がっていない等)でメールを出さないため、2 回目で通知する(2026-12-25 人間の決定)。
 	selfCheckNotifyStreak = 2
 )
 
