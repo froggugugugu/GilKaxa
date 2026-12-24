@@ -2,7 +2,7 @@
   "format_version": 1,
   "kind": "key_rotation",
   "description": "保管庫の鍵の世代(ADR-020 判断 4 / 5)。サーバーの書き込みの判定(世代の食い違いは 409 stale_key_generation)、端末の世代の受け入れ(逆行を拒む)、封じ直しの版の扱い、世代の違う鍵で開けないこと。",
-  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `server_write` は権限(403)を通った後のサーバーの判定で、順は 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。`head_version` 0 はアイテムが無いこと。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。`device_generation` の `known_generation` は端末が受け入れ済みの世代(無ければ 0)。`history` の `versions` は版の昇順で、`displayed_version` は更新者・更新日時の表示に使う版(封じ直しでない最新の版)。`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `server_write` は権限(403)を通った後のサーバーの判定で、順は 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。そのあと封じ直しの印を見る: `resealed` が true なのに、アイテムが無い・最新版が削除済み・最新版の世代 `head_key_generation` が保管庫の世代以上なら 400 `bad_request`。`head_version` 0 はアイテムが無いこと(`head_key_generation` は 0)。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。`device_generation` の `known_generation` は端末が受け入れ済みの世代(無ければ 0)。`history` の `versions` は版の昇順で、`displayed_version` は更新者・更新日時の表示に使う版(封じ直しでない最新の版)。`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。",
   "source": [
     "docs/adr/ADR_020_vault-sharing.md 判断 4 / 5",
     "protocol/openapi.yaml putItem / deleteItem / rotateVaultKey"
@@ -16,10 +16,11 @@
       "id": "write-current-generation",
       "mode": "server_write",
       "description": "今の世代で封じた更新は受け入れる",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 2,
@@ -37,10 +38,11 @@
       "id": "write-create-current-generation",
       "mode": "server_write",
       "description": "今の世代で封じた新規作成",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 0,
         "head_deleted": false,
+        "head_key_generation": 0,
         "base_version": 0,
         "vault_generation": 2,
         "key_generation": 2,
@@ -58,10 +60,11 @@
       "id": "write-old-generation",
       "mode": "server_write",
       "description": "古い世代で封じた書き込み(作り直しを知らない端末)は 409。本文に今の世代",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 1,
@@ -78,10 +81,11 @@
       "id": "write-create-old-generation",
       "mode": "server_write",
       "description": "古い世代で封じた新規作成も 409",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 0,
         "head_deleted": false,
+        "head_key_generation": 0,
         "base_version": 0,
         "vault_generation": 2,
         "key_generation": 1,
@@ -98,10 +102,11 @@
       "id": "write-future-generation",
       "mode": "server_write",
       "description": "保管庫より先の世代は 409(サーバーがまだ知らない世代)",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 3,
@@ -118,10 +123,11 @@
       "id": "write-default-generation-after-rotation",
       "mode": "server_write",
       "description": "世代を省いた書き込み(M1 の形。1 とみなす)は、作り直した後は 409",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 1,
@@ -138,10 +144,11 @@
       "id": "write-version-conflict-before-generation",
       "mode": "server_write",
       "description": "版も世代も古いときは、版の食い違い(最新版つきの 409)を先に返す",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 2,
         "vault_generation": 2,
         "key_generation": 1,
@@ -157,10 +164,11 @@
       "id": "write-missing-before-generation",
       "mode": "server_write",
       "description": "無いアイテムへの更新は、世代が古くても 404",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 0,
         "head_deleted": false,
+        "head_key_generation": 0,
         "base_version": 2,
         "vault_generation": 2,
         "key_generation": 1,
@@ -176,10 +184,11 @@
       "id": "write-reseal",
       "mode": "server_write",
       "description": "封じ直し(中身は同じ。新しい世代・印つき)は新しい版になる",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 2,
@@ -197,10 +206,11 @@
       "id": "write-reseal-conflict",
       "mode": "server_write",
       "description": "封じ直しが版の食い違いになったら 409(端末はその版をあきらめて次の機会に回す)",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 4,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 2,
@@ -216,10 +226,11 @@
       "id": "write-reseal-old-generation",
       "mode": "server_write",
       "description": "封じ直しの途中でさらに作り直されたら 409(今の世代で作り直す)",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 3,
         "key_generation": 2,
@@ -233,13 +244,116 @@
       }
     },
     {
-      "id": "delete-ignores-generation",
+      "id": "write-reseal-same-generation",
       "mode": "server_write",
-      "description": "削除は世代を問わない。版には保管庫の今の世代が入る",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "description": "最新版がすでに今の世代なのに封じ直しの印を付けた(編集を封じ直しに見せる)は 400",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 2,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-never-rotated",
+      "mode": "server_write",
+      "description": "作り直していない保管庫(世代 1)での封じ直しの印は 400",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 2,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 2,
+        "vault_generation": 1,
+        "key_generation": 1,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-create",
+      "mode": "server_write",
+      "description": "新規作成に封じ直しの印は付けられない(400)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 0,
+        "head_deleted": false,
+        "head_key_generation": 0,
+        "base_version": 0,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-after-delete",
+      "mode": "server_write",
+      "description": "削除済みからの復活に封じ直しの印は付けられない(400)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": true,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-edit-same-generation",
+      "mode": "server_write",
+      "description": "今の世代の最新版への編集(印なし)は受け入れる",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 2,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "delete-ignores-generation",
+      "mode": "server_write",
+      "description": "削除は世代を問わない。版には保管庫の今の世代が入る",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 1,
@@ -257,10 +371,11 @@
       "id": "delete-version-conflict",
       "mode": "server_write",
       "description": "削除でも版の食い違いは 409",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": false,
+        "head_key_generation": 1,
         "base_version": 2,
         "vault_generation": 2,
         "key_generation": 2,
@@ -276,10 +391,11 @@
       "id": "delete-already-deleted",
       "mode": "server_write",
       "description": "削除済みの削除は 404",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": true,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 2,
@@ -295,10 +411,11 @@
       "id": "write-restore-after-delete",
       "mode": "server_write",
       "description": "tombstone への書き込み(復活)も今の世代が要る",
-      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
       "input": {
         "head_version": 3,
         "head_deleted": true,
+        "head_key_generation": 1,
         "base_version": 3,
         "vault_generation": 2,
         "key_generation": 2,

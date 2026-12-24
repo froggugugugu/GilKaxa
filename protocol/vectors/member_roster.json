@@ -2,7 +2,7 @@
   "format_version": 1,
   "kind": "member_roster",
   "description": "メンバーの名簿(ADR-020)。管理者署名鍵が、全メンバーの member_id・personal_pk・状態・表示名と、名簿の版・server_id を束縛する。端末は固定済みの管理者署名公開鍵で検証し、受け入れた版より小さい版を拒む。",
-  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-ROSTER-v1`、server_id、version(10 進)、人数(10 進)、続けてメンバーごとに 4 行(member_id、personal_pk の Base64、status、表示名の UTF-8 の Base64)。メンバーは member_id の昇順(入力の順序によらず並べ直す)。status は `active` / `disabled`(承認待ちの人は名簿に入れない)。`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-ROSTER-v1`、server_id、version(10 進)、人数(10 進)、続けてメンバーごとに 4 行(member_id、personal_pk の Base64、status、表示名の UTF-8 の Base64)。メンバーは member_id の昇順(入力の順序によらず並べ直す)。status は `active` / `disabled`(承認待ちの人は名簿に入れない)。`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。`wrap_sender` は、保管庫の鍵の包みを使ってよいかの端末の判定(送り主 `wrapped_by` の規則)。`sender_roster_status` は検証済みの名簿での送り主の状態(`absent` は載っていない)、`sender_is_owner` は送り主が保管庫の今の持ち主か、`accepted_sender_same` は端末がその世代を受け入れ済みなら受け入れたときの送り主と同じか(まだ受け入れていなければ null)。検査の順は 名簿に居るか → 受け入れ済みか → 今の世代か過去の世代か。`use` は受け入れ済みの包みを使い続けること、`accept` は新しく受け入れること。",
   "source": [
     "docs/adr/ADR_020_vault-sharing.md 判断 3",
     "protocol/openapi.yaml Roster / getMembers / putRoster"
@@ -831,6 +831,270 @@
       "expected": {
         "action": "reject",
         "reason": "bad_signature"
+      }
+    },
+    {
+      "id": "wrap-accept-current-owner",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、今の持ち主(active)から初めて受ける",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-accept-first-generation",
+      "mode": "wrap_sender",
+      "description": "世代 1 の保管庫に入ったとき(今の持ち主から)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 1,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-accept-past-from-owner",
+      "mode": "wrap_sender",
+      "description": "途中から入った人が、今の持ち主から過去の世代の包みも受ける",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 3,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-owner",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代を開く(送り主は今も持ち主で active)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-owner-disabled",
+      "mode": "wrap_sender",
+      "description": "持ち主が家族から削除された後も、受け入れ済みの今の世代の包みは使い続ける(保管庫を開けなくならない)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-past-owner-disabled",
+      "mode": "wrap_sender",
+      "description": "前の持ち主(削除済み)が送り主の過去の世代も、受け入れ済みなら使う(履歴と封じ直し前の版)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-former-owner-active",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みなら、送り主が今は持ち主でなくても使う(判定は受け入れのときに済んでいる)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-accept-past-from-disabled-owner",
+      "mode": "wrap_sender",
+      "description": "新しい端末・取り直し: 削除された前の持ち主が送り主の過去の世代は受け入れる",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "neg-wrap-current-from-disabled",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、disabled の人から新しく受け入れない(削除された人が鍵を差し込めない)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_disabled"
+      }
+    },
+    {
+      "id": "neg-wrap-newer-from-disabled",
+      "mode": "wrap_sender",
+      "description": "保管庫の世代より先の世代を disabled の人から受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 3,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_disabled"
+      }
+    },
+    {
+      "id": "neg-wrap-current-from-non-owner",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、持ち主でない active の人から受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_owner"
+      }
+    },
+    {
+      "id": "neg-wrap-past-from-non-owner",
+      "mode": "wrap_sender",
+      "description": "過去の世代でも、持ち主でない active の人からは新しく受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_owner"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-absent",
+      "mode": "wrap_sender",
+      "description": "送り主が名簿に載っていない(公開鍵を確かめられない)包みは受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "absent",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_in_roster"
+      }
+    },
+    {
+      "id": "neg-wrap-accepted-sender-absent",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みでも、送り主が名簿から消えていたら使わない(名簿は削除した人を disabled で残すので、起きたら異常)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "absent",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_in_roster"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-changed",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代の包みの送り主が、受け入れたときと違う(すり替え)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_changed"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-changed-disabled",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代の送り主が、別の disabled の人に替わっている",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_changed"
       }
     }
   ]

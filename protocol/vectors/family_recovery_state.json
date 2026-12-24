@@ -2,7 +2,7 @@
   "format_version": 1,
   "kind": "family_recovery_state",
   "description": "家族リカバリーの要求の状態(ADR-004 改訂 判断 4)。48 時間より前は断片を渡さない・停止の後は渡さない・7 日で失効・同じ本人への要求は同時に 1 件。",
-  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 時刻は Unix 秒(サーバーの時計)。保存する状態は `waiting` / `collected` / `cancelled` / `completed` / `expired`。表示・判定に使う状態 `effective_state` は、保存された状態と時刻から決める: 終わった状態(`cancelled` / `completed` / `expired`)はそのまま、`now >= requested_at + 172800 + 604800` なら `expired`、`collected` はそのまま、`now >= requested_at + 172800` なら `ready`、それ以外は `waiting`。`collect` と `complete` は `ready` / `collected` のときだけ通る(失敗は外から区別できない: collect は 404 `recovery_not_available`、complete は 401 `bad_signature`)。`cancel` は `waiting` / `ready` / `collected` / `cancelled`(冪等)で通り、それ以外は 409 `recovery_request_closed`。`start` は、同じ本人の既存の要求がこの状態のときに新しい要求を始められるか(`waiting` / `ready` / `collected` なら 409 `recovery_request_exists`)。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 時刻は Unix 秒(サーバーの時計)。保存する状態は `waiting` / `collected` / `cancelled` / `completed` / `expired`。`config_removed` は、その操作で本人の設定(サーバーの断片・承認者宛ての包み・封筒)が消えるか: 完了、断片が渡った後の停止、断片が渡ったまま時間で失効した要求の片付け(次の `start`・定期の掃除)で消える。時間で失効した要求は、次の `start` か定期の掃除で `expired` と書き込まれ、一時公開鍵と承認者の包みが消える。表示・判定に使う状態 `effective_state` は、保存された状態と時刻から決める: 終わった状態(`cancelled` / `completed` / `expired`)はそのまま、`now >= requested_at + 172800 + 604800` なら `expired`、`collected` はそのまま、`now >= requested_at + 172800` なら `ready`、それ以外は `waiting`。`collect` と `complete` は `ready` / `collected` のときだけ通る(失敗は外から区別できない: collect は 404 `recovery_not_available`、complete は 401 `bad_signature`)。`cancel` は `waiting` / `ready` / `collected` / `cancelled`(冪等)で通り、それ以外は 409 `recovery_request_closed`。`start` は、同じ本人の既存の要求がこの状態のときに新しい要求を始められるか(`waiting` / `ready` / `collected` なら 409 `recovery_request_exists`)。",
   "source": [
     "docs/adr/ADR_004_family-recovery.md 改訂 判断 4",
     "protocol/openapi.yaml /v1/recovery/requests"
@@ -25,6 +25,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_not_available"
@@ -43,6 +44,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_not_available"
@@ -61,6 +63,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": true,
         "next_state": "collected"
       }
@@ -78,6 +81,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": true,
         "next_state": "collected"
       }
@@ -95,6 +99,7 @@
       },
       "expected": {
         "effective_state": "collected",
+        "config_removed": false,
         "allowed": true,
         "next_state": "collected"
       }
@@ -112,6 +117,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": true,
         "next_state": "collected"
       }
@@ -129,6 +135,7 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_not_available"
@@ -147,6 +154,7 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": false,
         "next_state": "collected",
         "error": "recovery_not_available"
@@ -165,6 +173,7 @@
       },
       "expected": {
         "effective_state": "cancelled",
+        "config_removed": false,
         "allowed": false,
         "next_state": "cancelled",
         "error": "recovery_not_available"
@@ -183,6 +192,7 @@
       },
       "expected": {
         "effective_state": "cancelled",
+        "config_removed": false,
         "allowed": false,
         "next_state": "cancelled",
         "error": "recovery_not_available"
@@ -201,6 +211,7 @@
       },
       "expected": {
         "effective_state": "completed",
+        "config_removed": false,
         "allowed": false,
         "next_state": "completed",
         "error": "recovery_not_available"
@@ -219,6 +230,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_not_available"
@@ -237,6 +249,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": true,
         "next_state": "cancelled"
       }
@@ -254,6 +267,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": true,
         "next_state": "cancelled"
       }
@@ -261,7 +275,7 @@
     {
       "id": "cancel-collected",
       "mode": "transition",
-      "description": "受け取られた後でも止められる(完了 = 資格情報の置き換えを止める。断片は渡ってしまっている)",
+      "description": "受け取られた後でも止められる(完了 = 資格情報の置き換えを止める。断片は渡ってしまっているので、設定も消す)",
       "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
       "input": {
         "stored_state": "collected",
@@ -271,6 +285,7 @@
       },
       "expected": {
         "effective_state": "collected",
+        "config_removed": true,
         "allowed": true,
         "next_state": "cancelled"
       }
@@ -288,6 +303,7 @@
       },
       "expected": {
         "effective_state": "cancelled",
+        "config_removed": false,
         "allowed": true,
         "next_state": "cancelled"
       }
@@ -305,6 +321,7 @@
       },
       "expected": {
         "effective_state": "completed",
+        "config_removed": false,
         "allowed": false,
         "next_state": "completed",
         "error": "recovery_request_closed"
@@ -323,6 +340,7 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_request_closed"
@@ -341,6 +359,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "bad_signature"
@@ -359,6 +378,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": true,
         "allowed": true,
         "next_state": "completed"
       }
@@ -376,6 +396,7 @@
       },
       "expected": {
         "effective_state": "collected",
+        "config_removed": true,
         "allowed": true,
         "next_state": "completed"
       }
@@ -393,6 +414,7 @@
       },
       "expected": {
         "effective_state": "cancelled",
+        "config_removed": false,
         "allowed": false,
         "next_state": "cancelled",
         "error": "bad_signature"
@@ -411,6 +433,7 @@
       },
       "expected": {
         "effective_state": "completed",
+        "config_removed": false,
         "allowed": false,
         "next_state": "completed",
         "error": "bad_signature"
@@ -429,6 +452,7 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": false,
         "next_state": "collected",
         "error": "bad_signature"
@@ -447,6 +471,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_request_exists"
@@ -465,6 +490,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": false,
         "next_state": "waiting",
         "error": "recovery_request_exists"
@@ -483,6 +509,7 @@
       },
       "expected": {
         "effective_state": "collected",
+        "config_removed": false,
         "allowed": false,
         "next_state": "collected",
         "error": "recovery_request_exists"
@@ -501,6 +528,7 @@
       },
       "expected": {
         "effective_state": "cancelled",
+        "config_removed": false,
         "allowed": true,
         "next_state": "cancelled"
       }
@@ -518,8 +546,46 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": true,
-        "next_state": "waiting"
+        "next_state": "expired"
+      }
+    },
+    {
+      "id": "start-after-expiry-collected",
+      "mode": "transition",
+      "description": "断片が渡ったまま失効した後は、設定が消えているので始められない(本人が設定し直す)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "config_removed": true,
+        "allowed": false,
+        "next_state": "expired",
+        "error": "not_approver"
+      }
+    },
+    {
+      "id": "start-after-cancel-late",
+      "mode": "transition",
+      "description": "停止の後は、時間がたっても始められる",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800777610,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "config_removed": false,
+        "allowed": true,
+        "next_state": "cancelled"
       }
     },
     {
@@ -535,6 +601,7 @@
       },
       "expected": {
         "effective_state": "completed",
+        "config_removed": false,
         "allowed": true,
         "next_state": "completed"
       }
@@ -552,6 +619,7 @@
       },
       "expected": {
         "effective_state": "waiting",
+        "config_removed": false,
         "allowed": true,
         "next_state": "waiting"
       }
@@ -569,6 +637,7 @@
       },
       "expected": {
         "effective_state": "ready",
+        "config_removed": false,
         "allowed": true,
         "next_state": "waiting"
       }
@@ -586,6 +655,7 @@
       },
       "expected": {
         "effective_state": "expired",
+        "config_removed": false,
         "allowed": true,
         "next_state": "waiting"
       }

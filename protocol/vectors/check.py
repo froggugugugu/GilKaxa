@@ -651,6 +651,20 @@ for v in docs["member_roster"]["vectors"]:
             fail(f"{v['id']}: 署名検証の結果が期待と違う")
         if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
             fail(f"{v['id']}: signature_b64")
+    elif v["mode"] == "wrap_sender":
+        # 生成器とは別の書き方: 「使ってよい条件」を 1 つの式で書き、理由は拒否のときだけ求める
+        st, same = i["sender_roster_status"], i["accepted_sender_same"]
+        past = i["wrap_generation"] < i["vault_generation"]
+        ok = st != "absent" and (same is True or (same is None and (
+            (st == "active" and i["sender_is_owner"]) or (st == "disabled" and past))))
+        if ok:
+            got = {"action": "use" if same is True else "accept"}
+        else:
+            reason = ("sender_not_in_roster" if st == "absent" else "sender_changed" if same is False
+                      else "sender_not_owner" if st == "active" else "sender_disabled")
+            got = {"action": "reject", "reason": reason}
+        if got != e:
+            fail(f"{v['id']}: 包みの送り主の判定が期待と違う: {got}")
     else:
         if i["server_id"] != i["pinned_server_id"]:
             got = {"action": "reject", "reason": "server_id_mismatch"}
@@ -679,6 +693,8 @@ for v in docs["key_rotation"]["vectors"]:
             got = {"status": 404, "code": "not_found"}
         elif not i["delete"] and i["key_generation"] != i["vault_generation"]:
             got = {"status": 409, "code": "stale_key_generation", "key_generation": i["vault_generation"]}
+        elif not i["delete"] and i["resealed"] and not (head > 0 and not i["head_deleted"] and i["head_key_generation"] < i["vault_generation"]):
+            got = {"status": 400, "code": "bad_request"}
         else:
             got = {"status": 200, "version": head + 1,
                    "stored_key_generation": i["vault_generation"] if i["delete"] else i["key_generation"],
@@ -762,13 +778,16 @@ def fr_box_open(w, n, spk, rsk, head):
 
 
 def fr_srv_open(sealed, epk, esk, member_id, request_id):
-    if len(sealed) != 104:
-        return None
-    shared = x25519(esk, sealed[:32])
-    if shared is None:
-        return None
-    key = gh(b"GKX-FRSRV-v1" + sealed[:32] + epk, 32, shared)
-    return aead_open(sealed[56:], b"GKX-FRSRV-v1" + uid(member_id) + uid(request_id), sealed[32:56], key)
+    """サーバーの封を libsodium の crypto_box_seal_open で開き、文脈を確かめる。戻り値は (share_srv または None, 理由)。"""
+    if len(sealed) != 124:
+        return None, "seal_open_failed"
+    pt = seal_open(sealed, epk, esk)
+    if pt is None:
+        return None, "seal_open_failed"
+    head = b"GKX-FRSRV-v1" + uid(member_id) + uid(request_id)
+    if pt[:len(head)] != head:
+        return None, "context_mismatch"
+    return pt[len(head):], None
 
 
 for v in docs["family_recovery_share"]["vectors"]:
@@ -802,6 +821,14 @@ for v in docs["family_recovery_share"]["vectors"]:
             fail(f"{v['id']}: 包み直しが開かない({why})")
         if w[:24].hex() != i["nonce_hex"] or len(w) != e["wrapped_length"] or base64.b64encode(w).decode() != e["wrapped_b64"] or (head + got).hex() != e["plaintext_hex"]:
             fail(f"{v['id']}: ノンス・長さ・Base64・平文")
+    elif m == "collect_verify":
+        checks = [(i["roster_present"], "roster_missing"), (i["roster_signature_verifies"], "roster_bad_signature"),
+                  (i["approver_roster_status"] == "active", "approver_not_in_roster"), (i["handoff_opens_with_roster_pk"], "handoff_sender_mismatch"),
+                  (i["recovered_pk_matches_roster"], "personal_pk_mismatch"), (not i["is_admin"] or i["admin_sign_pk_matches"] is True, "admin_sign_pk_mismatch")]
+        bad = [r for okc, r in checks if not okc]
+        got = {"action": "abort", "reason": bad[0]} if bad else {"action": "complete"}
+        if got != e:
+            fail(f"{v['id']}: 受け取った材料の確かめが期待と違う: {got}")
     elif m == "handoff_fails":
         head = b"GKX-FRHAND-v1" + uid(i["member_id"]) + uid(i["request_id"])
         got, why = fr_box_open(H(i["wrapped_hex"]), 117, H(i["sender_pk_hex"]), H(i["ephemeral_sk_hex"]), head)
@@ -812,20 +839,22 @@ for v in docs["family_recovery_share"]["vectors"]:
         sealed = H(e["sealed_hex"])
         base_pk = B(32)
         S.crypto_scalarmult_base(base_pk, H(i["server_ephemeral_sk_hex"]))
-        if fr_srv_open(sealed, epk, esk, i["member_id"], i["request_id"]) != H(i["share_srv_hex"]):
-            fail(f"{v['id']}: サーバーの封が開かない")
+        if fr_srv_open(sealed, epk, esk, i["member_id"], i["request_id"]) != (H(i["share_srv_hex"]), None):
+            fail(f"{v['id']}: サーバーの封が crypto_box_seal_open で開かない")
+        if seal_open(sealed, epk, esk) != H(e["plaintext_hex"]) or \
+                (b"GKX-FRSRV-v1" + uid(i["member_id"]) + uid(i["request_id"]) + H(i["share_srv_hex"])).hex() != e["plaintext_hex"]:
+            fail(f"{v['id']}: 平文(接頭辞 ‖ 本人 ‖ 要求 ‖ share_srv)")
         if (epk.hex(), base_pk.raw.hex(), sealed[:32].hex()) != (e["ephemeral_pk_hex"], e["server_ephemeral_pk_hex"], e["server_ephemeral_pk_hex"]):
             fail(f"{v['id']}: 公開鍵")
-        if sealed[32:56].hex() != i["nonce_hex"] or len(sealed) != e["sealed_length"] or base64.b64encode(sealed).decode() != e["sealed_b64"]:
-            fail(f"{v['id']}: ノンス・長さ・Base64")
-        if (b"GKX-FRSRV-v1" + uid(i["member_id"]) + uid(i["request_id"])).hex() != e["ad_hex"]:
-            fail(f"{v['id']}: AD")
+        if len(sealed) != e["sealed_length"] or base64.b64encode(sealed).decode() != e["sealed_b64"]:
+            fail(f"{v['id']}: 長さ・Base64")
     elif m == "server_seal_fails":
-        if fr_srv_open(H(i["sealed_hex"]), H(i["ephemeral_pk_hex"]), H(i["ephemeral_sk_hex"]), i["member_id"], i["request_id"]) is not None:
-            fail(f"{v['id']}: 負例が開いてしまった")
+        got, why = fr_srv_open(H(i["sealed_hex"]), H(i["ephemeral_pk_hex"]), H(i["ephemeral_sk_hex"]), i["member_id"], i["request_id"])
+        if got is not None or why != e["reason"]:
+            fail(f"{v['id']}: 開けてはいけない封の結果が期待と違う({why})")
     else:
         epk, esk = box_kp(H(i["ephemeral_seed_hex"]))
-        srv = fr_srv_open(H(i["server_share_hex"]), epk, esk, i["member_id"], i["request_id"])
+        srv, _ = fr_srv_open(H(i["server_share_hex"]), epk, esk, i["member_id"], i["request_id"])
         appr, why = fr_box_open(H(i["handoff_share_hex"]), 117, H(i["approver_pk_hex"]), esk, b"GKX-FRHAND-v1" + uid(i["member_id"]) + uid(i["request_id"]))
         if srv is None or appr is None:
             fail(f"{v['id']}: 断片が開かない({why})")
@@ -857,6 +886,25 @@ for v in docs["family_recovery_complete"]["vectors"]:
             fail(f"{v['id']}: 署名検証の結果が期待と違う")
         if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
             fail(f"{v['id']}: signature_b64")
+    elif v["mode"] in ("config_sign", "undo_sign"):
+        if v["mode"] == "config_sign":
+            content = "\n".join([i["share_srv_b64"], i["approver_share_b64"], i["family_wrap_b64"], i["family_auth_pk_b64"]])
+            csha = hashlib.sha256(content.encode()).hexdigest()
+            msg = "\n".join(["GKX-FRCONFIG-v1", i["member_id"], i["device_id"], str(i["version"]), i["approver_member_id"], csha])
+            pk = ed_pk(H(i["account_auth_seed_hex"]))
+            if csha != e["content_sha256_hex"] or pk.hex() != e["account_auth_pk_hex"]:
+                fail(f"{v['id']}: 内容のハッシュまたは公開鍵の不一致")
+        else:
+            msg = "\n".join(["GKX-FRUNDO-v1", i["member_id"], i["request_id"], i["device_id"]])
+            pk = ed_pk(H(i["old_account_auth_seed_hex"]))
+            if pk.hex() != e["old_account_auth_pk_hex"]:
+                fail(f"{v['id']}: 公開鍵の不一致")
+        if (msg, msg.encode().hex()) != (e["message_utf8"], e["message_hex"]):
+            fail(f"{v['id']}: 署名対象の不一致")
+        if sign_verify(H(e["signature_hex"]), msg.encode(), pk) != e["signature_verifies"]:
+            fail(f"{v['id']}: 署名検証の結果が期待と違う")
+        if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+            fail(f"{v['id']}: signature_b64")
     else:
         d = hashlib.sha256(f"GKX-FRVERIFY-v1\n{i['server_id']}\n{i['member_id']}\n{i['request_id']}\n".encode() + H(i["ephemeral_pk_hex"])).digest()
         words = [FP_WORDS[b] for b in d[:10]]
@@ -875,15 +923,18 @@ for v in docs["family_recovery_state"]["vectors"]:
         elif st == "waiting" and age >= 172800:
             eff = "ready"
     live = eff in ("waiting", "ready", "collected")
+    timed_out = eff == "expired" and st in ("waiting", "collected")   # 時間で失効したが、まだ書き込まれていない
     table = {
-        "view": (True, st, None),
-        "collect": (eff in ("ready", "collected"), "collected", "recovery_not_available"),
-        "complete": (eff in ("ready", "collected"), "completed", "bad_signature"),
-        "cancel": (live or eff == "cancelled", "cancelled", "recovery_request_closed"),
-        "start": (not live, st, "recovery_request_exists"),
+        "view": (True, st, None, False),
+        "collect": (eff in ("ready", "collected"), "collected", "recovery_not_available", False),
+        "complete": (eff in ("ready", "collected"), "completed", "bad_signature", eff in ("ready", "collected")),
+        "cancel": (live or eff == "cancelled", "cancelled", "recovery_request_closed", live and st == "collected"),
+        "start": (not live and not (timed_out and st == "collected"), "expired" if timed_out else st,
+                  "recovery_request_exists" if live else "not_approver", timed_out and st == "collected"),
     }
-    ok, nxt, err = table[i["action"]]
-    got = {"effective_state": eff, "allowed": ok, "next_state": nxt if ok else st}
+    ok, nxt, err, removed = table[i["action"]]
+    got = {"effective_state": eff, "allowed": ok, "next_state": nxt if (ok or (i["action"] == "start" and timed_out)) else st,
+           "config_removed": removed}
     if not ok:
         got["error"] = err
     if got != e:

@@ -1827,6 +1827,22 @@ def roster_decide(i):
     return "accept", None
 
 
+def roster_wrap_sender(i):
+    """端末が保管庫の鍵の包みを使ってよいかの判定(送り主の規則。2026-12-25 セキュリティ監査 HIGH-1)。"""
+    st = i["sender_roster_status"]
+    if st == "absent":
+        return "reject", "sender_not_in_roster"
+    if i["accepted_sender_same"] is False:
+        return "reject", "sender_changed"
+    if i["accepted_sender_same"] is True:
+        return "use", None  # 受け入れ済みの世代: 当時の送り主なら、その後 disabled になっても使う
+    current = i["wrap_generation"] >= i["vault_generation"]
+    if st == "active":
+        return ("accept", None) if i["sender_is_owner"] else ("reject", "sender_not_owner")
+    # disabled の送り主: 受け入れてよいのは過去の世代だけ(家族から削除された前の持ち主)
+    return ("reject", "sender_disabled") if current else ("accept", None)
+
+
 def gen_member_roster(out):
     vs = []
     src = "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)"
@@ -1942,6 +1958,32 @@ def gen_member_roster(out):
         vs.append({"id": vid, "mode": "acceptance", "description": desc, "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
                    "input": i, "expected": e})
 
+    src_w = "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)"
+    for vid, desc, wgen, vgen, st, owner, same in [
+        ("wrap-accept-current-owner", "今の世代の包みを、今の持ち主(active)から初めて受ける", 2, 2, "active", True, None),
+        ("wrap-accept-first-generation", "世代 1 の保管庫に入ったとき(今の持ち主から)", 1, 1, "active", True, None),
+        ("wrap-accept-past-from-owner", "途中から入った人が、今の持ち主から過去の世代の包みも受ける", 1, 3, "active", True, None),
+        ("wrap-use-accepted-owner", "受け入れ済みの世代を開く(送り主は今も持ち主で active)", 2, 2, "active", True, True),
+        ("wrap-use-accepted-owner-disabled", "持ち主が家族から削除された後も、受け入れ済みの今の世代の包みは使い続ける(保管庫を開けなくならない)", 2, 2, "disabled", False, True),
+        ("wrap-use-accepted-past-owner-disabled", "前の持ち主(削除済み)が送り主の過去の世代も、受け入れ済みなら使う(履歴と封じ直し前の版)", 1, 2, "disabled", False, True),
+        ("wrap-use-accepted-former-owner-active", "受け入れ済みなら、送り主が今は持ち主でなくても使う(判定は受け入れのときに済んでいる)", 1, 2, "active", False, True),
+        ("wrap-accept-past-from-disabled-owner", "新しい端末・取り直し: 削除された前の持ち主が送り主の過去の世代は受け入れる", 1, 2, "disabled", False, None),
+        ("neg-wrap-current-from-disabled", "今の世代の包みを、disabled の人から新しく受け入れない(削除された人が鍵を差し込めない)", 2, 2, "disabled", False, None),
+        ("neg-wrap-newer-from-disabled", "保管庫の世代より先の世代を disabled の人から受け入れない", 3, 2, "disabled", False, None),
+        ("neg-wrap-current-from-non-owner", "今の世代の包みを、持ち主でない active の人から受け入れない", 2, 2, "active", False, None),
+        ("neg-wrap-past-from-non-owner", "過去の世代でも、持ち主でない active の人からは新しく受け入れない", 1, 2, "active", False, None),
+        ("neg-wrap-sender-absent", "送り主が名簿に載っていない(公開鍵を確かめられない)包みは受け入れない", 2, 2, "absent", True, None),
+        ("neg-wrap-accepted-sender-absent", "受け入れ済みでも、送り主が名簿から消えていたら使わない(名簿は削除した人を disabled で残すので、起きたら異常)", 2, 2, "absent", False, True),
+        ("neg-wrap-sender-changed", "受け入れ済みの世代の包みの送り主が、受け入れたときと違う(すり替え)", 2, 2, "active", True, False),
+        ("neg-wrap-sender-changed-disabled", "受け入れ済みの世代の送り主が、別の disabled の人に替わっている", 1, 2, "disabled", False, False),
+    ]:
+        i = {"wrap_generation": wgen, "vault_generation": vgen, "sender_roster_status": st, "sender_is_owner": owner, "accepted_sender_same": same}
+        action, reason = roster_wrap_sender(i)
+        e = {"action": action}
+        if reason:
+            e["reason"] = reason
+        vs.append({"id": vid, "mode": "wrap_sender", "description": desc, "source": src_w, "input": i, "expected": e})
+
     write(out, "member_roster.json", "member_roster",
           "メンバーの名簿(ADR-020)。管理者署名鍵が、全メンバーの member_id・personal_pk・状態・表示名と、名簿の版・server_id を束縛する。"
           "端末は固定済みの管理者署名公開鍵で検証し、受け入れた版より小さい版を拒む。",
@@ -1949,7 +1991,11 @@ def gen_member_roster(out):
           ENC_COMMON + " `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-ROSTER-v1`、server_id、version(10 進)、人数(10 進)、"
           "続けてメンバーごとに 4 行(member_id、personal_pk の Base64、status、表示名の UTF-8 の Base64)。メンバーは member_id の昇順"
           "(入力の順序によらず並べ直す)。status は `active` / `disabled`(承認待ちの人は名簿に入れない)。"
-          "`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。")
+          "`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。"
+          "`wrap_sender` は、保管庫の鍵の包みを使ってよいかの端末の判定(送り主 `wrapped_by` の規則)。`sender_roster_status` は検証済みの名簿での送り主の状態"
+          "(`absent` は載っていない)、`sender_is_owner` は送り主が保管庫の今の持ち主か、`accepted_sender_same` は端末がその世代を受け入れ済みなら"
+          "受け入れたときの送り主と同じか(まだ受け入れていなければ null)。検査の順は 名簿に居るか → 受け入れ済みか → 今の世代か過去の世代か。"
+          "`use` は受け入れ済みの包みを使い続けること、`accept` は新しく受け入れること。")
 
 
 # ---------------------------------------------------------------- key_rotation(鍵の世代。ADR-020 判断 4 / 5)
@@ -1973,6 +2019,9 @@ def rotation_server_write(i):
         return {"status": 409, "code": "version_conflict"}
     if i["key_generation"] != i["vault_generation"]:
         return {"status": 409, "code": "stale_key_generation", "key_generation": i["vault_generation"]}
+    # 封じ直しの印は「古い世代で封じられた、削除されていない最新版」を今の世代で封じ直すときだけ(2026-12-25 セキュリティ監査)
+    if i["resealed"] and (head == 0 or i["head_deleted"] or i["head_key_generation"] >= i["vault_generation"]):
+        return {"status": 400, "code": "bad_request"}
     return {"status": 200, "version": head + 1, "stored_key_generation": i["key_generation"], "stored_resealed": i["resealed"]}
 
 
@@ -1999,26 +2048,32 @@ def rotation_history(i):
 
 def gen_key_rotation(out):
     vs = []
-    src_w = "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代"
+    src_w = "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印"
+    # (id, 説明, 最新版, 最新版が削除済みか, 最新版の世代, base_version, 保管庫の世代, 要求の世代, 封じ直しの印, 削除か)
     w_cases = [
-        ("write-current-generation", "今の世代で封じた更新は受け入れる", 3, False, 3, 2, 2, False, False),
-        ("write-create-current-generation", "今の世代で封じた新規作成", 0, False, 0, 2, 2, False, False),
-        ("write-old-generation", "古い世代で封じた書き込み(作り直しを知らない端末)は 409。本文に今の世代", 3, False, 3, 2, 1, False, False),
-        ("write-create-old-generation", "古い世代で封じた新規作成も 409", 0, False, 0, 2, 1, False, False),
-        ("write-future-generation", "保管庫より先の世代は 409(サーバーがまだ知らない世代)", 3, False, 3, 2, 3, False, False),
-        ("write-default-generation-after-rotation", "世代を省いた書き込み(M1 の形。1 とみなす)は、作り直した後は 409", 3, False, 3, 2, 1, False, False),
-        ("write-version-conflict-before-generation", "版も世代も古いときは、版の食い違い(最新版つきの 409)を先に返す", 3, False, 2, 2, 1, False, False),
-        ("write-missing-before-generation", "無いアイテムへの更新は、世代が古くても 404", 0, False, 2, 2, 1, False, False),
-        ("write-reseal", "封じ直し(中身は同じ。新しい世代・印つき)は新しい版になる", 3, False, 3, 2, 2, True, False),
-        ("write-reseal-conflict", "封じ直しが版の食い違いになったら 409(端末はその版をあきらめて次の機会に回す)", 4, False, 3, 2, 2, True, False),
-        ("write-reseal-old-generation", "封じ直しの途中でさらに作り直されたら 409(今の世代で作り直す)", 3, False, 3, 3, 2, True, False),
-        ("delete-ignores-generation", "削除は世代を問わない。版には保管庫の今の世代が入る", 3, False, 3, 2, 1, False, True),
-        ("delete-version-conflict", "削除でも版の食い違いは 409", 3, False, 2, 2, 2, False, True),
-        ("delete-already-deleted", "削除済みの削除は 404", 3, True, 3, 2, 2, False, True),
-        ("write-restore-after-delete", "tombstone への書き込み(復活)も今の世代が要る", 3, True, 3, 2, 2, False, False),
+        ("write-current-generation", "今の世代で封じた更新は受け入れる", 3, False, 1, 3, 2, 2, False, False),
+        ("write-create-current-generation", "今の世代で封じた新規作成", 0, False, 0, 0, 2, 2, False, False),
+        ("write-old-generation", "古い世代で封じた書き込み(作り直しを知らない端末)は 409。本文に今の世代", 3, False, 1, 3, 2, 1, False, False),
+        ("write-create-old-generation", "古い世代で封じた新規作成も 409", 0, False, 0, 0, 2, 1, False, False),
+        ("write-future-generation", "保管庫より先の世代は 409(サーバーがまだ知らない世代)", 3, False, 1, 3, 2, 3, False, False),
+        ("write-default-generation-after-rotation", "世代を省いた書き込み(M1 の形。1 とみなす)は、作り直した後は 409", 3, False, 1, 3, 2, 1, False, False),
+        ("write-version-conflict-before-generation", "版も世代も古いときは、版の食い違い(最新版つきの 409)を先に返す", 3, False, 1, 2, 2, 1, False, False),
+        ("write-missing-before-generation", "無いアイテムへの更新は、世代が古くても 404", 0, False, 0, 2, 2, 1, False, False),
+        ("write-reseal", "封じ直し(中身は同じ。新しい世代・印つき)は新しい版になる", 3, False, 1, 3, 2, 2, True, False),
+        ("write-reseal-conflict", "封じ直しが版の食い違いになったら 409(端末はその版をあきらめて次の機会に回す)", 4, False, 1, 3, 2, 2, True, False),
+        ("write-reseal-old-generation", "封じ直しの途中でさらに作り直されたら 409(今の世代で作り直す)", 3, False, 1, 3, 3, 2, True, False),
+        ("write-reseal-same-generation", "最新版がすでに今の世代なのに封じ直しの印を付けた(編集を封じ直しに見せる)は 400", 3, False, 2, 3, 2, 2, True, False),
+        ("write-reseal-never-rotated", "作り直していない保管庫(世代 1)での封じ直しの印は 400", 2, False, 1, 2, 1, 1, True, False),
+        ("write-reseal-create", "新規作成に封じ直しの印は付けられない(400)", 0, False, 0, 0, 2, 2, True, False),
+        ("write-reseal-after-delete", "削除済みからの復活に封じ直しの印は付けられない(400)", 3, True, 1, 3, 2, 2, True, False),
+        ("write-edit-same-generation", "今の世代の最新版への編集(印なし)は受け入れる", 3, False, 2, 3, 2, 2, False, False),
+        ("delete-ignores-generation", "削除は世代を問わない。版には保管庫の今の世代が入る", 3, False, 1, 3, 2, 1, False, True),
+        ("delete-version-conflict", "削除でも版の食い違いは 409", 3, False, 1, 2, 2, 2, False, True),
+        ("delete-already-deleted", "削除済みの削除は 404", 3, True, 1, 3, 2, 2, False, True),
+        ("write-restore-after-delete", "tombstone への書き込み(復活)も今の世代が要る", 3, True, 1, 3, 2, 2, False, False),
     ]
-    for vid, desc, head, head_del, base, vgen, kgen, resealed, delete in w_cases:
-        i = {"head_version": head, "head_deleted": head_del, "base_version": base, "vault_generation": vgen,
+    for vid, desc, head, head_del, head_gen, base, vgen, kgen, resealed, delete in w_cases:
+        i = {"head_version": head, "head_deleted": head_del, "head_key_generation": head_gen, "base_version": base, "vault_generation": vgen,
              "key_generation": kgen, "resealed": resealed, "delete": delete}
         vs.append({"id": vid, "mode": "server_write", "description": desc, "source": src_w, "input": i, "expected": rotation_server_write(i)})
 
@@ -2082,7 +2137,8 @@ def gen_key_rotation(out):
           "端末の世代の受け入れ(逆行を拒む)、封じ直しの版の扱い、世代の違う鍵で開けないこと。",
           ["docs/adr/ADR_020_vault-sharing.md 判断 4 / 5", "protocol/openapi.yaml putItem / deleteItem / rotateVaultKey"], vs,
           ENC_COMMON + " `server_write` は権限(403)を通った後のサーバーの判定で、順は 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。"
-          "`head_version` 0 はアイテムが無いこと。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。"
+          "そのあと封じ直しの印を見る: `resealed` が true なのに、アイテムが無い・最新版が削除済み・最新版の世代 `head_key_generation` が保管庫の世代以上なら 400 `bad_request`。"
+          "`head_version` 0 はアイテムが無いこと(`head_key_generation` は 0)。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。"
           "`device_generation` の `known_generation` は端末が受け入れ済みの世代(無ければ 0)。"
           "`history` の `versions` は版の昇順で、`displayed_version` は更新者・更新日時の表示に使う版(封じ直しでない最新の版)。"
           "`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。")
@@ -2096,7 +2152,7 @@ FRHAND_PREFIX = b"GKX-FRHAND-v1"       # 一時公開鍵宛ての包み直し(�
 FRSRV_PREFIX = b"GKX-FRSRV-v1"         # サーバーの断片の封(サーバー → 新しい端末)
 FRSHARE_LEN = 24 + len(FRSHARE_PREFIX) + 16 + 8 + 32 + 16   # 110
 FRHAND_LEN = 24 + len(FRHAND_PREFIX) + 16 + 16 + 32 + 16    # 117
-FRSRV_LEN = 32 + 24 + 32 + 16                               # 104
+FRSRV_LEN = 32 + (len(FRSRV_PREFIX) + 16 + 16 + 32) + 16     # 124(crypto_box_seal: 1 回限りの公開鍵 32 ‖ 平文 76 ‖ MAC 16)
 FR_WAIT_SECONDS = 48 * 3600
 FR_COLLECT_WINDOW_SECONDS = 7 * 86400
 FP_ONSETS = ["b", "d", "f", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "z"]
@@ -2225,36 +2281,50 @@ def frhand_open(wrapped: bytes, sender_pk: bytes, eph_sk: bytes, member_id: str,
     return pt[len(head):], None
 
 
-def frsrv_key(shared: bytes, epk: bytes, recipient_pk: bytes) -> bytes:
-    return blake2b256(FRSRV_PREFIX + epk + recipient_pk, key=shared)
+def frsrv_plain(share_srv: bytes, member_id: str, request_id: str) -> bytes:
+    return FRSRV_PREFIX + uuid_bytes(member_id) + uuid_bytes(request_id) + share_srv
 
 
-def frsrv_ad(member_id: str, request_id: str) -> bytes:
-    return FRSRV_PREFIX + uuid_bytes(member_id) + uuid_bytes(request_id)
+def frsrv_seal(share_srv: bytes, recipient_pk: bytes, server_eph_sk: bytes, member_id: str, request_id: str) -> bytes:
+    """サーバーの断片の封 = crypto_box_seal("GKX-FRSRV-v1" ‖ member_id(16B) ‖ request_id(16B) ‖ share_srv, 一時公開鍵)。
 
-
-def frsrv_seal(share_srv: bytes, recipient_pk: bytes, server_eph_sk: bytes, nonce: bytes, member_id: str, request_id: str) -> bytes:
-    """サーバーの断片の封(サーバーは NaCl の box を持たないので、X25519 + BLAKE2b + XChaCha20-Poly1305 で組む)。
-
-    epk    = X25519 の公開鍵(server_eph_sk から)
-    shared = X25519(server_eph_sk, recipient_pk)
-    key    = BLAKE2b-256(key = shared, msg = "GKX-FRSRV-v1" ‖ epk ‖ recipient_pk)
-    sealed = epk(32) ‖ nonce(24) ‖ XChaCha20-Poly1305(key, nonce, ad = "GKX-FRSRV-v1" ‖ member_id(16B) ‖ request_id(16B), pt = share_srv)
+    匿名の封には AD が無いので、文脈(誰の・どの要求の断片か)は平文の先頭に入れ、開いた側が確かめる(vault_key_wrap_v2 と同じ考え方)。
+    ベクタでは、1 回限りの秘密鍵だけを固定して同じ構成を組む(nonce = BLAKE2b-24(epk ‖ recipient_pk))。
+    出力は、本物の crypto_box_seal_open で開けることを確かめてから採用する。
     """
     epk = nb.crypto_scalarmult_base(server_eph_sk)
-    shared = nb.crypto_scalarmult(server_eph_sk, recipient_pk)
-    return epk + nonce + aead_enc(share_srv, frsrv_ad(member_id, request_id), nonce, frsrv_key(shared, epk, recipient_pk))
+    nonce = gh(epk + recipient_pk, 24)
+    return epk + nb.crypto_box(frsrv_plain(share_srv, member_id, request_id), nonce, recipient_pk, server_eph_sk)
 
 
 def frsrv_open(sealed: bytes, eph_pk: bytes, eph_sk: bytes, member_id: str, request_id: str):
+    """新しい端末の開き方。戻り値は (share_srv または None, 理由)。長さ → 復号 → 文脈の順に確かめる。"""
     if len(sealed) != FRSRV_LEN:
-        return None
-    epk, nonce, ct = sealed[:32], sealed[32:56], sealed[56:]
-    try:
-        shared = nb.crypto_scalarmult(eph_sk, epk)
-    except Exception:
-        return None
-    return aead_dec(ct, frsrv_ad(member_id, request_id), nonce, frsrv_key(shared, epk, eph_pk))
+        return None, "seal_open_failed"
+    pt = seal_open(sealed, eph_pk, eph_sk)
+    if pt is None:
+        return None, "seal_open_failed"
+    head = FRSRV_PREFIX + uuid_bytes(member_id) + uuid_bytes(request_id)
+    if pt[:len(head)] != head:
+        return None, "context_mismatch"
+    return pt[len(head):], None
+
+
+def fr_collect_verify(i):
+    """新しい端末が、受け取った材料を完了の前に確かめる(検査の順)。"""
+    if not i["roster_present"]:
+        return "abort", "roster_missing"
+    if not i["roster_signature_verifies"]:
+        return "abort", "roster_bad_signature"
+    if i["approver_roster_status"] != "active":
+        return "abort", "approver_not_in_roster"
+    if not i["handoff_opens_with_roster_pk"]:
+        return "abort", "handoff_sender_mismatch"
+    if not i["recovered_pk_matches_roster"]:
+        return "abort", "personal_pk_mismatch"
+    if i["is_admin"] and not i["admin_sign_pk_matches"]:
+        return "abort", "admin_sign_pk_mismatch"
+    return "complete", None
 
 
 def gen_family_recovery_share(out):
@@ -2339,7 +2409,12 @@ def gen_family_recovery_share(out):
     e2pk, e2sk = box_keypair(det("frshare:other-ephemeral", 32))
     t = bytearray(hw)
     t[60] ^= 1
+    # サーバーが自分の鍵(xsk)で作った包み: サーバーが申告した公開鍵(xpk)なら開くが、名簿の承認者の公開鍵(apk)では開かない
+    _, _, forged_hw = handoff("neg-handoff-forged-by-server", xsk, epk, member_id, request_id, det("frshare:forged-share", 32))
+    assert frhand_open(forged_hw, xpk, esk, member_id, request_id)[0] == det("frshare:forged-share", 32)
     for vid, desc, w, spk, rsk, mid, rid, reason in [
+        ("neg-handoff-forged-by-server", "サーバーが自分の鍵で作った包み(一時公開鍵を知っているので作れる)。サーバーが申告した公開鍵では開くが、"
+         "名簿で確かめた承認者の公開鍵では開かない(送り主の公開鍵は、必ず名簿から取る)", forged_hw, apk, esk, member_id, request_id, "box_open_failed"),
         ("neg-handoff-other-request", "別の要求の包みとして開く(古い要求の包みの使い回し)", hw, apk, esk, member_id, other_request, "context_mismatch"),
         ("neg-handoff-other-member", "別の本人の包みとして開く", hw, apk, esk, other_member, request_id, "context_mismatch"),
         ("neg-handoff-other-ephemeral", "QR をすり替えた第三者の一時鍵では開けない(包みは承認者が読んだ一時公開鍵宛て)", hw, apk, e2sk, member_id, request_id, "box_open_failed"),
@@ -2354,28 +2429,64 @@ def gen_family_recovery_share(out):
                    "expected": {"opens": False, "reason": reason}})
 
     # 4. サーバーの断片の封(サーバー → 新しい端末。48 時間後の受け取り)
-    src_s = src + "(サーバーの断片を一時公開鍵宛てに封じる。libsodium crypto_scalarmult / crypto_generichash / crypto_aead_xchacha20poly1305_ietf)"
+    src_s = src + "(サーバーの断片を一時公開鍵宛てに封じる。libsodium crypto_box_seal / crypto_box_seal_open。2026-12-25 人間の決定 I-1)"
     srv_esk = det("frshare:server-ephemeral-sk", 32)
-    snonce = det("frshare:server-nonce", 24)
-    sealed = frsrv_seal(share_srv, epk, srv_esk, snonce, member_id, request_id)
-    assert frsrv_open(sealed, epk, esk, member_id, request_id) == share_srv and len(sealed) == FRSRV_LEN
-    vs.append({"id": "server-seal-basic", "mode": "server_seal", "description": "サーバーが 1 回限りの X25519 の鍵で share_srv を封じる。新しい端末は一時秘密鍵で開く", "source": src_s,
-               "input": {"share_srv_hex": share_srv.hex(), "ephemeral_seed_hex": eph_seed.hex(), "server_ephemeral_sk_hex": srv_esk.hex(), "nonce_hex": snonce.hex(),
+    sealed = frsrv_seal(share_srv, epk, srv_esk, member_id, request_id)
+    assert frsrv_open(sealed, epk, esk, member_id, request_id) == (share_srv, None) and len(sealed) == FRSRV_LEN
+    vs.append({"id": "server-seal-basic", "mode": "server_seal",
+               "description": "サーバーが share_srv を、文脈(接頭辞・本人・要求)を前に付けて crypto_box_seal で封じる。新しい端末は一時秘密鍵で開き、文脈を確かめる", "source": src_s,
+               "input": {"share_srv_hex": share_srv.hex(), "ephemeral_seed_hex": eph_seed.hex(), "server_ephemeral_sk_hex": srv_esk.hex(),
                          "member_id": member_id, "request_id": request_id},
-               "expected": {"ephemeral_pk_hex": epk.hex(), "server_ephemeral_pk_hex": sealed[:32].hex(), "ad_hex": frsrv_ad(member_id, request_id).hex(),
+               "expected": {"ephemeral_pk_hex": epk.hex(), "server_ephemeral_pk_hex": sealed[:32].hex(),
+                            "plaintext_hex": frsrv_plain(share_srv, member_id, request_id).hex(),
                             "sealed_hex": sealed.hex(), "sealed_b64": b64(sealed), "sealed_length": len(sealed)}})
     t = bytearray(sealed)
     t[70] ^= 1
-    for vid, desc, sl, pk, sk, mid, rid in [
-        ("neg-server-seal-other-ephemeral", "別の一時鍵では開けない", sealed, e2pk, e2sk, member_id, request_id),
-        ("neg-server-seal-other-request", "別の要求の封として開くと失敗する(AD)", sealed, epk, esk, member_id, other_request),
-        ("neg-server-seal-other-member", "別の本人の封として開くと失敗する(AD)", sealed, epk, esk, other_member, request_id),
-        ("neg-server-seal-tampered", "暗号文を 1 ビット反転すると開けない", bytes(t), epk, esk, member_id, request_id),
+    # 文脈を付けない封(share_srv だけ)と、別の用途の接頭辞の封(長さは同じ)
+    bare = seal_deterministic(share_srv, epk, det("neg-server-seal-bare", 32))
+    other_prefix = seal_deterministic(b"GKX-FRHAND-v" + uuid_bytes(member_id) + uuid_bytes(request_id) + share_srv, epk, det("neg-server-seal-prefix", 32))
+    assert len(other_prefix) == FRSRV_LEN
+    for vid, desc, sl, pk, sk, mid, rid, reason in [
+        ("neg-server-seal-other-ephemeral", "別の一時鍵では開けない", sealed, e2pk, e2sk, member_id, request_id, "seal_open_failed"),
+        ("neg-server-seal-other-request", "別の要求の封として開く(古い要求の封の使い回し)。封は開くが、文脈が合わない", sealed, epk, esk, member_id, other_request, "context_mismatch"),
+        ("neg-server-seal-other-member", "別の本人の封として開く。封は開くが、文脈が合わない", sealed, epk, esk, other_member, request_id, "context_mismatch"),
+        ("neg-server-seal-tampered", "暗号文を 1 ビット反転すると開けない", bytes(t), epk, esk, member_id, request_id, "seal_open_failed"),
+        ("neg-server-seal-no-context", "文脈を付けずに share_srv だけを封じたもの(長さが違う)は受け付けない", bare, epk, esk, member_id, request_id, "seal_open_failed"),
+        ("neg-server-seal-other-prefix", "別の接頭辞で作った封(同じ長さ)は、開いても文脈が合わない", other_prefix, epk, esk, member_id, request_id, "context_mismatch"),
     ]:
-        assert frsrv_open(sl, pk, sk, mid, rid) is None
+        got, why = frsrv_open(sl, pk, sk, mid, rid)
+        assert got is None and why == reason, (vid, why)
         vs.append({"id": vid, "mode": "server_seal_fails", "description": desc, "source": src_s + "。負例",
                    "input": {"sealed_hex": sl.hex(), "ephemeral_pk_hex": pk.hex(), "ephemeral_sk_hex": sk.hex(), "member_id": mid, "request_id": rid},
-                   "expected": {"opens": False}})
+                   "expected": {"opens": False, "reason": reason}})
+
+    # 4b. 受け取った材料の確かめ(新しい端末。完了の前)。サーバーは一時公開鍵を知っているので、自分で選んだ RS から
+    #     server_share・handoff_share・family_wrap を作れ、すべて正常に開く。名簿(管理者署名)で確かめないと見分けられない
+    src_v = "ADR-004 改訂 判断 4 / 5(2026-12-25 セキュリティ監査 H-2 を受けた具体化)。信頼の起点は接続 QR / キットの管理者署名公開鍵"
+    for vid, desc, kw in [
+        ("verify-ok-member", "すべて確かめられた(メンバー)", {}),
+        ("verify-ok-admin", "すべて確かめられた(管理者。種から導いた管理者署名公開鍵も一致)", {"is_admin": True, "admin_sign_pk_matches": True}),
+        ("neg-verify-no-roster", "応答に名簿が無い(確かめようがないので完了しない)", {"roster_present": False}),
+        ("neg-verify-roster-signature", "名簿の署名が、端末の持つ管理者署名公開鍵で検証できない(サーバーが作った名簿)", {"roster_signature_verifies": False}),
+        ("neg-verify-approver-absent", "承認者が名簿に居ない", {"approver_roster_status": "absent"}),
+        ("neg-verify-approver-disabled", "承認者が名簿で disabled", {"approver_roster_status": "disabled"}),
+        ("neg-verify-handoff-sender", "承認者の包みが、名簿の承認者の公開鍵では開かない(サーバーが自分の鍵で作った包み)", {"handoff_opens_with_roster_pk": False}),
+        ("neg-verify-personal-pk", "復元した個人秘密鍵から導いた公開鍵が、名簿の本人の personal_pk と違う(サーバーが選んだ鍵を復元させられた)",
+         {"recovered_pk_matches_roster": False}),
+        ("neg-verify-all-forged", "全部偽造: サーバーが自分で選んだ RS から 3 つの材料を作り、どれも正常に開く。名簿はサーバーには署名できないので、ここで止まる",
+         {"roster_signature_verifies": False, "handoff_opens_with_roster_pk": False, "recovered_pk_matches_roster": False}),
+        ("neg-verify-forged-with-real-roster", "全部偽造 + 本物の名簿: 名簿は検証できるが、包みの送り主と復元した鍵が名簿と合わない",
+         {"handoff_opens_with_roster_pk": False, "recovered_pk_matches_roster": False}),
+        ("neg-verify-admin-seed", "管理者: 個人秘密鍵は合うが、種から導いた管理者署名公開鍵が端末の持つ値と違う", {"is_admin": True, "admin_sign_pk_matches": False}),
+    ]:
+        i = {"roster_present": True, "roster_signature_verifies": True, "approver_roster_status": "active", "handoff_opens_with_roster_pk": True,
+             "recovered_pk_matches_roster": True, "is_admin": False, "admin_sign_pk_matches": None}
+        i.update(kw)
+        action, reason = fr_collect_verify(i)
+        e = {"action": action}
+        if reason:
+            e["reason"] = reason
+        vs.append({"id": vid, "mode": "collect_verify", "description": desc, "source": src_v, "input": i, "expected": e})
 
     # 5. 通し: 2 つの包みを開き、合わせた RS で family_wrap が開く
     _, k_wrap, _ = fr_derive(rs, member_id)
@@ -2390,13 +2501,12 @@ def gen_family_recovery_share(out):
     write(out, "family_recovery_share.json", "family_recovery_share",
           "家族リカバリーの断片(ADR-004 改訂)。XOR の分割と合成、承認者宛ての包み、一時公開鍵宛ての包み直し、サーバーの断片の封、通しの復旧。",
           ["docs/adr/ADR_004_family-recovery.md 改訂 判断 2 / 4", "protocol/openapi.yaml /v1/recovery/*",
-           "libsodium crypto_box_easy / crypto_scalarmult / crypto_generichash / crypto_aead_xchacha20poly1305_ietf"], vs,
+           "libsodium crypto_box_easy / crypto_box_seal / crypto_aead_xchacha20poly1305_ietf"], vs,
           ENC_COMMON + " 鍵の対は `*_seed_hex` から `crypto_box_seed_keypair` で作る。"
           "承認者宛ての包み(110 バイト)= nonce(24) ‖ crypto_box(`GKX-FRSHARE-v1` ‖ 本人のメンバー ID(16B)‖ 設定の版(u64 BE)‖ share_appr)。送り主は本人、宛先は承認者。"
           "包み直し(117 バイト)= nonce(24) ‖ crypto_box(`GKX-FRHAND-v1` ‖ 本人のメンバー ID(16B)‖ 要求 ID(16B)‖ share_appr)。送り主は承認者、宛先は一時公開鍵。"
-          "サーバーの封(104 バイト)= サーバーの 1 回限りの公開鍵(32) ‖ nonce(24) ‖ XChaCha20-Poly1305(key = BLAKE2b-256(key = X25519 の共有値, msg = `GKX-FRSRV-v1` ‖ サーバーの公開鍵 ‖ 一時公開鍵), "
-          "ad = `GKX-FRSRV-v1` ‖ 本人のメンバー ID(16B)‖ 要求 ID(16B), pt = share_srv)。"
-          "開く側は、長さ → 復号 → 文脈(接頭辞・ID・版)の順に確かめ、理由は `box_open_failed` / `context_mismatch`。")
+          "サーバーの封(124 バイト)= crypto_box_seal(`GKX-FRSRV-v1` ‖ 本人のメンバー ID(16B)‖ 要求 ID(16B)‖ share_srv, 宛先 = 一時公開鍵)。匿名の封には AD が無いので、文脈は平文に入れる。"
+          "開く側は、長さ → 復号 → 文脈(接頭辞・ID・版)の順に確かめ、理由は `box_open_failed`(サーバーの封は `seal_open_failed`)/ `context_mismatch`。")
 
 
 def fr_complete_message(i) -> tuple:
@@ -2506,12 +2616,104 @@ def gen_family_recovery_complete(out):
                    "input": {"server_id": sid, "member_id": m, "request_id": r, "ephemeral_pk_hex": pk.hex()},
                    "expected": {"digest_hex": digest.hex(), "words": words, "display": " ".join(words)}})
 
+    # 設定の変更の current_auth_sig(M-1)と、取り消しの old_auth_sig(H-1)。どちらも account_auth 鍵(パスワードと SK から導く)の Ed25519
+    src_c = "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)"
+
+    def cfg_message(i):
+        content = "\n".join([i["share_srv_b64"], i["approver_share_b64"], i["family_wrap_b64"], i["family_auth_pk_b64"]])
+        csha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return csha, "\n".join(["GKX-FRCONFIG-v1", i["member_id"], i["device_id"], str(i["version"]), i["approver_member_id"], csha])
+
+    def cfg_expected(i, sig):
+        csha, msg = cfg_message(i)
+        pk, _ = ed_keypair(bytes.fromhex(i["account_auth_seed_hex"]))
+        return {"content_sha256_hex": csha, "message_utf8": msg, "message_hex": msg.encode("utf-8").hex(), "account_auth_pk_hex": pk.hex(),
+                "signature_hex": sig.hex(), "signature_b64": b64(sig), "signature_verifies": ed_verify(sig, msg.encode("utf-8"), pk)}
+
+    def cfg_sign(i):
+        return ed_sign(cfg_message(i)[1].encode("utf-8"), ed_keypair(bytes.fromhex(i["account_auth_seed_hex"]))[1])
+
+    def cfg_make(vid, admin, version):
+        return {"member_id": uuid(vid + ":member"), "device_id": uuid(vid + ":device"), "version": version, "approver_member_id": uuid(vid + ":approver"),
+                "share_srv_b64": b64(det(vid + ":share-srv", 32)), "approver_share_b64": b64(det(vid + ":approver-share", FRSHARE_LEN)),
+                "family_wrap_b64": b64(det(vid + ":family-wrap", 104 if admin else 72)),
+                "family_auth_pk_b64": b64(ed_keypair(det(vid + ":family-auth-seed", 32))[0]), "account_auth_seed_hex": det(vid + ":account-auth-seed", 32).hex()}
+
+    for vid, admin, version, desc in [("config-member", False, 1, "member の設定。承認者・版・断片・封筒・family_auth_pk をすべて束縛する"),
+                                      ("config-admin-v7", True, 7, "admin の設定し直し(版 7。封筒は 104 バイト)")]:
+        i = cfg_make(vid, admin, version)
+        vs.append({"id": vid, "mode": "config_sign", "description": desc, "source": src_c, "input": i, "expected": cfg_expected(i, cfg_sign(i))})
+    cbase = cfg_make("config-member", False, 1)
+    csig0 = cfg_sign(cbase)
+    for vid, desc, key, value in [
+        ("neg-config-other-approver", "承認者をすり替える(解錠したままの端末を手にした相手が、自分を承認者にする)", "approver_member_id", uuid("config:evil-approver")),
+        ("neg-config-other-version", "版をすり替える", "version", 2),
+        ("neg-config-swapped-share-srv", "サーバーの断片をすり替える", "share_srv_b64", b64(det("config:evil-share-srv", 32))),
+        ("neg-config-swapped-approver-share", "承認者宛ての包みをすり替える", "approver_share_b64", b64(det("config:evil-approver-share", FRSHARE_LEN))),
+        ("neg-config-swapped-family-wrap", "封筒をすり替える", "family_wrap_b64", b64(det("config:evil-family-wrap", 72))),
+        ("neg-config-swapped-family-auth-pk", "family_auth_pk をすり替える(相手の RS で完了できる設定にする)", "family_auth_pk_b64", b64(ed_keypair(det("config:evil-family-auth", 32))[0])),
+        ("neg-config-other-device", "別の端末から送る(署名の使い回し)", "device_id", uuid("config:other-device")),
+        ("neg-config-other-member", "別のメンバーの設定として送る", "member_id", uuid("config:other-member")),
+    ]:
+        j = dict(cbase)
+        j[key] = value
+        e = cfg_expected(j, csig0)
+        assert not e["signature_verifies"], vid
+        vs.append({"id": vid, "mode": "config_sign", "description": desc + "。元の署名は検証できない", "source": src_c + "。負例", "input": j, "expected": e})
+    j = dict(cbase)
+    j["account_auth_seed_hex"] = det("config:other-account-auth", 32).hex()
+    e = cfg_expected(cbase, cfg_sign(j))
+    assert not e["signature_verifies"]
+    vs.append({"id": "neg-config-wrong-key", "mode": "config_sign", "description": "今の account_auth 鍵ではない鍵(端末の署名鍵など)の署名は検証できない",
+               "source": src_c + "。負例", "input": cbase, "expected": e})
+    cred_like = cfg_message(cbase)[1].replace("GKX-FRCONFIG-v1", "GKX-CREDCHANGE-v1", 1)
+    e = cfg_expected(cbase, ed_sign(cred_like.encode("utf-8"), ed_keypair(bytes.fromhex(cbase["account_auth_seed_hex"]))[1]))
+    assert not e["signature_verifies"]
+    vs.append({"id": "neg-config-credchange-prefix", "mode": "config_sign", "description": "同じ鍵で GKX-CREDCHANGE-v1 の接頭辞に署名したものは検証できない(用途の分離)",
+               "source": src_c + "。負例", "input": cbase, "expected": e})
+
+    src_u = "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵"
+
+    def undo_message(i):
+        return "\n".join(["GKX-FRUNDO-v1", i["member_id"], i["request_id"], i["device_id"]])
+
+    def undo_expected(i, sig):
+        msg = undo_message(i)
+        pk, _ = ed_keypair(bytes.fromhex(i["old_account_auth_seed_hex"]))
+        return {"message_utf8": msg, "message_hex": msg.encode("utf-8").hex(), "old_account_auth_pk_hex": pk.hex(),
+                "signature_hex": sig.hex(), "signature_b64": b64(sig), "signature_verifies": ed_verify(sig, msg.encode("utf-8"), pk)}
+
+    ubase = {"member_id": uuid("undo:member"), "request_id": uuid("undo:request"), "device_id": uuid("undo:device"),
+             "old_account_auth_seed_hex": det("undo:old-account-auth-seed", 32).hex()}
+    usk = ed_keypair(bytes.fromhex(ubase["old_account_auth_seed_hex"]))[1]
+    usig0 = ed_sign(undo_message(ubase).encode("utf-8"), usk)
+    vs.append({"id": "undo-basic", "mode": "undo_sign", "description": "復旧の前の account_auth 鍵で、本人・完了した要求・取り消す端末を束縛して署名する",
+               "source": src_u, "input": ubase, "expected": undo_expected(ubase, usig0)})
+    for vid, desc, key, value in [
+        ("neg-undo-other-request", "別の要求 ID(古い取り消しの署名の使い回し)", "request_id", uuid("undo:other-request")),
+        ("neg-undo-other-device", "別の端末から送る(復旧で登録された端末が、盗んだ署名を使う)", "device_id", uuid("undo:other-device")),
+        ("neg-undo-other-member", "別のメンバーの取り消しとして送る", "member_id", uuid("undo:other-member")),
+    ]:
+        j = dict(ubase)
+        j[key] = value
+        e = undo_expected(j, usig0)
+        assert not e["signature_verifies"], vid
+        vs.append({"id": vid, "mode": "undo_sign", "description": desc + "。元の署名は検証できない", "source": src_u + "。負例", "input": j, "expected": e})
+    new_sk = ed_keypair(det("undo:new-account-auth-seed", 32))[1]
+    e = undo_expected(ubase, ed_sign(undo_message(ubase).encode("utf-8"), new_sk))
+    assert not e["signature_verifies"]
+    vs.append({"id": "neg-undo-new-key", "mode": "undo_sign", "description": "復旧で置き換えた後の account_auth 鍵(乗っ取った相手の鍵)の署名は検証できない",
+               "source": src_u + "。負例", "input": ubase, "expected": e})
+
     write(out, "family_recovery_complete.json", "family_recovery_complete",
           "家族リカバリーの完了の署名対象と、照合の文字列(ADR-004 改訂)。完了は新しい資格情報と新しい復旧コードの両方のハッシュを束縛し、K_fr_auth(RS から)で署名する。",
           ["docs/adr/ADR_004_family-recovery.md 改訂 判断 5 / 6", "protocol/openapi.yaml completeFamilyRecovery"], vs,
           ENC_COMMON + " `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-FRCOMPLETE-v1`、member_id、request_id、device_id、device_sign_pk の Base64、"
           "資格情報の canonical の SHA-256(16 進)、復旧コードの canonical の SHA-256(16 進)。canonical は recover_signature / credentials_change と同じ。"
           "署名鍵は `rs_hex` と member_id から family_recovery_wrap の導出で作る(K_fr_auth)。"
+          "`config_sign` は設定の変更の `current_auth_sig`: `GKX-FRCONFIG-v1`、member_id、device_id、版(10 進)、approver_member_id、"
+          "SHA-256(share_srv ‖ LF ‖ approver_share ‖ LF ‖ family_wrap ‖ LF ‖ family_auth_pk。4 つは Base64 の文字列)の 16 進を LF でつなぐ。署名鍵は今の account_auth 鍵(`account_auth_seed_hex` から)。"
+          "`undo_sign` は取り消しの `old_auth_sig`: `GKX-FRUNDO-v1`、member_id、request_id、device_id を LF でつなぐ。署名鍵は復旧の前の account_auth 鍵。"
           "`verification_words` は SHA-256(`GKX-FRVERIFY-v1\\n` ‖ server_id ‖ `\\n` ‖ member_id ‖ `\\n` ‖ request_id ‖ `\\n` ‖ 一時公開鍵(32 バイトの生値))の先頭 10 バイトを、"
           "公開鍵の指紋と同じ 256 語の表(子音 b d f g h k l m n p r s t v w z × 語尾 an el in ob um ar ek il or us ay ow ep ib ot ak。添字 = 子音 × 16 + 語尾)で引く。")
 
@@ -2527,28 +2729,37 @@ def fr_effective_state(stored: str, requested_at: int, now: int) -> str:
 
 
 def fr_transition(i):
-    eff = fr_effective_state(i["stored_state"], i["requested_at"], i["now"])
+    """要求への操作の結果。config_removed は、その操作で本人の設定(断片と封筒)が消えるか。"""
+    stored = i["stored_state"]
+    eff = fr_effective_state(stored, i["requested_at"], i["now"])
     a = i["action"]
-    out = {"effective_state": eff}
+    out = {"effective_state": eff, "config_removed": False}
     if a == "view":
-        out.update(allowed=True, next_state=i["stored_state"])
+        out.update(allowed=True, next_state=stored)
     elif a in ("collect", "complete"):
         ok = eff in ("ready", "collected")
-        out.update(allowed=ok, next_state=({"collect": "collected", "complete": "completed"}[a] if ok else i["stored_state"]))
+        out.update(allowed=ok, next_state=({"collect": "collected", "complete": "completed"}[a] if ok else stored))
         if not ok:
             out["error"] = "recovery_not_available" if a == "collect" else "bad_signature"
+        elif a == "complete":
+            out["config_removed"] = True   # 完了で設定は「未設定」に戻る(判断 6)
     elif a == "cancel":
         if eff in ("waiting", "ready", "collected"):
-            out.update(allowed=True, next_state="cancelled")
+            # 断片が渡った後の停止は、設定も消す(同じ RS で次の要求を狙わせない)
+            out.update(allowed=True, next_state="cancelled", config_removed=(stored == "collected"))
         elif eff == "cancelled":
             out.update(allowed=True, next_state="cancelled")
         else:
-            out.update(allowed=False, next_state=i["stored_state"], error="recovery_request_closed")
+            out.update(allowed=False, next_state=stored, error="recovery_request_closed")
     elif a == "start":   # 同じ本人への新しい要求を始められるか
-        ok = eff not in ("waiting", "ready", "collected")
-        out.update(allowed=ok, next_state=i["stored_state"])
-        if not ok:
-            out["error"] = "recovery_request_exists"
+        if eff in ("waiting", "ready", "collected"):
+            out.update(allowed=False, next_state=stored, error="recovery_request_exists")
+        elif eff == "expired" and stored == "collected":
+            # 断片が渡ったまま時間で失効した: 失効を書き込むときに設定も消すので、設定し直すまで始められない
+            out.update(allowed=False, next_state="expired", error="not_approver", config_removed=True)
+        else:
+            # 時間で失効していた要求は、ここで失効を書き込む(一時公開鍵と承認者の包みを消す)
+            out.update(allowed=True, next_state=("expired" if eff == "expired" else stored))
     return out
 
 
@@ -2572,7 +2783,7 @@ def gen_family_recovery_state(out):
         ("collect-clock-backwards", "時計が承認より前に戻っても渡さない", "waiting", -3600, "collect"),
         ("cancel-waiting", "待機中に止める(本人か承認者)", "waiting", 3600, "cancel"),
         ("cancel-ready", "48 時間を過ぎていても、受け取られる前なら止められる", "waiting", W + 10, "cancel"),
-        ("cancel-collected", "受け取られた後でも止められる(完了 = 資格情報の置き換えを止める。断片は渡ってしまっている)", "collected", W + 10, "cancel"),
+        ("cancel-collected", "受け取られた後でも止められる(完了 = 資格情報の置き換えを止める。断片は渡ってしまっているので、設定も消す)", "collected", W + 10, "cancel"),
         ("cancel-twice", "停止済みをもう一度止めても成功(冪等)", "cancelled", 3600, "cancel"),
         ("cancel-completed", "完了した要求は止められない", "completed", W + 10, "cancel"),
         ("cancel-expired", "失効した要求は止められない(すでに使えない)", "waiting", W + X + 5, "cancel"),
@@ -2587,6 +2798,8 @@ def gen_family_recovery_state(out):
         ("start-while-collected", "受け取り済み(完了前)のあいだも始められない", "collected", W + 10, "start"),
         ("start-after-cancel", "停止の後は始められる", "cancelled", 3600, "start"),
         ("start-after-expiry", "失効の後は始められる", "waiting", W + X, "start"),
+        ("start-after-expiry-collected", "断片が渡ったまま失効した後は、設定が消えているので始められない(本人が設定し直す)", "collected", W + X, "start"),
+        ("start-after-cancel-late", "停止の後は、時間がたっても始められる", "cancelled", W + X + 10, "start"),
         ("start-after-complete", "完了の後は始められる(完了で設定が消えるので、設定し直してから)", "completed", W + 60, "start"),
         ("view-waiting", "表示: 待機中", "waiting", 3600, "view"),
         ("view-ready", "表示: 受け取れる(保存された状態は waiting のまま。時刻から決まる)", "waiting", W, "view"),
@@ -2599,6 +2812,9 @@ def gen_family_recovery_state(out):
           "家族リカバリーの要求の状態(ADR-004 改訂 判断 4)。48 時間より前は断片を渡さない・停止の後は渡さない・7 日で失効・同じ本人への要求は同時に 1 件。",
           ["docs/adr/ADR_004_family-recovery.md 改訂 判断 4", "protocol/openapi.yaml /v1/recovery/requests"], vs,
           ENC_COMMON + " 時刻は Unix 秒(サーバーの時計)。保存する状態は `waiting` / `collected` / `cancelled` / `completed` / `expired`。"
+          "`config_removed` は、その操作で本人の設定(サーバーの断片・承認者宛ての包み・封筒)が消えるか: 完了、断片が渡った後の停止、"
+          "断片が渡ったまま時間で失効した要求の片付け(次の `start`・定期の掃除)で消える。"
+          "時間で失効した要求は、次の `start` か定期の掃除で `expired` と書き込まれ、一時公開鍵と承認者の包みが消える。"
           "表示・判定に使う状態 `effective_state` は、保存された状態と時刻から決める: 終わった状態(`cancelled` / `completed` / `expired`)はそのまま、"
           "`now >= requested_at + 172800 + 604800` なら `expired`、`collected` はそのまま、`now >= requested_at + 172800` なら `ready`、それ以外は `waiting`。"
           "`collect` と `complete` は `ready` / `collected` のときだけ通る(失敗は外から区別できない: collect は 404 `recovery_not_available`、complete は 401 `bad_signature`)。"

@@ -1206,6 +1206,74 @@
               }
             }
           }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "wrap_sender"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wrap_generation",
+                "vault_generation",
+                "sender_roster_status",
+                "sender_is_owner",
+                "accepted_sender_same"
+              ],
+              "properties": {
+                "wrap_generation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "vault_generation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "sender_roster_status": {
+                  "enum": [
+                    "active",
+                    "disabled",
+                    "absent"
+                  ]
+                },
+                "sender_is_owner": {
+                  "type": "boolean"
+                },
+                "accepted_sender_same": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "action": {
+                  "enum": [
+                    "accept",
+                    "use",
+                    "reject"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "sender_not_in_roster",
+                    "sender_changed",
+                    "sender_not_owner",
+                    "sender_disabled"
+                  ]
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -1230,6 +1298,7 @@
               "required": [
                 "head_version",
                 "head_deleted",
+                "head_key_generation",
                 "base_version",
                 "vault_generation",
                 "key_generation",
@@ -1242,6 +1311,9 @@
                 },
                 "head_deleted": {
                   "type": "boolean"
+                },
+                "head_key_generation": {
+                  "$ref": "#/$defs/uint"
                 },
                 "base_version": {
                   "$ref": "#/$defs/uint"
@@ -1272,12 +1344,14 @@
                 "status": {
                   "enum": [
                     200,
+                    400,
                     404,
                     409
                   ]
                 },
                 "code": {
                   "enum": [
+                    "bad_request",
                     "not_found",
                     "version_conflict",
                     "stale_key_generation"
@@ -1953,7 +2027,6 @@
                 "share_srv_hex",
                 "ephemeral_seed_hex",
                 "server_ephemeral_sk_hex",
-                "nonce_hex",
                 "member_id",
                 "request_id"
               ],
@@ -1966,9 +2039,6 @@
                 },
                 "server_ephemeral_sk_hex": {
                   "$ref": "#/$defs/hex32"
-                },
-                "nonce_hex": {
-                  "$ref": "#/$defs/hex"
                 },
                 "member_id": {
                   "$ref": "#/$defs/uuid"
@@ -1984,7 +2054,7 @@
               "required": [
                 "ephemeral_pk_hex",
                 "server_ephemeral_pk_hex",
-                "ad_hex",
+                "plaintext_hex",
                 "sealed_hex",
                 "sealed_b64",
                 "sealed_length"
@@ -1996,9 +2066,6 @@
                 "server_ephemeral_pk_hex": {
                   "$ref": "#/$defs/hex32"
                 },
-                "ad_hex": {
-                  "$ref": "#/$defs/hex"
-                },
                 "sealed_hex": {
                   "$ref": "#/$defs/hex"
                 },
@@ -2006,7 +2073,10 @@
                   "$ref": "#/$defs/b64"
                 },
                 "sealed_length": {
-                  "const": 104
+                  "const": 124
+                },
+                "plaintext_hex": {
+                  "$ref": "#/$defs/hex"
                 }
               }
             }
@@ -2049,11 +2119,18 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "opens"
+                "opens",
+                "reason"
               ],
               "properties": {
                 "opens": {
                   "const": false
+                },
+                "reason": {
+                  "enum": [
+                    "seal_open_failed",
+                    "context_mismatch"
+                  ]
                 }
               }
             }
@@ -2121,6 +2198,81 @@
                 },
                 "personal_sk_hex": {
                   "$ref": "#/$defs/hex32"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "collect_verify"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "roster_present",
+                "roster_signature_verifies",
+                "approver_roster_status",
+                "handoff_opens_with_roster_pk",
+                "recovered_pk_matches_roster",
+                "is_admin",
+                "admin_sign_pk_matches"
+              ],
+              "properties": {
+                "roster_present": {
+                  "type": "boolean"
+                },
+                "roster_signature_verifies": {
+                  "type": "boolean"
+                },
+                "approver_roster_status": {
+                  "enum": [
+                    "active",
+                    "disabled",
+                    "absent"
+                  ]
+                },
+                "handoff_opens_with_roster_pk": {
+                  "type": "boolean"
+                },
+                "recovered_pk_matches_roster": {
+                  "type": "boolean"
+                },
+                "is_admin": {
+                  "type": "boolean"
+                },
+                "admin_sign_pk_matches": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "action": {
+                  "enum": [
+                    "complete",
+                    "abort"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "roster_missing",
+                    "roster_bad_signature",
+                    "approver_not_in_roster",
+                    "handoff_sender_mismatch",
+                    "personal_pk_mismatch",
+                    "admin_sign_pk_mismatch"
+                  ]
                 }
               }
             }
@@ -2346,6 +2498,156 @@
               }
             }
           }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "config_sign"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "member_id",
+                "device_id",
+                "version",
+                "approver_member_id",
+                "share_srv_b64",
+                "approver_share_b64",
+                "family_wrap_b64",
+                "family_auth_pk_b64",
+                "account_auth_seed_hex"
+              ],
+              "properties": {
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "device_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "version": {
+                  "$ref": "#/$defs/uint"
+                },
+                "approver_member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "share_srv_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "approver_share_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "family_wrap_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "family_auth_pk_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "account_auth_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "content_sha256_hex",
+                "account_auth_pk_hex",
+                "message_utf8",
+                "message_hex",
+                "signature_hex",
+                "signature_b64",
+                "signature_verifies"
+              ],
+              "properties": {
+                "content_sha256_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "account_auth_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "message_utf8": {
+                  "type": "string"
+                },
+                "message_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "signature_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "signature_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "signature_verifies": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "undo_sign"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "member_id",
+                "request_id",
+                "device_id",
+                "old_account_auth_seed_hex"
+              ],
+              "properties": {
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "device_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "old_account_auth_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "old_account_auth_pk_hex",
+                "message_utf8",
+                "message_hex",
+                "signature_hex",
+                "signature_b64",
+                "signature_verifies"
+              ],
+              "properties": {
+                "old_account_auth_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "message_utf8": {
+                  "type": "string"
+                },
+                "message_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "signature_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "signature_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "signature_verifies": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -2406,7 +2708,8 @@
               "required": [
                 "effective_state",
                 "allowed",
-                "next_state"
+                "next_state",
+                "config_removed"
               ],
               "properties": {
                 "effective_state": {
@@ -2436,8 +2739,12 @@
                     "recovery_not_available",
                     "bad_signature",
                     "recovery_request_closed",
-                    "recovery_request_exists"
+                    "recovery_request_exists",
+                    "not_approver"
                   ]
+                },
+                "config_removed": {
+                  "type": "boolean"
                 }
               }
             }

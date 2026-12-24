@@ -17,6 +17,10 @@ info:
       現行版は 2(M2。共有の保管庫と鍵の世代。ADR-020)。一つ前の 1(M1)も受理する。
       **版 1 の端末には共有の保管庫を見せない**: `GET /v1/sync` は個人の保管庫の変更だけを返す(M1 の端末は鍵の世代・送り主つきの包み・名簿を扱えないため)。
       アプリを更新して版 2 で話すようになった端末は、1 度だけ `since=0` から取り直す。
+      同期以外でも同じ扱いにする: 版 1 の要求が共有の保管庫のアイテムに触る(`PUT` / `DELETE` / 履歴)と `403` `not_member`
+      (その端末にとって、共有の保管庫は無いのと同じ)。共有の保管庫のための口(`POST /v1/vaults`、`.../members/{member_id}`、
+      `.../rotate`、`GET /v1/vaults/{vault_id}/items`、`/v1/admin/ownerless-vaults`、`/v1/admin/vaults/{vault_id}/owner`)は
+      `426` `unsupported_proto`(本文の `min_proto` は 2)。
     - **端末署名認証**(付録 B.1): 認証が「端末署名」のエンドポイントは `X-GK-Device` / `X-GK-Ts` / `X-GK-Nonce` / `X-GK-Sig` を必須とする。
       canonical は `method ‖ "\n" ‖ path+query ‖ "\n" ‖ sha256(body) の小文字 hex ‖ "\n" ‖ ts ‖ "\n" ‖ nonce ‖ "\n" ‖ proto`
       (`ts` / `proto` は 10 進整数の文字列、`nonce` はヘッダの Base64 文字列そのまま、末尾に改行なし、本文なしは空列の sha256)。
@@ -406,9 +410,18 @@ paths:
       summary: 名簿(管理者が署名したメンバーの一覧)を取得する(ADR-020 判断 3)
       description: |
         最新の名簿と管理者の署名を返す。まだ 1 度も登録されていなければ `404`(`not_found`)。
-        端末は署名対象(ベクタ `member_roster`)を組み立て直して、固定済みの管理者署名公開鍵で検証する。検証できた名簿で `active` の人にだけ
-        保管庫の鍵を包み、`active` の人が送り主の包みだけを使う。検証できなければ包まない・使わない。`GET /v1/sync` の `members`(サーバーの申告)は
-        共有の判断に使わない。
+        端末は署名対象(ベクタ `member_roster`)を組み立て直して、固定済みの管理者署名公開鍵で検証する。検証できなければ包まない・使わない。
+        `GET /v1/sync` の `members`(サーバーの申告)は共有の判断に使わない。
+        **包む相手**: 検証できた名簿で `active` の人にだけ保管庫の鍵を包む。
+        **包みを使う規則**(ベクタ `member_roster` の `wrap_sender`。2026-12-25 セキュリティ監査を受けて、受け入れと利用を分けた):
+        送り主(`wrapped_by`)の公開鍵は、必ず名簿に載っているその人のものを使う(名簿に載っていない送り主の包みは使わない)。
+        (a) 端末がすでに受け入れた世代の包みは、受け入れたときと同じ送り主であるかぎり使い続ける。送り主がその後 `disabled` になっても使う
+        (持ち主を家族から削除しても、残ったメンバーが保管庫を開けなくならないようにする。そのため名簿は削除した人を `disabled` で残す)。
+        送り主が受け入れたときと違えば使わない。
+        (b) まだ受け入れていない包みのうち、保管庫の今の世代(`Vault.key_generation`)のものは、送り主が保管庫の今の持ち主(`owner_member`)で、
+        名簿で `active` のときだけ受け入れる。
+        (c) まだ受け入れていない過去の世代の包み(新しい端末・取り直し)は、送り主が今の持ち主で `active`、または名簿で `disabled` の人
+        (家族から削除された前の持ち主)のときだけ受け入れる。`active` なのに持ち主でない人が送り主の包みは受け入れない。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -433,8 +446,9 @@ paths:
       summary: 共有の保管庫を作る(FR-020)
       description: |
         呼び出し元が持ち主(`owner_member`)になり、`editor` として参加する。鍵の世代は 1。`wrapped_vk` は本人宛ての送り主つきの包み
-        (送り主 = 宛先 = 本人。109 バイト。ベクタ `vault_key_wrap_v2`)。`meta_blob`(保管庫名など)は保管庫の鍵で暗号化する。サーバーは中身を見ない。
+        (送り主 = 宛先 = 本人。109 バイト。ベクタ `vault_key_wrap_v2`)。`meta_blob`(保管庫名など)は保管庫の鍵で暗号化する(40 バイト以上。サーバーは中身を見ない)。
         承認待ちのメンバーは作れない(`403` `member_not_approved`)。個人の保管庫はこの口では作れない(導入のときに作る)。
+        1 人が持ち主になれる共有の保管庫と、1 人が入れる共有の保管庫は、それぞれ 50 まで【仮定】(超えると `409` `vault_limit_reached`)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -456,7 +470,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: 保管庫 ID がすでに存在する(`already_exists`)
+          description: 保管庫 ID がすでに存在する(`already_exists`)、または保管庫の数の上限(`vault_limit_reached`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -478,6 +492,9 @@ paths:
         **追加**(対象がまだメンバーでない): `key_wraps` に、対象宛ての送り主つきの包みを入れる。保管庫の今の世代の包みは必須で、
         持ち主が持っているそれより古い世代の包みも添える(まだ封じ直されていないアイテムと履歴を開けるようにする。ADR-020 判断 4)。
         今の世代の包みが無ければ `409` `stale_key_generation`(別の端末が鍵を作り直した)。対象は `active` のメンバーに限る(違えば `409` `member_not_active`)。
+        版(削除済みを除く)が残っている世代の包みは全部要る。足りなければ `409` `key_wraps_missing`(本文の `key_generations` が足りない世代。
+        包みの無い世代の版は、入った人には開けないため)。版が残っていない世代の包みは省いてよい。
+        対象がすでに 50 の共有の保管庫に入っていれば `409` `vault_limit_reached`【仮定】(追加は相手の同意なしにできるので、上限で他人の同期を重くさせない)。
         サーバーは同じトランザクションで、`vault` と全員の `membership` の変更を新しい `seq` で積み直す(途中から入った人に届けるため)。
         **権限の変更**(対象がすでにメンバー): `key_wraps` は付けない(付けたら `400`)。持ち主自身の権限は変えられない(常に `editor`。`400`)。
         判定順は 権限(`403`: メンバーでない `not_member` → 持ち主でない `not_owner` → 個人の保管庫 `personal_vault`)→ 存在(`404`: 対象のメンバーが居ない)→ 状態(`409`)。
@@ -504,12 +521,15 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: 対象が `active` でない(`member_not_active`。本文は `Error`)、または今の世代の包みが無い(`stale_key_generation`。本文は `StaleKeyGenerationError`)
+          description: |
+            対象が `active` でない(`member_not_active`)・保管庫の数の上限(`vault_limit_reached`)は `Error`。
+            今の世代の包みが無い(`stale_key_generation`)は `StaleKeyGenerationError`。版が残っている世代の包みが足りない(`key_wraps_missing`)は `KeyWrapsMissingError`
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/StaleKeyGenerationError"
+                  - $ref: "#/components/schemas/KeyWrapsMissingError"
                   - $ref: "#/components/schemas/Error"
         "413": { $ref: "#/components/responses/TooLarge" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
@@ -554,7 +574,9 @@ paths:
       summary: 保管庫の鍵を作り直す(持ち主だけ。FR-022。ADR-020 判断 5)
       description: |
         1 つのトランザクションで、`remove_members` のメンバーの `membership` とその人宛ての包みの削除、保管庫の世代の +1、
-        残る全員への新しい世代の包み(`key_wraps`)の保存、「作り直し待ち」の解除を行う。
+        残る全員への新しい世代の包み(`key_wraps`)の保存、`meta_blob` の置き換え、「作り直し待ち」の解除を行う。
+        `meta_blob`(必須)は、保管庫名などを新しい世代の鍵で封じ直したもの(置き換えないと、外れた人が持っている古い鍵で以後の保管庫名を読める)。
+        端末は `Vault.meta_blob` を `Vault.key_generation` の鍵で開く。
         `from_generation` が保管庫の今の世代と違えば `409` `stale_key_generation`(別の端末が先に作り直した。本文に今の世代)。
         `key_wraps` の宛先は、除外した後に残るメンバー(持ち主自身を含む)の集合とちょうど一致しなければならない(違えば `409` `key_wraps_mismatch`。包み漏れと、外す人への配布を止める)。
         持ち主は自分を外せない(`409` `owner_cannot_leave`)。`remove_members` の人が保管庫のメンバーでなければ `404`。
@@ -643,6 +665,9 @@ paths:
         (`StaleKeyGenerationError`)。端末は新しい世代の包みを同期で受けてから、封じ直して送り直す。
         判定順は 権限(403)→ 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。
         `resealed` は、内容を変えずに新しい世代の鍵で封じ直しただけの版の印(ADR-020 判断 5。更新者・更新日時の表示と衝突の判定で編集として数えない)。
+        付けられるのは、最新版があり、削除済みでなく、その世代(`ItemVersion.key_generation`)が保管庫の今の世代より小さいときだけ。
+        それ以外(新規・削除済みからの復活・最新版がすでに今の世代)に付けたら `400`(判定は世代の後。ベクタ `key_rotation` の `server_write`)。
+        サーバーは内容が同じかどうかを確かめられないので、端末は `resealed` の版を受けたら、前の版と平文が同じことを確かめる(違えば編集として扱う)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -764,6 +789,13 @@ paths:
         本人が `active` でなければ `403` `member_not_approved`。
         設定し直すと、古い断片は使えなくなり、待機中の要求は失効する。サーバーは包みも封筒も検証しない(検証は端末)。
         `family_wrap` の長さが役割と合わなければ `400`。
+
+        端末署名に加えて、**今の account_auth 鍵による `current_auth_sig`(今のパスワードを知っている証明)が要る**(`PUT /v1/me/credentials` と同じ鍵・同じ検証)。
+        解錠したままの端末を手にしただけの相手に、承認者を自分へ替えさせない。署名対象は設定の内容をすべて束縛する(ベクタ `family_recovery_complete` の `config_sign`):
+        `"GKX-FRCONFIG-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ 端末 ID(`X-GK-Device`) ‖ "\n" ‖ version(10 進) ‖ "\n" ‖ approver_member_id ‖ "\n" ‖ sha256hex(share_srv ‖ "\n" ‖ approver_share ‖ "\n" ‖ family_wrap ‖ "\n" ‖ family_auth_pk)`
+        (ハッシュの中の 4 つは、本文に入れた Base64 の文字列のまま)。
+        `current_auth_sig` が無い・形式が不正なら `400`、検証に失敗したら `403` `current_auth_invalid`(メンバー単位で失敗 5 回 / 1 時間までの制限があり、超過は `429`。【仮定】)。
+        設定をやめる(`DELETE`)のは端末署名だけでよい(やめても、相手が復旧できるようにはならない)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -830,10 +862,16 @@ paths:
         新しい端末が出した「復旧の QR」(本人のメンバー ID `m`・要求 ID `r`・一時の X25519 公開鍵 `e`。サーバーへは何も送らずに出す)を、
         承認者の端末(解錠中)が読み、照合の文字列(ベクタ `family_recovery_complete` の `verification_words`)を 2 台で見比べ、
         本人が目の前に居ることを確かめてから呼ぶ。承認者の端末は自分宛ての断片を開き、QR の一時公開鍵宛てに包み直して(`handoff_share`。117 バイト)送る。
-        **要求を始められるのは、その本人の承認者の端末だけ**。QR を読んだ証拠(一時公開鍵と、その鍵宛ての包み)が無い要求は `400`。
+        **要求を始められるのは、その本人の承認者の端末だけ**。一時公開鍵と、その鍵宛ての包みの形が合わない要求は `400`。
+        サーバーが確かめるのは形だけで、承認者が対面で QR を読んだこと・本人が目の前に居ることは、技術的には確かめられない
+        (悪意のある承認者は、自分で作った一時鍵で始められる。守りは 48 時間の待機と通知。ADR-004 改訂 判断 5)。
+        位数の小さい一時公開鍵(X25519 の共有値がすべて 0 になる点)も `400`(48 時間後に封を作れないので、始めるときに断る)。
         承認者でない人の要求・設定の無い本人への要求は、区別せず `403` `not_approver`。
-        サーバーは要求の時刻(サーバーの時計)を記録し、48 時間の待機を始める。同じ本人への要求は同時に 1 件だけ(`409` `recovery_request_exists`)。
+        サーバーは要求の時刻(サーバーの時計)と、要求を始めた端末を記録し、48 時間の待機を始める。同じ本人への要求は同時に 1 件だけ(`409` `recovery_request_exists`)。
         要求 ID の重複は `409` `already_exists`。待機が明けてから 7 日のあいだに受け取らなければ失効する。
+        **要求を始めた端末が無効化されると、その端末が始めた進行中の要求は失効する**(盗まれた承認者の端末が始めた要求を、端末の無効化で止められる)。
+        レート制限(【仮定】): 承認者(メンバー)単位で 1 時間あたり 5 回(始めて止めてを繰り返す通知の嫌がらせを抑える。形の合わない要求は数えない)。
+        通知メールを設定していれば、要求の開始と完了を管理者に知らせる(誰の要求かは書かない。送信に失敗したら数回やり直す)。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -872,6 +910,13 @@ paths:
         `family` は家族全員の進行中の要求(`waiting` / `ready` / `collected`。本人のメンバー ID と時刻だけ)。
         本人の端末は、起動時・前面への復帰・バックグラウンド更新でここを読み、進行中の `incoming` があれば端末内の通知を出す(プッシュ通知は使わない)。
         同期が復元の確認待ちで止まっているあいだも読める(同期とは別の要求)。保管庫の解錠は要らない(端末署名だけ)。
+        `undo` は、取り消せる完了(`POST /v1/recovery/undo`。無ければ null)。
+
+        **無効化された端末の例外**: この口と `cancel` の 2 つだけは、無効化された本人の端末からも使える。条件は、その端末の持ち主への要求が進行中
+        (`waiting` / `ready` / `collected`)で、端末の無効化が、その要求の開始の 30 日前(【仮定】)より後であること(開始の後の無効化を含む)。
+        相手が先に本人の端末を無効にさせてから要求を始めても、本人が気づいて止められるようにする。
+        この例外で通った端末には、`incoming` に自分への進行中の要求だけを返す(`approved`・`family` は空、`undo` は null)。
+        条件に合わない無効化された端末は、ほかの口と同じ `401` `device_revoked`。進行中の要求が無くなれば、この口も `401` に戻る。
       parameters:
         - $ref: "#/components/parameters/Proto"
         - $ref: "#/components/parameters/Device"
@@ -892,11 +937,18 @@ paths:
     post:
       tags: [recovery]
       operationId: cancelRecoveryRequest
-      summary: 復旧の要求を止める(本人か、その要求の承認者)
+      summary: 復旧の要求を止める(本人・その要求の承認者・管理者)
       description: |
         進行中(`waiting` / `ready` / `collected`)の要求を `cancelled` にする。以後、断片は渡さず、完了も受け付けない。
         すでに `cancelled` なら何も変えずに成功(冪等)。`completed` / `expired` は `409` `recovery_request_closed`。
-        本人でも承認者でもない人・無い要求は、区別せず `404`。
+        止められるのは、本人・その要求の承認者・管理者(role=admin)。それ以外の人・無い要求は、区別せず `404`
+        (管理者でない家族は、進行中の表示を見て本人か管理者に知らせる。家族の誰でも止められるようにはしていない)。
+        **断片を渡した後(`collected`)の要求を止めると、本人の家族リカバリーの設定も同じトランザクションで消す**(`collected_at` が null でない要求。
+        サーバーの断片はすでに相手に渡っているので、同じ RS のまま次の要求を始めさせない)。本人は設定し直す(新しい RS)。
+        時間による失効・要求を始めた端末の無効化で終わるときも同じ。断片を渡す前の停止では、設定は残る。
+        終わった要求(`cancelled` / `completed` / `expired`)からは、一時公開鍵と承認者の包みを消す。行は保持期間(【仮定】90 日)の後に削除する。
+        無効化された本人の端末からも使える(条件は `GET /v1/recovery/status` の説明)。その端末で止められるのは、自分のアカウントへの要求だけ
+        (承認者・管理者としては止められない。`404`)。
       parameters:
         - name: request_id
           in: path
@@ -924,6 +976,52 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "426": { $ref: "#/components/responses/ProtoUnsupported" }
         "429": { $ref: "#/components/responses/RateLimited" }
+  /v1/recovery/undo:
+    post:
+      tags: [recovery]
+      operationId: undoFamilyRecovery
+      summary: 家族リカバリーの完了を取り消す(不正な復旧に気づいた本人が、資格情報を取り戻す)
+      description: |
+        家族リカバリーの完了から 30 日のあいだ、本人は完了を取り消せる。条件は次の 2 つの両方。
+        - **復旧の前から有効だった端末**の端末署名(完了の時とその後に登録された端末からは取り消せない)
+        - **復旧の前の account_auth 鍵**による `old_auth_sig`(前のパスワードを知っている証明)。署名対象は
+          `"GKX-FRUNDO-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ request_id ‖ "\n" ‖ 端末 ID(`X-GK-Device`)`(ベクタ `family_recovery_complete` の `undo_sign`)。
+          前の鍵は、前のパスワードと端末の SK、`GET /v1/recovery/status` の `undo.kdf_salt` / `undo.kdf_params` から導く
+        サーバーは **同じトランザクションで**、(1)資格情報と復旧コードを復旧の前の値に戻す、(2)完了の時とその後に登録された本人の端末を無効にする
+        (その端末が始めた進行中の要求も失効する)、(3)家族リカバリーの設定を消す(同じ承認者は、本人が設定し直すまで要求を始められない)、
+        (4)退避を消す、を行い、運用の記録(`ops_event` の `member_family_recovery_undone`)と通知メール(設定していれば)に残す。
+        取り消せる完了が無い・30 日を過ぎた・`request_id` が違う・復旧の時か後に登録された端末からの要求は、区別せず `404` `recovery_undo_not_available`。
+        `old_auth_sig` の検証に失敗したら `403` `current_auth_invalid`(メンバー単位で失敗 5 回 / 1 時間までの制限があり、超過は `429`。`PUT /v1/recovery/config` と同じ枠。【仮定】)。
+        取り消しでは、保管庫の中身は戻らない(乗っ取られていたあいだに変えられたアイテムは、版の履歴から戻す)。個人の鍵の対は変わらないので、
+        相手が個人秘密鍵を読んだ可能性がある。取り消した後、本人はパスワードを変え、復旧コードを作り直す。
+      parameters:
+        - $ref: "#/components/parameters/Proto"
+        - $ref: "#/components/parameters/Device"
+        - $ref: "#/components/parameters/Ts"
+        - $ref: "#/components/parameters/Nonce"
+        - $ref: "#/components/parameters/Sig"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UndoRecoveryRequest" }
+      responses:
+        "200":
+          description: 取り消した
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UndoRecoveryResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: 取り消せる完了が無い(`recovery_undo_not_available`。理由は区別しない)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "426": { $ref: "#/components/responses/ProtoUnsupported" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /v1/recovery/requests/{request_id}/collect:
     post:
       tags: [recovery]
@@ -931,10 +1029,26 @@ paths:
       summary: 48 時間後に断片と封筒を受け取る(新しい端末。認証なし)
       description: |
         要求の開始(承認)から 48 時間(サーバーの時計)が過ぎ、止められておらず、失効していないときだけ、次を返す。
-        - `server_share`: サーバーの断片を、要求の一時公開鍵宛てに封じたもの(104 バイト。サーバーの 1 回限りの X25519 公開鍵 ‖ nonce ‖ XChaCha20-Poly1305。ベクタ `family_recovery_share` の `server_seal`)
+        - `server_share`: サーバーの断片を、要求の一時公開鍵宛てに封じたもの(124 バイト。libsodium の `crypto_box_seal`。ベクタ `family_recovery_share` の `server_seal`)。
+          平文は `"GKX-FRSRV-v1" ‖ 本人のメンバー ID(16B) ‖ 要求 ID(16B) ‖ share_srv(32B)`。匿名の封には AD が無いので、文脈は平文に入っている。
+          **端末は `crypto_box_seal_open` で開いた後、接頭辞・メンバー ID・要求 ID が自分の要求と一致することを確かめる**(合わなければ使わない)
         - `handoff_share`: 承認者が一時公開鍵宛てに包み直した断片(要求の開始のときに預かったもの)
         - `family_wrap`: 封筒
+        - `roster`: 管理者が署名した名簿(`GET /v1/members` と同じ。無ければ null)
         一時秘密鍵を持たない者には、どの断片も開けない(これが所持の証明の代わり。要求 ID は乱数の UUID)。
+
+        **新しい端末は、`complete` を呼ぶ前に、受け取った材料を名簿で確かめる。** サーバーは一時公開鍵を知っているので、自分で選んだ RS から
+        `server_share`・`handoff_share`・`family_wrap` の 3 つを作ることができ、そのすべてが正常に開く(「偽られても開かないだけ」ではない)。
+        確かめずに進むと、サーバーが選んだ個人秘密鍵を本人の鍵として端末に入れ、新しいパスワードで包んで登録してしまう。手順(ベクタ `family_recovery_share` の `collect_verify`):
+        1. `roster` が null なら中止する。`roster.sig` を、**接続 QR / リカバリーキットで受け取った管理者署名公開鍵 `ak`** で検証する(ベクタ `member_roster`)。検証できなければ中止する
+        2. 名簿に `approver_member_id` が `active` で載っていることを確かめ、`handoff_share` を **名簿のその人の `personal_pk`** を送り主として開く
+           (`approver_personal_pk` はサーバーの申告なので、送り主の鍵として使わない。名簿の値と違えば中止する)
+        3. 2 つの断片を合わせた RS で `family_wrap` を開き、得た個人秘密鍵から導いた公開鍵が、**名簿の本人(`member_id`)の `personal_pk`** と一致することを確かめる
+        4. 管理者の復旧では、種から導いた管理者署名公開鍵が `ak` と一致することも確かめる
+        どれかが合わなければ、`complete` を呼ばず、復元した鍵を捨てて、利用者に知らせる。
+        名簿がまだ無い家(規約バージョン 2 の端末の管理者が 1 度も解錠していない)では、家族リカバリーは完了できない。
+
+        初めて渡した時刻を要求に記録し(`collected_at`)、運用の記録(`ops_event` の `family_recovery_collected`)に残す。封を作れなかったときは記録しない。
         48 時間より前・停止済み・失効・完了済み・無い ID は、**すべて同じ `404` `recovery_not_available`**(外から区別させない)。
         失効までは何度でも受け取れる(通信の失敗のやり直し)。
         レート制限(【仮定】): IP 単位で 10 分あたり 10 回(`recover` と同じ)。
@@ -972,6 +1086,8 @@ paths:
         (1)端末の登録、(2)資格情報の置き換え(新しいパスワードと**新しい SK**)、(3)復旧コードの置き換え(M1 の `recover` と違い、古いキットを無効にする)、
         (4)家族リカバリーの設定の削除(本人が設定し直すまで未設定)、(5)要求を `completed` にする、を行う。
         個人の鍵の対と保管庫の鍵の包みは変えない。本人のほかの端末は無効にしない(次の同期で知らせる。`family_recovered_at`)。
+        置き換える前の資格情報と復旧コードは、同じトランザクションで 30 日間だけ退避する(`POST /v1/recovery/undo` で取り消せる)。
+        退避が残っているあいだに次の完了が有っても、退避は上書きしない(いちばん古い「復旧の前」に戻せる)。
         失敗(無い要求・48 時間より前・停止済み・失効・完了済み・署名不正)は **すべて `401` `bad_signature`**。
         `credentials.admin_sign_wrap` は role=admin のとき必須、member のとき禁止。`recovery.recovery_wrap` の長さは役割で決まる(`400`)。
         レート制限(【仮定】): IP 単位で 10 分あたり 10 回、要求単位で失敗 5 回 / 1 時間。
@@ -1046,7 +1162,7 @@ paths:
         `"GKX-APPROVE-v1" ‖ "\n" ‖ member_id ‖ "\n" ‖ personal_pk(32 バイトの生値)`。【仮定】
         サーバーは署名を検証せず保存する(検証は端末。信頼の起点は管理者の署名公開鍵、付録 A.5)。
         `roster` があれば、承認と名簿の置き換えを 1 トランザクションで行う(ADR-020 判断 3。版 2 の管理者の端末は必ず添える。
-        承認した人を `active` で含む新しい版の名簿)。名簿の版が今の版以下なら `409` `roster_version_conflict` で、承認も行わない。
+        承認した人を `active` で含む新しい版の名簿。含まなければ `400`)。名簿の版が今の版以下なら `409` `roster_version_conflict` で、承認も行わない。
         すでに承認済みなら何も変えずに 200(冪等。`roster` も保存しない)。
       parameters:
         - name: member_id
@@ -1086,7 +1202,9 @@ paths:
         (1) メンバーの状態を `disabled` にする(以後その人の全端末の要求は `403` `member_disabled`)。
         (2) その人が入っていた共有の保管庫の `membership` とその人宛ての包みを消し、保管庫に「作り直し待ち」(`rotation_pending`)の印を付ける。
         その人が持ち主だった共有の保管庫は持ち主なし(`owner_member: null`)になる(管理者が `PUT /v1/admin/vaults/{vault_id}/owner` で指名する)。
-        (3) 名簿を `roster`(必須。削除した人を `disabled` にした、または除いた新しい版)に置き換える。版が今の版以下なら `409` `roster_version_conflict` で、何も変えない。
+        (3) 名簿を `roster`(必須。削除した人を `disabled` にして残した新しい版)に置き換える。版が今の版以下なら `409` `roster_version_conflict` で、何も変えない。
+        削除した人を名簿から除いてはいけない(`400`。その人が送り主の包みを、残ったメンバーが使い続けるために公開鍵が要る。`getMembers` の規則 (a))。
+        承認前に削除した人(名簿に載ったことがない人)は載せなくてよい。
         鍵の作り直しはサーバーも管理者の端末も行わない。各保管庫の持ち主の端末が、同期で「作り直し待ち」を受けて `POST .../rotate` を行う。
         個人の保管庫は消さない(本人の鍵でしか開けない暗号文として残る)。戻す操作は無い(入り直すときは新しい招待)。
         管理者は削除できない(`409` `cannot_disable_admin`)。すでに削除済みなら何も変えずに 200(冪等。`roster` も保存しない)。
@@ -1200,7 +1318,10 @@ paths:
       description: |
         管理者の端末が、全メンバー(承認待ちを除く)の `member_id`・`personal_pk`・表示名・状態に署名した名簿を登録する。
         導入の直後(管理者 1 人の名簿)、表示名の変更、承認を `roster` なしで行った後の更新に使う。承認・家族の削除と同時に置き換えるときは、それぞれの要求に添える。
-        サーバーは形(ID の昇順・重複なし・長さ)と、版が今の版より大きいことだけを確かめて保存する(以下なら `409` `roster_version_conflict`)。
+        サーバーは形(ID の昇順・重複なし・長さ)と、版が今の版より大きいこと(以下なら `409` `roster_version_conflict`)を確かめて保存する。
+        加えて、サーバーが知っている事実と食い違う名簿は `400` で拒む(承認・家族の削除に添えた名簿も同じ): 版の進みは 1 回に 1000 まで、
+        載せる人はメンバーの表に居て `personal_pk` と状態(`active` / `disabled`)が同じ、前の名簿に載っていた人を除かない
+        (家族から削除した人は `disabled` で残す)。
         署名は検証しない(検証は端末。固定済みの管理者署名公開鍵で確かめ、受け入れた版より小さい版を拒む)。過去の版は残さない(最新の 1 件だけを返す)。
       parameters:
         - $ref: "#/components/parameters/Proto"
@@ -1305,7 +1426,7 @@ paths:
       summary: セルフチェック結果・バックアップ状況
       description: |
         内容を含まない運用情報のみ(`ops_event` 由来)。端末一覧とメンバー一覧も返す(「家族と端末」画面用)。直近の復旧(`last_recovery`)も返す。【仮定】
-        `self_check` はサーバーが起動時と定期に行うセルフチェック(ディスクの空き・最後のバックアップの成否・証明書の期限・Tailscale の接続)の
+        `self_check` はサーバーが起動時と定期に行うセルフチェック(ディスクの空き・最後のバックアップの成否・証明書の期限・Tailscale の接続・家族リカバリーの断片を開けるか)の
         最新の結果で、異常には直し方の文言が付く(FR-028)。規約バージョンは上げていない(応答への任意の項目の追加。古いサーバーは返さず、
         古い端末は読み飛ばす)。
       parameters:
@@ -1403,7 +1524,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     Forbidden:
-      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `current_auth_invalid`(`PUT /v1/me/credentials` の `current_auth_sig` が不正)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)/ `not_owner`(保管庫の持ち主ではない)/ `personal_vault`(個人の保管庫ではできない操作) / `not_approver`(その本人の家族リカバリーの承認者ではない。設定の無い本人も同じ)。
+      description: 権限なし。`error.code` が `viewer_cannot_write`(role=viewer の書き込み)/ `not_member`(保管庫のメンバーではない)/ `not_admin` / `member_not_approved` / `member_disabled`(メンバーが無効)/ `current_auth_invalid`(`PUT /v1/me/credentials` / `PUT /v1/recovery/config` の `current_auth_sig`、`POST /v1/recovery/undo` の `old_auth_sig` が不正)/ `invite_invalid`(招待が無効)/ `last_active_device`(管理者が最後の有効な端末を無効化しようとした)/ `not_owner`(保管庫の持ち主ではない)/ `personal_vault`(個人の保管庫ではできない操作) / `not_approver`(その本人の家族リカバリーの承認者ではない。設定の無い本人も同じ)。
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ForbiddenError" }
@@ -1521,6 +1642,21 @@ components:
               properties:
                 code: { const: stale_key_generation }
         key_generation: { type: integer, format: int64, minimum: 1 }
+    KeyWrapsMissingError:
+      description: 409 の本文。メンバーの追加で、版が残っている世代の包みが足りない。`key_generations` は足りない世代(昇順)
+      type: object
+      required: [error, key_generations]
+      properties:
+        error:
+          allOf:
+            - $ref: "#/components/schemas/ErrorBody"
+            - type: object
+              properties:
+                code: { const: key_wraps_missing }
+        key_generations:
+          type: array
+          minItems: 1
+          items: { type: integer, format: int64, minimum: 1 }
     RosterConflictError:
       description: 409 の本文。`version` はサーバーが持っている名簿の今の版(無ければ 0)
       type: object
@@ -1806,7 +1942,7 @@ components:
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
         kind: { $ref: "#/components/schemas/VaultKind" }
-        meta_blob: { $ref: "#/components/schemas/B64", description: 保管庫の鍵で暗号化(Q-13) }
+        meta_blob: { $ref: "#/components/schemas/B64", description: 保管庫の鍵(共有の保管庫は今の世代 `key_generation` の鍵)で暗号化(Q-13) }
         created_at: { type: integer, format: int64 }
         owner_member:
           description: 持ち主(作成者。個人の保管庫は本人)。持ち主が家族から外れて、管理者がまだ指名していない間は null(ADR-020 判断 2)
@@ -1840,7 +1976,7 @@ components:
             `wrapped_by` が null なら M1 の匿名の包み `crypto_box_seal(VK, personal_pk)`(80 バイト。個人の保管庫)。
             値があれば送り主つきの包み(109 バイト。`nonce(24) ‖ crypto_box("GKX-VKWRAP-v2" ‖ vault_id ‖ key_generation ‖ VK)`。ベクタ `vault_key_wrap_v2`)
         wrapped_by:
-          description: 包んだメンバー(送り主)。端末は、名簿で確かめたこの人の公開鍵で開き、この人が保管庫の持ち主であることを確かめる。個人の保管庫の包みは null
+          description: 包んだメンバー(送り主)。端末は、名簿で確かめたこの人の公開鍵で開く。受け入れてよい送り主の規則は `getMembers`(受け入れ済みの世代は当時の送り主、新しい世代は今の持ち主で `active`)。個人の保管庫の包みは null
           oneOf:
             - $ref: "#/components/schemas/Uuid"
             - { type: "null" }
@@ -1944,7 +2080,7 @@ components:
       maxLength: 140
     PutRecoveryConfigRequest:
       type: object
-      required: [version, approver_member_id, share_srv, approver_share, family_wrap, family_auth_pk]
+      required: [version, approver_member_id, share_srv, approver_share, family_wrap, family_auth_pk, current_auth_sig]
       properties:
         version: { type: integer, format: int64, minimum: 1 }
         approver_member_id: { $ref: "#/components/schemas/Uuid" }
@@ -1952,6 +2088,11 @@ components:
         approver_share: { $ref: "#/components/schemas/RecoveryApproverShare" }
         family_wrap: { $ref: "#/components/schemas/FamilyWrap" }
         family_auth_pk: { $ref: "#/components/schemas/B64Key32" }
+        current_auth_sig:
+          type: string
+          description: 今の account_auth 鍵による署名 64 バイトの Base64。署名対象は putRecoveryConfig の説明を参照
+          minLength: 88
+          maxLength: 88
     RecoveryConfigConflictError:
       description: 409 の本文(設定の版が今の版以下)
       type: object
@@ -1991,6 +2132,10 @@ components:
         available_at: { type: integer, format: int64, description: 断片を受け取れるようになる時刻(`requested_at` + 48 時間) }
         expires_at: { type: integer, format: int64, description: 失効する時刻(`available_at` + 7 日) }
         updated_at: { type: integer, format: int64, description: 状態が最後に変わった時刻 }
+        collected_at:
+          type: [integer, "null"]
+          format: int64
+          description: サーバーの断片を初めて渡した時刻(渡していなければ null。要求が終わっても残る)。null でない要求が完了せずに終わったら、断片は相手に渡っている(設定は消えているので、本人は設定し直す)。任意の項目
     RecoveryPending:
       description: 家族の進行中の要求(名前は端末が名簿から引く。内容は本人と時刻だけ)
       type: object
@@ -2003,6 +2148,11 @@ components:
       type: object
       required: [now, incoming, approved, family]
       properties:
+        undo:
+          description: 取り消せる完了(家族リカバリーの完了から 30 日のあいだ。無ければ null)。任意の項目
+          oneOf:
+            - { $ref: "#/components/schemas/RecoveryUndoInfo" }
+            - { type: "null" }
         now: { type: integer, format: int64, description: サーバーの今の時刻(残り時間の表示は端末の時計ではなくこれで計算する) }
         incoming:
           type: array
@@ -2013,21 +2163,59 @@ components:
         family:
           type: array
           items: { $ref: "#/components/schemas/RecoveryPending" }
+    RecoveryUndoInfo:
+      description: 取り消せる完了。`kdf_salt` / `kdf_params` は復旧の前の値(秘密ではない)。前から有った端末は、前のパスワードと端末の SK から、これで前の account_auth 鍵を導く
+      type: object
+      required: [request_id, completed_at, expires_at, kdf_salt, kdf_params]
+      properties:
+        request_id: { allOf: [{ $ref: "#/components/schemas/Uuid" }], description: 完了した要求の ID(`old_auth_sig` の署名対象に入れる) }
+        completed_at: { type: integer, format: int64, description: 完了の時刻。これ以後に登録された端末が、取り消しで無効になる }
+        expires_at: { type: integer, format: int64, description: 取り消せる期限(`completed_at` + 30 日) }
+        kdf_salt:
+          type: string
+          description: 復旧の前のソルト 16 バイトの Base64
+          minLength: 24
+          maxLength: 24
+        kdf_params: { $ref: "#/components/schemas/KdfParams" }
+    UndoRecoveryRequest:
+      type: object
+      required: [request_id, old_auth_sig]
+      properties:
+        request_id: { $ref: "#/components/schemas/Uuid" }
+        old_auth_sig:
+          type: string
+          description: 復旧の前の account_auth 鍵による署名 64 バイトの Base64。署名対象は undoFamilyRecovery の説明を参照
+          minLength: 88
+          maxLength: 88
+    UndoRecoveryResponse:
+      type: object
+      required: [member, revoked_device_ids]
+      properties:
+        member: { $ref: "#/components/schemas/MemberPublic" }
+        revoked_device_ids:
+          description: 無効にした端末(完了で登録された端末と、その後に登録された端末)
+          type: array
+          items: { $ref: "#/components/schemas/Uuid" }
     RecoveryCollectResponse:
       type: object
-      required: [member_id, approver_member_id, approver_personal_pk, ephemeral_pk, server_share, handoff_share, family_wrap]
+      required: [member_id, approver_member_id, approver_personal_pk, ephemeral_pk, server_share, handoff_share, family_wrap, roster]
       properties:
         member_id: { $ref: "#/components/schemas/Uuid" }
         approver_member_id: { $ref: "#/components/schemas/Uuid" }
-        approver_personal_pk: { allOf: [{ $ref: "#/components/schemas/B64Key32" }], description: "`handoff_share` の送り主の公開鍵(サーバーの申告。偽られても、断片が開かないか封筒が開かないだけ)" }
+        approver_personal_pk: { allOf: [{ $ref: "#/components/schemas/B64Key32" }], description: "承認者の公開鍵(**サーバーの申告**。これを `handoff_share` の送り主の鍵として使わない。端末は `roster` を検証し、名簿の承認者の `personal_pk` と一致することを確かめてから使う)" }
         ephemeral_pk: { $ref: "#/components/schemas/B64Key32" }
         server_share:
           type: string
-          description: サーバーの断片の封 104 バイトの Base64(サーバーの 1 回限りの X25519 公開鍵 32 ‖ nonce 24 ‖ 暗号文 48)
-          minLength: 140
-          maxLength: 140
+          description: サーバーの断片の封 124 バイトの Base64(`crypto_box_seal`。1 回限りの公開鍵 32 ‖ 暗号文 76 + MAC 16)
+          minLength: 168
+          maxLength: 168
         handoff_share: { $ref: "#/components/schemas/RecoveryHandoffShare" }
         family_wrap: { $ref: "#/components/schemas/FamilyWrap" }
+        roster:
+          description: 管理者が署名した名簿(無ければ null)。新しい端末は、接続 QR / キットの管理者署名公開鍵で検証し、承認者と本人の公開鍵をここで確かめる(`collect` の説明の手順)。この項目が無い・null の応答では、端末は完了しない
+          oneOf:
+            - { $ref: "#/components/schemas/Roster" }
+            - { type: "null" }
     CompleteRecoveryRequest:
       type: object
       required: [member_id, signature, device, credentials, recovery]
@@ -2056,7 +2244,7 @@ components:
       required: [id, meta_blob, wrapped_vk]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
-        meta_blob: { $ref: "#/components/schemas/B64", description: 保管庫の鍵で暗号化した保管庫の情報(名前など)。空は不可。4 KiB まで【仮定】 }
+        meta_blob: { $ref: "#/components/schemas/B64", description: 保管庫の鍵で暗号化した保管庫の情報(名前など)。40 バイト以上(nonce 24 + MAC 16)、4 KiB まで【仮定】 }
         wrapped_vk: { $ref: "#/components/schemas/WrappedVkV2" }
     WrappedVkV2:
       description: 送り主つきの保管庫の鍵の包み(109 バイトの Base64 = 148 文字。ベクタ `vault_key_wrap_v2`)。送り主は要求した端末のメンバー
@@ -2069,9 +2257,9 @@ components:
       properties:
         role: { $ref: "#/components/schemas/VaultRole" }
         key_wraps:
-          description: 追加のときだけ。対象宛ての包み(世代ごとに 1 つ。今の世代は必須。世代の重複と、今の世代より大きい世代は 400)
+          description: 追加のときだけ。対象宛ての包み(世代ごとに 1 つ。今の世代と、版が残っている世代は必須。世代の重複と、今の世代より大きい世代は 400)
           type: array
-          maxItems: 64
+          maxItems: 1024
           items:
             type: object
             required: [key_generation, wrapped_vk]
@@ -2080,12 +2268,13 @@ components:
               wrapped_vk: { $ref: "#/components/schemas/WrappedVkV2" }
     RotateVaultRequest:
       type: object
-      required: [from_generation, key_wraps]
+      required: [from_generation, meta_blob, key_wraps]
       properties:
         from_generation:
           type: integer
           minimum: 1
           description: 端末が知っている保管庫の今の世代(新しい世代はこれ + 1)
+        meta_blob: { $ref: "#/components/schemas/B64", description: 新しい世代の鍵で封じ直した保管庫の情報(名前など)。40 バイト以上、4 KiB まで【仮定】 }
         remove_members:
           type: array
           maxItems: 200
@@ -2254,12 +2443,12 @@ components:
       properties:
         id:
           type: string
-          description: 項目。`disk`(ディスクの空き)/ `backup`(最後のバックアップの成否)/ `cert`(証明書の期限)/ `tailscale`(Tailscale の接続)。端末は未知の値を読み飛ばさず、そのまま警告として出す
-          examples: [disk, backup, cert, tailscale]
+          description: 項目。`disk`(ディスクの空き)/ `backup`(最後のバックアップの成否)/ `cert`(証明書の期限)/ `tailscale`(Tailscale の接続)/ `family_recovery`(家族リカバリーのサーバーの断片を、今のサーバーの秘密で開けるか)。端末は未知の値を読み飛ばさず、そのまま警告として出す
+          examples: [disk, backup, cert, tailscale, family_recovery]
         ok: { type: boolean }
         code:
           type: string
           description: 状態の種類(機械向け。文言を端末側で出し分けるときに使う)。正常は `ok`。未知の値は `message` をそのまま出す
-          examples: [ok, disk_low, disk_unknown, backup_not_configured, backup_pending, backup_never, backup_failed, backup_stale, cert_expiring, cert_expired, tailscale_no_address, tailscale_unknown]
+          examples: [ok, disk_low, disk_unknown, backup_not_configured, backup_pending, backup_never, backup_failed, backup_stale, cert_expiring, cert_expired, tailscale_no_address, tailscale_unknown, family_recovery_unreadable, family_recovery_unknown]
         message: { type: string, description: 状態の説明(日本語) }
         fix: { type: string, description: 直し方(日本語)。`ok` が false のときだけ付く }
