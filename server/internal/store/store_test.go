@@ -43,7 +43,7 @@ func mkMember(id, role string) Member {
 var wantTables = map[string][]string{
 	"meta":           {"id*1", "schema_version", "server_id", "proto_version", "age_recipient", "restore_id", "restore_epoch", "restore_base_id", "restore_head_seq", "restored_at"},
 	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status"},
-	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen"},
+	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen", "created_at", "revoked_at"},
 	"invite":         {"token_hash*1", "role", "created_by", "expires_at", "used_at"},
 	"vault":          {"id*1", "kind", "meta_blob", "created_at", "owner_member", "key_generation", "rotation_pending"},
 	"membership":     {"vault_id*1", "member_id*2", "role", "key_generation"},
@@ -58,9 +58,12 @@ var wantTables = map[string][]string{
 	"membership_removed": {"vault_id*1", "member_id*2", "seq", "role", "key_generation", "removed_at"},
 	"vault_rotation":     {"vault_id*1", "key_generation*2", "rotated_by", "removed_members", "rotated_at"},
 	// 0004_family_recovery(ADR-004 改訂)
-	"recovery_config":  {"member_id*1", "version", "family_wrap", "family_auth_pk", "created_at"},
-	"recovery_share":   {"member_id*1", "approver_member*2", "version", "share_srv_enc", "approver_share", "created_at"},
-	"recovery_request": {"id*1", "member_id", "approver_member", "config_version", "ephemeral_pk", "handoff_share", "state", "requested_at", "updated_at", "updated_by_device"},
+	"recovery_config": {"member_id*1", "version", "family_wrap", "family_auth_pk", "created_at"},
+	"recovery_share":  {"member_id*1", "approver_member*2", "version", "share_srv_enc", "approver_share", "created_at"},
+	"recovery_request": {"id*1", "member_id", "approver_member", "config_version", "ephemeral_pk", "handoff_share", "state", "requested_at", "updated_at", "updated_by_device",
+		"started_by_device", "collected_at"},
+	"recovery_undo": {"member_id*1", "request_id", "completed_at", "new_device_id", "kdf_salt", "kdf_params", "account_auth_pk", "e_wrap_personal_sk",
+		"admin_sign_wrap", "recovery_wrap", "recovery_auth_pk"},
 }
 
 func TestSchemaMatchesAppendixC(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"strconv"
 
 	"golang.org/x/crypto/blake2b"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -14,15 +15,13 @@ import (
 
 // 家族リカバリー(ADR-004 改訂)でサーバーが行う暗号の処理。形式の正は protocol/vectors/family_recovery_*.json。
 // サーバーが扱うのは自分の断片(share_srv)だけで、復旧の秘密 RS・承認者の断片・封筒の中身には触れない。
-// NaCl の box は使わない(ARCH §3.3)。X25519 は標準ライブラリ、BLAKE2b と XChaCha20-Poly1305 は golang.org/x/crypto。
+// 保存する断片の封は BLAKE2b と XChaCha20-Poly1305(golang.org/x/crypto)。一時公開鍵宛ての封(匿名の封)だけは family_seal.go に分けてある。
 
 const (
 	// FamilyShareLen はサーバーの断片の長さ。
 	FamilyShareLen = 32
 	// FamilyShareAtRestLen は保存する断片の長さ(nonce 24 ‖ 暗号文 32 + 16)。
 	FamilyShareAtRestLen = chacha20poly1305.NonceSizeX + FamilyShareLen + chacha20poly1305.Overhead
-	// FamilyServerSealLen は一時公開鍵宛ての封の長さ(サーバーの 1 回限りの公開鍵 32 ‖ nonce 24 ‖ 暗号文 32 + 16)。
-	FamilyServerSealLen = 32 + FamilyShareAtRestLen
 
 	familyStorePrefix = "GKX-FRSTORE-v1"
 	familySealPrefix  = "GKX-FRSRV-v1"
@@ -95,58 +94,21 @@ func uuidBytes(u string) ([]byte, bool) {
 	return b, err == nil
 }
 
-// SealFamilyServerShare はサーバーの断片を、復旧の QR の一時公開鍵宛てに封じる(ベクタ family_recovery_share の server_seal)。
-//
-//	epk    = 1 回限りの X25519 の鍵の公開鍵
-//	shared = X25519(1 回限りの秘密鍵, recipientPK)
-//	key    = BLAKE2b-256(key = shared, "GKX-FRSRV-v1" ‖ epk ‖ recipientPK)
-//	sealed = epk(32) ‖ nonce(24) ‖ XChaCha20-Poly1305(key, nonce, ad = "GKX-FRSRV-v1" ‖ member_id(16B) ‖ request_id(16B), share)
-//
-// 一時秘密鍵を持つ新しい端末だけが開ける。rnd が nil なら crypto/rand(1 回限りの鍵 32 バイト、続けて nonce 24 バイトを読む)。
-func SealFamilyServerShare(share, recipientPK []byte, memberID, requestID string, rnd io.Reader) ([]byte, error) {
-	if rnd == nil {
-		rnd = rand.Reader
-	}
-	mid, ok1 := uuidBytes(memberID)
-	rid, ok2 := uuidBytes(requestID)
-	if len(share) != FamilyShareLen || !ok1 || !ok2 {
-		return nil, ErrFamilyShare
-	}
-	rpk, err := ecdh.X25519().NewPublicKey(recipientPK)
+// ValidFamilyEphemeralPK は、復旧の QR の一時公開鍵として使える X25519 の公開鍵かを返す。
+// 長さが違う鍵と、位数の小さい点(誰が相手でも共有値がすべて 0 になり、封が誰にでも開く)を断る。
+// 要求を始めるときに確かめる(48 時間たってから封に失敗させない)。
+func ValidFamilyEphemeralPK(pk []byte) bool {
+	rpk, err := ecdh.X25519().NewPublicKey(pk)
 	if err != nil {
-		return nil, ErrFamilyShare
+		return false
 	}
-	seed := make([]byte, 32)
-	nonce := make([]byte, chacha20poly1305.NonceSizeX)
-	if _, err := io.ReadFull(rnd, seed); err != nil {
-		return nil, err
-	}
-	if _, err := io.ReadFull(rnd, nonce); err != nil {
-		return nil, err
-	}
-	esk, err := ecdh.X25519().NewPrivateKey(seed)
+	// 固定の秘密鍵との共有値を計算してみる(標準ライブラリは共有値がすべて 0 ならエラーにする。位数の小さい点は秘密鍵によらず 0 になる)。
+	probe, err := ecdh.X25519().NewPrivateKey(make([]byte, 32))
 	if err != nil {
-		return nil, ErrFamilyShare
+		return false
 	}
-	shared, err := esk.ECDH(rpk) // 位数の小さい点(共有値がすべて 0)はここで拒否される
-	if err != nil {
-		return nil, ErrFamilyShare
-	}
-	epk := esk.PublicKey().Bytes()
-	h, err := blake2b.New256(shared)
-	if err != nil {
-		return nil, err
-	}
-	h.Write([]byte(familySealPrefix))
-	h.Write(epk)
-	h.Write(recipientPK)
-	aead, err := chacha20poly1305.NewX(h.Sum(nil))
-	if err != nil {
-		return nil, err
-	}
-	ad := append(append([]byte(familySealPrefix), mid...), rid...)
-	out := append(append(make([]byte, 0, FamilyServerSealLen), epk...), nonce...)
-	return aead.Seal(out, nonce, share, ad), nil
+	_, err = probe.ECDH(rpk)
+	return err == nil
 }
 
 // FamilyCompleteMessage は家族リカバリーの完了の署名対象(ベクタ family_recovery_complete):
@@ -160,4 +122,19 @@ func FamilyCompleteMessage(memberID, requestID, deviceID, deviceSignPKB64, crede
 // VerifyFamilyComplete は family_auth_pk(RS から導く K_fr_auth の公開鍵)で完了の署名を検証する。
 func VerifyFamilyComplete(familyAuthPK []byte, memberID, requestID, deviceID, deviceSignPKB64, credentialsCanonical, recoveryCanonical string, sig []byte) bool {
 	return VerifyRequest(familyAuthPK, FamilyCompleteMessage(memberID, requestID, deviceID, deviceSignPKB64, credentialsCanonical, recoveryCanonical), sig)
+}
+
+// FamilyConfigMessage は PUT /v1/recovery/config の current_auth_sig の署名対象(ベクタ family_recovery_complete の config_sign):
+// "GKX-FRCONFIG-v1\n" ‖ member_id ‖ "\n" ‖ device_id ‖ "\n" ‖ 版(10 進)‖ "\n" ‖ approver_member_id ‖ "\n" ‖
+// sha256hex(share_srv ‖ "\n" ‖ approver_share ‖ "\n" ‖ family_wrap ‖ "\n" ‖ family_auth_pk)(4 つは送られた Base64 の文字列のまま)。
+// 設定の内容をすべて束縛する(署名を別の承認者・別の断片・別の封筒・別の family_auth_pk の設定に使い回せない)。
+func FamilyConfigMessage(memberID, deviceID string, version int64, approverID, shareSrvB64, approverShareB64, familyWrapB64, familyAuthPKB64 string) []byte {
+	return []byte("GKX-FRCONFIG-v1\n" + memberID + "\n" + deviceID + "\n" + strconv.FormatInt(version, 10) + "\n" + approverID + "\n" +
+		sha256Hex(shareSrvB64+"\n"+approverShareB64+"\n"+familyWrapB64+"\n"+familyAuthPKB64))
+}
+
+// FamilyUndoMessage は POST /v1/recovery/undo の old_auth_sig の署名対象(ベクタ family_recovery_complete の undo_sign):
+// "GKX-FRUNDO-v1\n" ‖ member_id ‖ "\n" ‖ request_id ‖ "\n" ‖ device_id。復旧の前の account_auth 鍵で署名する。
+func FamilyUndoMessage(memberID, requestID, deviceID string) []byte {
+	return []byte("GKX-FRUNDO-v1\n" + memberID + "\n" + requestID + "\n" + deviceID)
 }

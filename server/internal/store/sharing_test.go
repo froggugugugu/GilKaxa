@@ -112,23 +112,64 @@ func TestListChangesForMemberIncludesOwnRemoval(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.R.ListChangesForMember(ctx, nil, "m2", true, 0, 100)
+	got, err := s.R.ListChangesForMember(ctx, "m2", true, 0, 100)
 	if err != nil || len(got) != 1 || got[0].Seq != removedSeq || got[0].Kind != "membership" {
 		t.Fatalf("外された本人 = %+v %v", got, err)
 	}
-	if got, _ := s.R.ListChangesForMember(ctx, nil, "m2", false, 0, 100); len(got) != 0 {
+	if got, _ := s.R.ListChangesForMember(ctx, "m2", false, 0, 100); len(got) != 0 {
 		t.Fatalf("版 1 の端末には届けない: %+v", got)
 	}
-	if got, _ := s.R.ListChangesForMember(ctx, nil, "m1", true, 0, 100); len(got) != 0 {
-		t.Fatalf("他人の外れた記録が届いた: %+v", got)
-	}
-	all, _ := s.R.ListChangesForMember(ctx, []string{"v1"}, "m1", true, 0, 100)
+	// 残っているメンバーには保管庫の変更の全部が届く(ListChanges と同じ)。版 1 の端末には共有の保管庫を見せない
+	all, _ := s.R.ListChangesForMember(ctx, "m1", true, 0, 100)
 	plain, _ := s.R.ListChanges(ctx, []string{"v1"}, 0, 100)
 	if len(all) != len(plain) || len(all) == 0 {
 		t.Fatalf("メンバーの取得が ListChanges と違う: %d / %d", len(all), len(plain))
 	}
+	if got, _ := s.R.ListChangesForMember(ctx, "m1", false, 0, 100); len(got) != 0 {
+		t.Fatalf("版 1 の端末に共有の保管庫が届いた: %+v", got)
+	}
 	r, err := s.R.GetMembershipRemoved(ctx, "v1", "m2")
 	if err != nil || r.Seq != removedSeq || r.RemovedAt != testClock().Now().Unix() {
 		t.Fatalf("外れた記録 = %+v %v", r, err)
+	}
+}
+
+// View は 1 つの読み取りの取引: 中の読み取りは同じ時点の DB を見て、書き込みはできない。
+func TestViewIsReadOnlySnapshot(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+	err := s.View(ctx, func(q *Queries) error {
+		before, err := q.MaxSeq(ctx)
+		if err != nil {
+			return err
+		}
+		// 取引の外(書き込みプール)で変更を積んでも、この取引からは見えない
+		if err := s.Update(ctx, func(w *Queries) error {
+			if err := w.InsertMember(ctx, mkMember("m1", "member")); err != nil {
+				return err
+			}
+			owner := "m1"
+			_, err := w.InsertVault(ctx, Vault{ID: "v1", Kind: "shared", MetaBlob: []byte{1}, CreatedAt: 1, OwnerMember: &owner})
+			return err
+		}); err != nil {
+			return err
+		}
+		after, err := q.MaxSeq(ctx)
+		if err != nil {
+			return err
+		}
+		if after != before {
+			t.Fatalf("取引の途中で先頭の seq が動いた: %d → %d", before, after)
+		}
+		if err := q.InsertOpsEvent(ctx, "x", "y"); err == nil {
+			t.Fatal("読み取りの取引で書き込めた")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.R.MaxSeq(ctx); n == 0 {
+		t.Fatal("取引の後は新しい変更が見えるはず")
 	}
 }

@@ -16,6 +16,9 @@ const (
 	// DefaultOpsEventRetention は ops_event の保持期間(FR-029)。【仮定】90 日(PRD に値の指定なし)。
 	// GILKAXA_OPS_EVENT_RETENTION_DAYS で変えられる。
 	DefaultOpsEventRetention = 90 * 24 * time.Hour
+	// DefaultRecoveryRequestRetention は、終わった家族リカバリーの要求の行の保持期間。【仮定】90 日(ops_event と同じ)。
+	// 行に残るのは、本人・承認者・端末の ID と時刻だけ(一時公開鍵と承認者の包みは、終わったときに消してある)。
+	DefaultRecoveryRequestRetention = 90 * 24 * time.Hour
 )
 
 // opsEventKeepLatest は、保持期間を過ぎても最新の 1 件だけは残す ops_event の組。
@@ -32,6 +35,8 @@ type PurgeConfig struct {
 	HistoryRetention  time.Duration
 	NonceMaxAge       time.Duration
 	OpsEventRetention time.Duration
+	// RecoveryRequestRetention は終わった家族リカバリーの要求の保持期間。
+	RecoveryRequestRetention time.Duration
 }
 
 // PurgeResult は削除した件数。
@@ -39,6 +44,11 @@ type PurgeResult struct {
 	ItemVersions int64
 	Nonces       int64
 	OpsEvents    int64
+	// RecoveryExpired は時間で失効させた家族リカバリーの要求、RecoveryPurged は消した(終わって保持期間を過ぎた)要求の件数。
+	RecoveryExpired int64
+	RecoveryPurged  int64
+	// RecoveryUndoPurged は、期限(30 日)を過ぎて消した、家族リカバリーの取り消しのための退避の件数。
+	RecoveryUndoPurged int64
 }
 
 // RunPurge は期限切れのデータを 1 トランザクションで削除する。実行の間隔は呼び出し側(main の定期処理)が決める。
@@ -46,6 +56,8 @@ type PurgeResult struct {
 //     tombstone も履歴として同じ条件で消える(現行値が tombstone の場合は、その tombstone と直前版が残る)。
 //   - ノンス: ts が now - NonceMaxAge より古い request_nonce。
 //   - ops_event: ts が now - OpsEventRetention より古いもの。ただし opsEventKeepLatest の組ごとに最新の 1 件は残す。
+//   - 家族リカバリーの要求: 時間で失効したもの(待機 48 時間 + 7 日)を失効にして材料を消し(断片が渡っていたら本人の設定も消す)、
+//     終わってから RecoveryRequestRetention を過ぎた行を消す。取り消しのための退避(復旧の前の資格情報)は、完了から 30 日で消す。
 //
 // 時刻は clock(nil なら実時計)から読む(NFR-010)。
 func RunPurge(ctx context.Context, st *store.Store, clock store.Clock, cfg PurgeConfig) (PurgeResult, error) {
@@ -61,6 +73,9 @@ func RunPurge(ctx context.Context, st *store.Store, clock store.Clock, cfg Purge
 	if cfg.OpsEventRetention <= 0 {
 		cfg.OpsEventRetention = DefaultOpsEventRetention
 	}
+	if cfg.RecoveryRequestRetention <= 0 {
+		cfg.RecoveryRequestRetention = DefaultRecoveryRequestRetention
+	}
 	now := clock.Now()
 	var res PurgeResult
 	err := st.Update(ctx, func(q *store.Queries) error {
@@ -72,6 +87,12 @@ func RunPurge(ctx context.Context, st *store.Store, clock store.Clock, cfg Purge
 			return err
 		}
 		if res.OpsEvents, err = q.PurgeOpsEvents(ctx, now.Add(-cfg.OpsEventRetention).Unix(), opsEventKeepLatest...); err != nil {
+			return err
+		}
+		if res.RecoveryExpired, res.RecoveryPurged, err = q.SweepRecoveryRequests(ctx, now.Add(-cfg.RecoveryRequestRetention).Unix()); err != nil {
+			return err
+		}
+		if res.RecoveryUndoPurged, err = q.PurgeRecoveryUndo(ctx); err != nil {
 			return err
 		}
 		_, err = q.PurgeAuthChallenges(ctx) // 期限切れの認証チャレンジ(件数は報告しない)

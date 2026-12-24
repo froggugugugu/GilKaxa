@@ -192,20 +192,23 @@ type Device struct {
 	Name     string
 	Status   string // active / revoked
 	LastSeen *int64
+	// CreatedAt は登録の時刻、RevokedAt は無効化の時刻(0004 より前の行は nil)。InsertDevice / RevokeDevice が入れる。
+	CreatedAt *int64
+	RevokedAt *int64
 }
 
-const deviceCols = `id, member_id, sign_pk, name, status, last_seen`
+const deviceCols = `id, member_id, sign_pk, name, status, last_seen, created_at, revoked_at`
 
 func scanDevice(s interface{ Scan(...any) error }) (Device, error) {
 	var d Device
-	err := s.Scan(&d.ID, &d.MemberID, &d.SignPK, &d.Name, &d.Status, &d.LastSeen)
+	err := s.Scan(&d.ID, &d.MemberID, &d.SignPK, &d.Name, &d.Status, &d.LastSeen, &d.CreatedAt, &d.RevokedAt)
 	return d, err
 }
 
-// InsertDevice は端末を追加する。
+// InsertDevice は端末を追加する。created_at は注入時計の現在時刻(d.CreatedAt は見ない)。
 func (q *Queries) InsertDevice(ctx context.Context, d Device) error {
-	_, err := q.x.ExecContext(ctx, `INSERT INTO device (`+deviceCols+`) VALUES (?,?,?,?,?,?)`,
-		d.ID, d.MemberID, d.SignPK, d.Name, d.Status, d.LastSeen)
+	_, err := q.x.ExecContext(ctx, `INSERT INTO device (`+deviceCols+`) VALUES (?,?,?,?,?,?,?,NULL)`,
+		d.ID, d.MemberID, d.SignPK, d.Name, d.Status, d.LastSeen, q.clock.Now().Unix())
 	return mapErr(err)
 }
 
@@ -235,7 +238,40 @@ func (q *Queries) ListDevices(ctx context.Context, memberID string) ([]Device, e
 
 // RevokeDevice は端末を無効化する。無ければ ErrNotFound。
 func (q *Queries) RevokeDevice(ctx context.Context, id string) error {
-	return q.oneRow(q.x.ExecContext(ctx, `UPDATE device SET status = 'revoked' WHERE id = ?`, id))
+	return q.oneRow(q.x.ExecContext(ctx, `UPDATE device SET status = 'revoked', revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`,
+		q.clock.Now().Unix(), id))
+}
+
+// RevokeDevicesCreatedSince は、メンバーの有効な端末のうち since 以後に登録されたものを無効化し、その ID を返す
+// (家族リカバリーの取り消し。登録の時刻が分からない端末 = 0004 より前の端末は対象にしない)。
+func (q *Queries) RevokeDevicesCreatedSince(ctx context.Context, memberID string, since int64) ([]string, error) {
+	ids, err := q.deviceIDsCreatedSince(ctx, memberID, since)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if err := q.RevokeDevice(ctx, id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
+func (q *Queries) deviceIDsCreatedSince(ctx context.Context, memberID string, since int64) ([]string, error) {
+	rows, err := q.x.QueryContext(ctx, `SELECT id FROM device WHERE member_id = ? AND status = 'active' AND created_at >= ? ORDER BY id`, memberID, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // TouchDevice は last_seen を注入時計の現在時刻にする。

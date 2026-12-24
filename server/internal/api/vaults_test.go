@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,12 @@ func t121Wrap(tag byte) string {
 
 func t121Create(e *t17Env, actor, vault string) *httptest.ResponseRecorder {
 	return e.do(actor, "POST", "/v1/vaults", fmt.Sprintf(`{"id":%q,"meta_blob":%q,"wrapped_vk":%q}`,
-		vault, base64.StdEncoding.EncodeToString([]byte("ENC-META")), t121Wrap(1)))
+		vault, t121Meta(1), t121Wrap(1)))
+}
+
+// t121Meta は長さだけもっともらしい meta_blob(40 バイト以上)。サーバーは中身を見ない。
+func t121Meta(tag byte) string {
+	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{tag}, 48))
 }
 
 func t121MemberPath(vault, member string) string { return "/v1/vaults/" + vault + "/members/" + member }
@@ -395,10 +401,13 @@ func TestT121ItemKeyGeneration(t *testing.T) {
 		}
 		return page.Items[0]
 	}
-	t121Want(t, e.do("editor", "PUT", item, body(1, 1, true)), 200, "", "封じ直しの版")
-	if v := head(); v.Version != 2 || v.KeyGeneration != 1 || !v.Resealed {
-		t.Fatalf("封じ直しの版 = %+v", v)
+	// 封じ直しの印は、古い世代の最新版を今の世代で封じ直すときだけ(同じ世代では 400。何も保存しない)
+	t121Want(t, e.do("editor", "PUT", item, body(1, 1, true)), 400, "bad_request", "同じ世代での封じ直しの印")
+	t121Want(t, e.do("editor", "PUT", t17Path(t121Vault, t17ItemID(9)), body(0, 1, true)), 400, "bad_request", "新規作成に封じ直しの印")
+	if v := head(); v.Version != 1 || v.Resealed {
+		t.Fatalf("拒否された封じ直しが保存された: %+v", v)
 	}
+	t121Want(t, e.do("editor", "PUT", item, body(1, 1, false)), 200, "", "版 2")
 	// key_generation を省くと 1(M1 の端末の形)
 	t121Want(t, e.do("editor", "PUT", item, `{"base_version":2,"blob":"QUJD"}`), 200, "", "省略")
 	if v := head(); v.Version != 3 || v.KeyGeneration != 1 || v.Resealed {
@@ -444,13 +453,35 @@ func t121Roster(version int64, sigTag byte, members ...string) string {
 		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{sigTag}, 64)))
 }
 
+// t121RosterOf は、メンバー表と合う名簿(personal_pk と状態を st から読む。member_id の昇順)を作る。
+// "<id>:disabled" / "<id>:active" は状態を上書きする(同じ要求で状態が変わる人。家族の削除・承認)。
+func t121RosterOf(t *testing.T, st *store.Store, version int64, sigTag byte, members ...string) string {
+	t.Helper()
+	sort.Strings(members)
+	ms := []string{}
+	for _, spec := range members {
+		id, status, _ := strings.Cut(spec, ":")
+		m, err := st.R.GetMember(context.Background(), id)
+		if err != nil {
+			t.Fatalf("名簿のメンバー %s: %v", id, err)
+		}
+		if status == "" {
+			status = m.Status
+		}
+		ms = append(ms, fmt.Sprintf(`{"member_id":%q,"personal_pk":%q,"display_name":"家族","status":%q}`,
+			id, base64.StdEncoding.EncodeToString(m.PersonalPK), status))
+	}
+	return fmt.Sprintf(`{"version":%d,"members":[%s],"sig":%q}`, version, strings.Join(ms, ","),
+		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{sigTag}, 64)))
+}
+
 func TestT121Roster(t *testing.T) {
 	e := t121New(t)
 	t121Want(t, e.do("editor", "GET", "/v1/members", ""), 404, "not_found", "名簿なし")
 	if v := t121Pull(e, "editor", 0, 2).RosterVersion; v != 0 {
 		t.Fatalf("roster_version = %d", v)
 	}
-	r1 := t121Roster(1, 1, t17Editor, t17Viewer, t18Admin)
+	r1 := t121RosterOf(t, e.st, 1, 1, t17Editor, t17Viewer, t18Admin)
 	t121Want(t, e.do("editor", "PUT", "/v1/admin/roster", r1), 403, "not_admin", "管理者でない")
 	for name, body := range map[string]string{
 		"版 0":      t121Roster(0, 1, t17Editor),
@@ -474,12 +505,12 @@ func TestT121Roster(t *testing.T) {
 	if rc.Version != 1 {
 		t.Fatalf("今の版 = %d", rc.Version)
 	}
-	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121Roster(3, 3, t17Editor, t17Viewer)), 200, "", "版 3")
+	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121RosterOf(t, e.st, 3, 3, t17Editor, t17Viewer, t18Admin)), 200, "", "版 3")
 	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121Roster(2, 2, t17Editor)), 409, "roster_version_conflict", "古い版")
 	rec = e.do("other", "GET", "/v1/members", "") // 誰でも読める(検証は端末)
 	var got rosterJSON
 	t17Decode(t, rec, &got)
-	if rec.Code != 200 || got.Version != 3 || len(got.Members) != 2 || got.Members[0].MemberID != t17Editor || got.PostedAt != t17Now ||
+	if rec.Code != 200 || got.Version != 3 || len(got.Members) != 3 || got.Members[0].MemberID != t17Editor || got.PostedAt != t17Now ||
 		got.Sig != base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 64)) || got.Members[1].DisplayName != "家族" {
 		t.Fatalf("名簿 = %d %s", rec.Code, rec.Body.String())
 	}
@@ -493,14 +524,14 @@ func TestT121ApproveWithRoster(t *testing.T) {
 	e := t121New(t)
 	sig := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 64))
 	path := "/v1/admin/members/" + t17Pending + "/approve"
-	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121Roster(5, 1, t17Editor)), 200, "", "版 5")
+	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121RosterOf(t, e.st, 5, 1, t17Editor)), 200, "", "版 5")
 	rec := e.do("admin1", "POST", path, fmt.Sprintf(`{"approval_sig":%q,"roster":%s}`, sig, t121Roster(5, 2, t17Editor, t17Pending)))
 	t121Want(t, rec, 409, "roster_version_conflict", "古い名簿つきの承認")
 	if m, _ := e.st.R.GetMember(context.Background(), t17Pending); m.Status != "pending" {
 		t.Fatalf("名簿が拒否されたのに承認された: %s", m.Status)
 	}
 	t121Want(t, e.do("admin1", "POST", path, fmt.Sprintf(`{"approval_sig":%q,"roster":{"version":6}}`, sig)), 400, "bad_request", "形の不正な名簿")
-	t121Want(t, e.do("admin1", "POST", path, fmt.Sprintf(`{"approval_sig":%q,"roster":%s}`, sig, t121Roster(6, 2, t17Editor, t17Pending))), 200, "", "名簿つきの承認")
+	t121Want(t, e.do("admin1", "POST", path, fmt.Sprintf(`{"approval_sig":%q,"roster":%s}`, sig, t121RosterOf(t, e.st, 6, 2, t17Editor, t17Pending+":active"))), 200, "", "名簿つきの承認")
 	if m, _ := e.st.R.GetMember(context.Background(), t17Pending); m.Status != "active" {
 		t.Fatalf("承認されていない: %s", m.Status)
 	}
@@ -521,8 +552,8 @@ func t124Rotate(e *t17Env, actor, vault string, from int64, remove []string, to 
 	for _, id := range to {
 		wraps = append(wraps, fmt.Sprintf(`{"member_id":%q,"wrapped_vk":%q}`, id, t121Wrap(byte(40+from))))
 	}
-	return e.do(actor, "POST", "/v1/vaults/"+vault+"/rotate", fmt.Sprintf(`{"from_generation":%d,"remove_members":[%s],"key_wraps":[%s]}`,
-		from, strings.Join(rm, ","), strings.Join(wraps, ",")))
+	return e.do(actor, "POST", "/v1/vaults/"+vault+"/rotate", fmt.Sprintf(`{"from_generation":%d,"meta_blob":%q,"remove_members":[%s],"key_wraps":[%s]}`,
+		from, t121Meta(byte(100+from)), strings.Join(rm, ","), strings.Join(wraps, ",")))
 }
 
 // 除外後のメンバーは新しい世代の鍵を取得できない(FR-022 の受け入れ条件)。
@@ -655,13 +686,13 @@ func TestT124DisableMember(t *testing.T) {
 	}
 	path := func(m string) string { return "/v1/admin/members/" + m + "/disable" }
 	body := func(version int64) string {
-		return `{"roster":` + t121Roster(version, byte(version), t17Editor, t17Other, t18Admin) + `}`
+		return `{"roster":` + t121RosterOf(t, e.st, version, byte(version), t17Editor, t17Other, t18Admin, t17Viewer+":disabled") + `}`
 	}
 	t121Want(t, e.do("editor", "POST", path(t17Viewer), body(1)), 403, "not_admin", "管理者でない")
 	t121Want(t, e.do("admin1", "POST", path(t17Viewer), `{}`), 400, "bad_request", "名簿なし")
 	t121Want(t, e.do("admin1", "POST", path("bbbbbbbb-0000-4000-8000-0000000000ff"), body(1)), 404, "not_found", "居ないメンバー")
 	t121Want(t, e.do("admin1", "POST", path(t18Admin), body(1)), 409, "cannot_disable_admin", "管理者の削除")
-	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121Roster(4, 4, t17Editor, t17Viewer)), 200, "", "名簿の版 4")
+	t121Want(t, e.do("admin1", "PUT", "/v1/admin/roster", t121RosterOf(t, e.st, 4, 4, t17Editor, t17Viewer)), 200, "", "名簿の版 4")
 	t121Want(t, e.do("admin1", "POST", path(t17Viewer), body(4)), 409, "roster_version_conflict", "古い名簿")
 	if m, _ := e.st.R.GetMember(ctx, t17Viewer); m.Status != "active" {
 		t.Fatalf("名簿が拒否されたのに削除された: %s", m.Status)
@@ -777,6 +808,7 @@ func TestT124KeyRotationVectors(t *testing.T) {
 			Input struct {
 				HeadVersion     int64 `json:"head_version"`
 				HeadDeleted     bool  `json:"head_deleted"`
+				HeadKeyGen      int64 `json:"head_key_generation"`
 				BaseVersion     int64 `json:"base_version"`
 				VaultGeneration int64 `json:"vault_generation"`
 				KeyGeneration   int64 `json:"key_generation"`
@@ -808,15 +840,19 @@ func TestT124KeyRotationVectors(t *testing.T) {
 			t121Want(t, t121Create(e, "editor", vault), 201, "", "作成")
 			in, want := v.Input, v.Expected
 			item := t17Path(vault, t17ItemID(1))
-			// 最新の版を head_version まで(世代 1 で)作り、保管庫の世代を vault_generation まで進める
+			// 保管庫を最新版の世代まで進めてから head_version まで版を作り、そのあと vault_generation まで進める
+			headGen := max(in.HeadKeyGen, 1)
+			for g := int64(1); g < headGen; g++ {
+				t121Want(t, t124Rotate(e, "editor", vault, g, nil, t17Editor), 200, "", "準備の作り直し(版の前)")
+			}
 			for ver := int64(1); ver <= in.HeadVersion; ver++ {
 				if ver == in.HeadVersion && in.HeadDeleted {
 					t121Want(t, e.del("editor", vault, t17ItemID(1), ver-1), 200, "", "準備の削除")
 					continue
 				}
-				t121Want(t, e.do("editor", "PUT", item, fmt.Sprintf(`{"base_version":%d,"blob":"QUJD","key_generation":1}`, ver-1)), 200, "", "準備の書き込み")
+				t121Want(t, e.do("editor", "PUT", item, fmt.Sprintf(`{"base_version":%d,"blob":"QUJD","key_generation":%d}`, ver-1, headGen)), 200, "", "準備の書き込み")
 			}
-			for g := int64(1); g < in.VaultGeneration; g++ {
+			for g := headGen; g < in.VaultGeneration; g++ {
 				t121Want(t, t124Rotate(e, "editor", vault, g, nil, t17Editor), 200, "", "準備の作り直し")
 			}
 			var rec *httptest.ResponseRecorder
@@ -847,7 +883,7 @@ func TestT124KeyRotationVectors(t *testing.T) {
 			}
 		})
 	}
-	if ran != 15 {
-		t.Fatalf("server_write のベクタ = %d 件(15 のはず。増減したらここも直す)", ran)
+	if ran != 20 {
+		t.Fatalf("server_write のベクタ = %d 件(20 のはず。増減したらここも直す)", ran)
 	}
 }

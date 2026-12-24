@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -141,28 +142,29 @@ func kdf(label, secret string) []byte {
 // ---- ダミー平文(ここで決める) ----
 
 const (
-	plMasterPW    = "NOLEAK-マスターパスワード-correct-horse-battery-7f3a9"
-	plMasterPW2   = "NOLEAK-新マスターパスワード-staple-8c21d"
-	plMasterPW3   = "NOLEAK-再設定マスターパスワード-gamma-3e90b"
-	plSecretKey   = "A3-NOLEAKSK-4F9K2M-8QXZ7R-W5TPN-C6H2D"
-	plRecovery    = "RC-NOLEAK-7QWER-T2YUI-9OPAS-D4FGH"
-	plRecovery2   = "RC-NOLEAK2-ZXCVB-N8MQW-E3RTY-U6IOP"
-	plMemberPW    = "NOLEAK-メンバーのパスワード-lima-5b7d1"
-	plMemberSK    = "A3-NOLEAKMB-2B7C4D-9ZXQ1-L8MNP-T5RWY"
-	plMemberRC    = "RC-NOLEAKMB-5HJKL-Q3ZXC-V7BNM-A9SDF"
-	plVaultName   = "NOLEAK家族の共有金庫"
-	plSharedVault = "NOLEAK夫婦だけの共有の保管庫"
-	plSharedItem  = "NOLEAK共有のアイテムの秘密"
-	plItemName    = "NOLEAK銀行ログイン"
-	plItemURL     = "https://nolealk-bank.example.invalid/login?user=nolealk"
-	plItemUser    = "taro.nolealk@example.invalid"
-	plItemPass    = "P@ssw0rd-NOLEAK-9d41c-ほげ"
-	plItemName2   = "NOLEAK更新後のアイテム名"
-	plItemPass2   = "P@ssw0rd-NOLEAK-rotated-77e2a"
-	plItemNote    = "NOLEAKメモ: 暗証番号は 4729"
-	plItemName3   = "NOLEAK削除予定のカード"
-	plItemPass3   = "NOLEAK-card-1234-5678-9012"
-	plMemberItem  = "NOLEAKメンバー用Wi-Fi パスワード wifi-NOLEAK-5566"
+	plMasterPW     = "NOLEAK-マスターパスワード-correct-horse-battery-7f3a9"
+	plMasterPW2    = "NOLEAK-新マスターパスワード-staple-8c21d"
+	plMasterPW3    = "NOLEAK-再設定マスターパスワード-gamma-3e90b"
+	plSecretKey    = "A3-NOLEAKSK-4F9K2M-8QXZ7R-W5TPN-C6H2D"
+	plRecovery     = "RC-NOLEAK-7QWER-T2YUI-9OPAS-D4FGH"
+	plRecovery2    = "RC-NOLEAK2-ZXCVB-N8MQW-E3RTY-U6IOP"
+	plMemberPW     = "NOLEAK-メンバーのパスワード-lima-5b7d1"
+	plMemberSK     = "A3-NOLEAKMB-2B7C4D-9ZXQ1-L8MNP-T5RWY"
+	plMemberRC     = "RC-NOLEAKMB-5HJKL-Q3ZXC-V7BNM-A9SDF"
+	plVaultName    = "NOLEAK家族の共有金庫"
+	plSharedVault  = "NOLEAK夫婦だけの共有の保管庫"
+	plSharedItem   = "NOLEAK共有のアイテムの秘密"
+	plSharedVault2 = "NOLEAK作り直した後の保管庫の名前"
+	plItemName     = "NOLEAK銀行ログイン"
+	plItemURL      = "https://nolealk-bank.example.invalid/login?user=nolealk"
+	plItemUser     = "taro.nolealk@example.invalid"
+	plItemPass     = "P@ssw0rd-NOLEAK-9d41c-ほげ"
+	plItemName2    = "NOLEAK更新後のアイテム名"
+	plItemPass2    = "P@ssw0rd-NOLEAK-rotated-77e2a"
+	plItemNote     = "NOLEAKメモ: 暗証番号は 4729"
+	plItemName3    = "NOLEAK削除予定のカード"
+	plItemPass3    = "NOLEAK-card-1234-5678-9012"
+	plMemberItem   = "NOLEAKメンバー用Wi-Fi パスワード wifi-NOLEAK-5566"
 )
 
 type itemPlain struct{ Name, URL, Username, Password, Note string }
@@ -426,6 +428,19 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 		t.Fatalf("版 1 の同期に共有の保管庫が出た: %d", old.Code)
 	}
 
+	// 3c. 鍵の作り直し(新しい世代の鍵で封じ直した保管庫名を送る)と、名簿(公開鍵・状態・表示名だけ。秘密は入らない)
+	sharedVK2 := make([]byte, 32)
+	rand.Read(sharedVK2)
+	sharedMeta2 := seal(t, sharedVK2, []byte(`{"name":"`+plSharedVault2+`"}`))
+	sharedWrap2 := make([]byte, WrappedVKV2Len)
+	rand.Read(sharedWrap2)
+	rotateBody, _ := json.Marshal(map[string]any{"from_generation": 1, "meta_blob": b64s(sharedMeta2),
+		"key_wraps": []map[string]string{{"member_id": member.m.memberID, "wrapped_vk": b64s(sharedWrap2)}}})
+	wantStatus(t, e.send(member.m.priv, member.m.deviceID, "POST", "/v1/vaults/"+sharedVault+"/rotate", rotateBody, p2), 200, "")
+	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "PUT", "/v1/admin/roster",
+		[]byte(t121RosterOf(t, e.st, 1, 1, admin.m.memberID, member.m.memberID)), p2), 200, "")
+	wantStatus(t, e.send(member.m.priv, member.m.deviceID, "GET", "/v1/members", nil, p2), 200, "")
+
 	// 4. 同期
 	rec := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/sync?since=0", nil, onbReq{})
 	if rec.Code != 200 {
@@ -454,6 +469,11 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	wantStatus(t, e.signed(admin.m.onbActor, "/v1/admin/status", nil), 405, "") // 経路の存在確認(GET 専用)
 	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/admin/status", nil, onbReq{}), 200, "")
 
+	// 6. 家族の削除(名簿つき。最後に行う。以後そのメンバーの要求は 403)
+	disableBody := `{"roster":` + t121RosterOf(t, e.st, 2, 2, admin.m.memberID, member.m.memberID+":disabled") + `}`
+	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "POST", "/v1/admin/members/"+member.m.memberID+"/disable", []byte(disableBody), p2), 200, "")
+	wantStatus(t, e.send(member.m.priv, member.m.deviceID, "GET", "/v1/sync?since=0", nil, p2), 403, "member_disabled")
+
 	// 漏れてはいけない秘密の全体(登録時の導出値 + 後から作った値)
 	secrets := append(append([]leakSecret(nil), admin.secrets...), member.secrets...)
 	secrets = append(secrets,
@@ -463,7 +483,8 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 		leakSecret{"新 wrap 鍵", kdf("wrap", plMasterPW2)}, leakSecret{"再設定 wrap 鍵", kdf("wrap", plMasterPW3)},
 		leakSecret{"新 RC wrap 鍵", kdf("rc-wrap", plRecovery2)},
 	)
-	secrets = append(secrets, leakSecret{"共有の保管庫の鍵 VK", sharedVK})
+	secrets = append(secrets, leakSecret{"共有の保管庫の鍵 VK", sharedVK}, leakSecret{"作り直した共有の保管庫の鍵 VK", sharedVK2},
+		leakSecret{"平文 作り直した保管庫名", []byte(plSharedVault2)})
 	for _, s := range []string{plVaultName, plItemName, plItemURL, plItemUser, plItemPass, plItemNote,
 		plItemName2, plItemPass2, plItemName3, plItemPass3, plMemberItem, plSharedVault, plSharedItem} {
 		secrets = append(secrets, leakSecret{"平文 " + s[:10], []byte(s)})
@@ -502,7 +523,8 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	}
 	// 陽性対照: 実際に保存されるはずの暗号文・公開鍵が DB にある(検査が空振りでない)
 	pos := map[string][]byte{"item1 v1 blob": blob1v1, "item1 v2 blob": blob1v2, "member item blob": blobM,
-		"共有の保管庫の meta": sharedMeta, "共有の保管庫の包み": sharedWrap, "共有のアイテム": sharedBlob}
+		// 共有の保管庫の meta は作り直しで置き換わり、メンバー宛ての包みは家族の削除で消える(届いたことは上の同期で確かめた)
+		"作り直した共有の保管庫の meta": sharedMeta2, "共有のアイテム": sharedBlob}
 	for who, en := range map[string]*enrolled{"admin": admin, "member": member} {
 		for k, v := range en.stored {
 			pos[who+"."+k] = v
@@ -698,6 +720,10 @@ func TestNoNaClOrLibsodiumInDeps(t *testing.T) {
 				sawX = true // 陽性対照: x/crypto 自体は(chacha20poly1305 など)入っている
 			}
 			lp := strings.ToLower(p)
+			// nacl は、匿名の封(box と、box が中で使う secretbox)だけを許す。使ってよい場所は下の検査が確かめる
+			if p == "golang.org/x/crypto/nacl/box" || p == "golang.org/x/crypto/nacl/secretbox" {
+				continue
+			}
 			if strings.HasPrefix(p, "golang.org/x/crypto/nacl") || strings.Contains(lp, "libsodium") || strings.Contains(lp, "sodium") {
 				t.Errorf("go %s: 禁止の依存 %s(ARCH §3.3)", strings.Join(args, " "), p)
 			}
@@ -705,5 +731,67 @@ func TestNoNaClOrLibsodiumInDeps(t *testing.T) {
 		if !sawX {
 			t.Errorf("go %s: x/crypto が見つからない(検査が空振り)", strings.Join(args, " "))
 		}
+	}
+	naclSourceRule(t)
+}
+
+// naclSourceRule は、サーバーのソースで NaCl を使ってよい範囲を確かめる(2026-12-25 人間の決定 I-1):
+//   - 本体(_test.go 以外)で golang.org/x/crypto/nacl/ を import してよいのは internal/auth/family_seal.go だけ
+//   - そのファイルは封じるだけ(box.SealAnonymous)。開く側(Open 系)・鍵の生成・secretbox を書かない
+//   - テストで開く側を使ってよいのは、封を開いて確かめる 2 つのテストファイルだけ
+func naclSourceRule(t *testing.T) {
+	t.Helper()
+	naclImportPrefix := `"golang.org/x/crypto/` + `nacl/`
+	const sealFile = "internal/auth/family_seal.go"
+	allowedTests := map[string]bool{"internal/api/recovery_family_test.go": true, "internal/auth/family_recovery_test.go": true}
+	root := "../.."
+	sawSeal := false
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		// コメントを除いた行だけを見る(説明の文に Open などの語が出るため)
+		var code []string
+		imports := false
+		for _, line := range strings.Split(string(raw), "\n") {
+			c, _, _ := strings.Cut(line, "//")
+			code = append(code, c)
+			if strings.HasPrefix(strings.TrimSpace(c), naclImportPrefix) {
+				imports = true
+			}
+		}
+		src := strings.Join(code, "\n")
+		switch {
+		case rel == sealFile:
+			sawSeal = true
+			if !imports || strings.Count(src, "box.SealAnonymous(") != 1 ||
+				strings.Count(src, "box.") != 1+strings.Count(src, "box.Overhead") {
+				t.Errorf("%s: box は SealAnonymous(1 か所)と Overhead だけを使う", rel)
+			}
+			for _, banned := range []string{"Open", "secretbox", "GenerateKey", "Precompute"} {
+				if strings.Contains(src, banned) {
+					t.Errorf("%s: %q を書かない(サーバーは封じるだけ)", rel, banned)
+				}
+			}
+		case imports && strings.HasSuffix(rel, "_test.go"):
+			if !allowedTests[rel] {
+				t.Errorf("%s: テストで NaCl を import してよいのは、封を開いて確かめるテストだけ", rel)
+			}
+		case imports:
+			t.Errorf("%s: NaCl を import してよい本体のファイルは %s だけ(ARCH §3.3 の例外)", rel, sealFile)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sawSeal {
+		t.Fatalf("%s が無い(検査が空振り)", sealFile)
 	}
 }

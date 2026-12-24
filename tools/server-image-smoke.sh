@@ -79,6 +79,24 @@ TLS_FP=$(openssl s_client -connect "127.0.0.1:$PORT" -servername 127.0.0.1 </dev
 echo "   openssl で計算した指紋 $TLS_FP"
 [ "$TLS_FP" = "$LOG_FP" ] || fail "指紋が一致しない(ログ $LOG_FP / 実際 $TLS_FP)"
 
+# 配布するイメージには、テスト用の「時計を進める口」が入っていない(T130)。
+#  (a) 口のパスは 404(テスト用のビルドで口を有効にしていれば 200 か 400 を返す)
+#  (b) 口を有効にする環境変数 GILKAXA_TEST_CLOCK=1 を付けると、配布するバイナリは未知の環境変数として起動を拒む
+#      (テスト用のビルドだけがこの変数を知っている。付けたまま配備しても、口が開くことはない)
+code=$(curl --silent --insecure --max-time 10 --output /dev/null --write-out '%{http_code}' \
+  -X POST -H 'Content-Type: application/json' -d '{"seconds":1}' "https://127.0.0.1:$PORT/v1/test/advance-clock") \
+  || fail "/v1/test/advance-clock に到達できない"
+[ "$code" = "404" ] || fail "配布するイメージに時計を進める口がある(/v1/test/advance-clock が $code。404 のはず)"
+echo "   /v1/test/advance-clock: 404"
+if out=$(docker run --rm --platform "linux/${ARCH}" -e GILKAXA_TEST_CLOCK=1 \
+  -e GILKAXA_LISTEN_ADDR=:8443 -e GILKAXA_PUBLIC_HOST=127.0.0.1 -e GILKAXA_DATA_DIR=/data \
+  --read-only --tmpfs /data:size=16m,mode=1777 --tmpfs /tmp:size=64m,mode=1777 \
+  --cap-drop ALL --security-opt no-new-privileges:true "$IMAGE" 2>&1); then
+  fail "GILKAXA_TEST_CLOCK=1 を付けても起動した(配布するイメージは、この変数を知らないはず)"
+fi
+echo "$out" | grep -q 'GILKAXA_TEST_CLOCK' || fail "GILKAXA_TEST_CLOCK=1 での起動の失敗が、未知の環境変数によるものではない: $out"
+echo "   GILKAXA_TEST_CLOCK=1: 起動を拒む(未知の環境変数)"
+
 echo "== 4/4 後片付けの確認"
 cleanup
 trap - EXIT

@@ -99,6 +99,27 @@ func (m *MailNotifier) NotifyFamilyRecovery(ctx context.Context, at time.Time) e
 	return m.send(ctx, "[GilKaxa] 家族リカバリーの要求がありました", body, at)
 }
 
+// NotifyFamilyRecoveryCompleted は、家族リカバリーが完了したことをメールで知らせる(ADR-004 改訂 判断 8)。誰の復旧かは書かない。
+func (m *MailNotifier) NotifyFamilyRecoveryCompleted(ctx context.Context, at time.Time) error {
+	body := fmt.Sprintf("GilKaxa サーバー(%s)で、家族リカバリーが完了しました。\r\n", m.cfg.ServerName) +
+		fmt.Sprintf("完了の時刻: %s\r\n", at.UTC().Format("2006-01-02 15:04 UTC")) +
+		"\r\n復旧した人の新しい端末が登録され、パスワードと復旧コードが置き換わりました。\r\n" +
+		"心当たりが無いときは、管理者の GilKaxa アプリで、その人の端末の一覧を確かめてください。\r\n" +
+		"このメールは、サーバーの設定(GILKAXA_SMTP_*)に従って送っています。\r\n"
+	return m.send(ctx, "[GilKaxa] 家族リカバリーが完了しました", body, at)
+}
+
+// NotifyFamilyRecoveryUndone は、家族リカバリーの完了が取り消されたことをメールで知らせる。誰の復旧かは書かない。
+func (m *MailNotifier) NotifyFamilyRecoveryUndone(ctx context.Context, at time.Time) error {
+	body := fmt.Sprintf("GilKaxa サーバー(%s)で、家族リカバリーの完了が取り消されました。\r\n", m.cfg.ServerName) +
+		fmt.Sprintf("取り消しの時刻: %s\r\n", at.UTC().Format("2006-01-02 15:04 UTC")) +
+		"\r\n本人が、復旧の前から使っていた端末と前のパスワードで、復旧を取り消しました。\r\n" +
+		"パスワードと復旧コードは復旧の前のものに戻り、復旧で登録された端末は無効になりました。\r\n" +
+		"不正な復旧だった可能性があります。本人に確かめ、承認者を選び直してください。\r\n" +
+		"このメールは、サーバーの設定(GILKAXA_SMTP_*)に従って送っています。\r\n"
+	return m.send(ctx, "[GilKaxa] 家族リカバリーが取り消されました", body, at)
+}
+
 // message は RFC 5322 のメール(ヘッダ + Base64 の本文)を作る。
 func (m *MailNotifier) message(subject, body string, at time.Time) []byte {
 	var b strings.Builder

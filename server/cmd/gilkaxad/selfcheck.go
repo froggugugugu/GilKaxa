@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gilkaxa/server/internal/api"
+	"gilkaxa/server/internal/auth"
 	"gilkaxa/server/internal/config"
 	"gilkaxa/server/internal/ops"
 	"gilkaxa/server/internal/store"
@@ -18,7 +19,7 @@ import (
 const selfCheckConfirmInterval = time.Minute
 
 // newSelfChecker は設定と証明書からセルフチェックを組み立てる。メールの通知先は GILKAXA_SMTP_ADDR があるときだけ付ける。
-func newSelfChecker(st *store.Store, clock store.Clock, log *slog.Logger, cfg config.Config, cert tls.Certificate,
+func newSelfChecker(st *store.Store, clock store.Clock, log *slog.Logger, cfg config.Config, cert tls.Certificate, secret []byte,
 	tune func(*ops.SelfCheckConfig)) (*ops.SelfChecker, error) {
 	if len(cert.Certificate) == 0 {
 		return nil, errors.New("証明書が空です")
@@ -31,6 +32,7 @@ func newSelfChecker(st *store.Store, clock store.Clock, log *slog.Logger, cfg co
 		DataDir: cfg.DataDir, BackupDir: cfg.BackupDir,
 		DiskMinFree:  uint64(cfg.SelfCheckDiskMinMB) << 20, // #nosec G115 -- config.Load が 1 以上 2^20 以下と確かめている
 		CertNotAfter: notAfter, StartedAt: clock.Now(),
+		FamilyShares: familySharesProbe(st, secret),
 	}
 	if tune != nil {
 		tune(&sc)
@@ -43,6 +45,23 @@ func newSelfChecker(st *store.Store, clock store.Clock, log *slog.Logger, cfg co
 	return ops.NewSelfChecker(st, clock, log, sc, notifier), nil
 }
 
+// familySharesProbe は、保存してある家族リカバリーのサーバーの断片を今の server_secret で開いてみる関数を返す
+// (セルフチェックの 5 つ目の項目)。開いた断片は捨てる(返すのは件数だけ)。
+func familySharesProbe(st *store.Store, secret []byte) func(context.Context) (int, int, error) {
+	return func(ctx context.Context) (total, unreadable int, err error) {
+		shares, err := st.R.ListAllRecoveryShares(ctx)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, sh := range shares {
+			if _, err := auth.OpenFamilyShareAtRest(secret, sh.MemberID, sh.Version, sh.ShareSrvEnc); err != nil {
+				unreadable++
+			}
+		}
+		return len(shares), unreadable, nil
+	}
+}
+
 // mailNotifier は設定からメールの通知先を作る(GILKAXA_SMTP_ADDR が無ければ nil)。
 func mailNotifier(cfg config.Config) *ops.MailNotifier {
 	return ops.NewMailNotifier(ops.MailConfig{
@@ -51,22 +70,48 @@ func mailNotifier(cfg config.Config) *ops.MailNotifier {
 	})
 }
 
-// familyRecoveryNotifier は、家族リカバリーの要求が始まったときに呼ぶ関数を返す(メールの設定が無ければ nil)。
-// 送信は要求の応答を待たせない(別のゴルーチン。失敗はログだけ)。メールには誰の要求かを書かない。
-func familyRecoveryNotifier(ctx context.Context, cfg config.Config, clock store.Clock, log *slog.Logger) func() {
+// familyRecoveryMailRetries は、家族リカバリーの通知メールの送信をやり直す間隔(最初の失敗の後。全部で 4 回まで試す)。
+var familyRecoveryMailRetries = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute}
+
+// familyRecoveryNotifier は、家族リカバリーの要求の開始・完了・取り消しのときに呼ぶ関数を返す(メールの設定が無ければ nil)。
+// 送信は要求の応答を待たせない(別のゴルーチン)。失敗したら familyRecoveryMailRetries の間隔でやり直し、
+// それでも送れなければログに残す。メールには誰の要求かを書かない。
+func familyRecoveryNotifier(ctx context.Context, cfg config.Config, clock store.Clock, log *slog.Logger) func(string) {
 	m := mailNotifier(cfg)
 	if m == nil {
 		return nil
 	}
-	return func() {
+	return func(event string) {
 		at := clock.Now()
-		go func() {
-			sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			if err := m.NotifyFamilyRecovery(sendCtx, at); err != nil {
-				log.Error("家族リカバリーの通知メールを送れません", "err", err)
-			}
-		}()
+		send := m.NotifyFamilyRecovery
+		switch event {
+		case api.FamilyRecoveryCompleted:
+			send = m.NotifyFamilyRecoveryCompleted
+		case api.FamilyRecoveryUndone:
+			send = m.NotifyFamilyRecoveryUndone
+		}
+		go notifyWithRetry(ctx, familyRecoveryMailRetries, log, func(c context.Context) error { return send(c, at) })
+	}
+}
+
+// notifyWithRetry は send を試し、失敗したら waits の間隔でやり直す。ctx が終われば(サーバーの停止)やめる。
+func notifyWithRetry(ctx context.Context, waits []time.Duration, log *slog.Logger, send func(context.Context) error) {
+	for i := 0; ; i++ {
+		sendCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		err := send(sendCtx)
+		cancel()
+		if err == nil {
+			return
+		}
+		if i >= len(waits) {
+			log.Error("家族リカバリーの通知メールを送れません", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(waits[i]):
+		}
 	}
 }
 

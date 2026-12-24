@@ -18,8 +18,11 @@ const (
 	WrappedVKV2Len = 109
 	// MaxVaultMetaBytes は meta_blob の上限(保管庫名などの暗号文)。【仮定】4 KiB。
 	MaxVaultMetaBytes = 4 << 10
-	// maxMemberKeyWraps は 1 回の追加で送れる包み(世代)の数。
-	maxMemberKeyWraps = 64
+	// MinVaultMetaBytes は meta_blob の下限(nonce 24 + MAC 16。これより短いものは暗号文ではありえない)。
+	MinVaultMetaBytes = 40
+	// maxMemberKeyWraps は 1 回の追加で送れる包み(世代)の数。版が残っている世代すべての包みが要るので、
+	// 本文の上限(1 MiB)に収まる範囲で大きく取る。これを超える世代に版が残っている保管庫は、先に封じ直す。
+	maxMemberKeyWraps = 1024
 )
 
 // VaultsModule は POST /v1/vaults、PUT / DELETE /v1/vaults/{vault_id}/members/{member_id}、GET /v1/vaults/{vault_id}/items を登録する Module。
@@ -29,7 +32,18 @@ func VaultsModule(svc *service.VaultService, a *auth.Authenticator, logger *slog
 			logger = d.Logger
 		}
 		h := &vaultsHandler{svc: svc, log: logger}
-		req := a.Require()
+		// 共有の保管庫の口は規約バージョン 2 から。版 1 の要求は 426(同期で見せないのと同じ。ADR-020 D-8)。
+		req := func(next http.Handler) http.Handler {
+			return a.Require()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requestProto(r) < service.ProtoSharing {
+					WriteJSON(w, http.StatusUpgradeRequired, protoErrorResponse{
+						Error: errorBody{Code: "unsupported_proto", Message: "shared vaults require protocol version 2"},
+						Proto: d.Proto, MinProto: service.ProtoSharing})
+					return
+				}
+				next.ServeHTTP(w, r)
+			}))
+		}
 		mux.Handle("POST /v1/vaults", req(http.HandlerFunc(h.create)))
 		mux.Handle("PUT /v1/vaults/{vault_id}/members/{member_id}", req(http.HandlerFunc(h.putMember)))
 		mux.Handle("DELETE /v1/vaults/{vault_id}/members/{member_id}", req(http.HandlerFunc(h.removeMember)))
@@ -59,7 +73,7 @@ func (h *vaultsHandler) create(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
 		return
 	}
-	meta, okMeta := b64Max(req.MetaBlob, MaxVaultMetaBytes)
+	meta, okMeta := vaultMetaBlob(req.MetaBlob)
 	wrapped, okWrap := b64Fixed(req.WrappedVK, WrappedVKV2Len)
 	if !auth.IsLowerUUID(req.ID) || !okMeta || !okWrap {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid vault")
@@ -72,6 +86,12 @@ func (h *vaultsHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusCreated, toVaultJSON(v))
+}
+
+// vaultMetaBlob は meta_blob(保管庫名などの暗号文)を復号し、長さが MinVaultMetaBytes〜MaxVaultMetaBytes のときだけ ok。
+func vaultMetaBlob(s string) ([]byte, bool) {
+	b, ok := b64Max(s, MaxVaultMetaBytes)
+	return b, ok && len(b) >= MinVaultMetaBytes
 }
 
 // vaultMemberPathIDs はパスの vault_id / member_id を検証する(小文字 UUID)。不正なら 400 を書いて ok=false。
@@ -188,6 +208,7 @@ func (h *vaultsHandler) items(w http.ResponseWriter, r *http.Request) {
 func (h *vaultsHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ie *service.InputError
 	var se *service.StaleKeyGenerationError
+	var km *service.KeyWrapsMissingError
 	forbidden := func(code, msg string) {
 		WriteJSON(w, http.StatusForbidden, itemForbiddenResponse{Error: errorBody{Code: code, Message: msg}})
 	}
@@ -204,6 +225,13 @@ func (h *vaultsHandler) fail(w http.ResponseWriter, r *http.Request, err error) 
 		WriteError(w, http.StatusForbidden, "not_admin", "admin required")
 	case errors.Is(err, service.ErrVaultMemberNotFound), errors.Is(err, service.ErrVaultNotFound):
 		WriteError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.As(err, &km):
+		WriteJSON(w, http.StatusConflict, keyWrapsMissingResponse{
+			Error:          errorBody{Code: "key_wraps_missing", Message: "key_wraps must cover every key generation that still has item versions"},
+			KeyGenerations: km.Missing,
+		})
+	case errors.Is(err, service.ErrVaultLimit):
+		WriteError(w, http.StatusConflict, "vault_limit_reached", "the member already has the maximum number of shared vaults")
 	case errors.Is(err, service.ErrKeyWrapsMismatch):
 		WriteError(w, http.StatusConflict, "key_wraps_mismatch", "key_wraps must cover exactly the remaining members")
 	case errors.Is(err, service.ErrOwnerExists):
@@ -224,6 +252,12 @@ func (h *vaultsHandler) fail(w http.ResponseWriter, r *http.Request, err error) 
 	}
 }
 
+// keyWrapsMissingResponse は OpenAPI の KeyWrapsMissingError(409)。key_generations は包みが足りない世代(昇順)。
+type keyWrapsMissingResponse struct {
+	Error          errorBody `json:"error"`
+	KeyGenerations []int64   `json:"key_generations"`
+}
+
 // maxRotateMembers は 1 回の作り直しで扱うメンバーの数の上限(名簿の上限と同じ)。
 const maxRotateMembers = service.MaxRosterMembers
 
@@ -239,6 +273,7 @@ func (h *vaultsHandler) rotate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		FromGeneration *int64   `json:"from_generation"`
+		MetaBlob       string   `json:"meta_blob"`
 		RemoveMembers  []string `json:"remove_members"`
 		KeyWraps       []struct {
 			MemberID  string `json:"member_id"`
@@ -249,7 +284,9 @@ func (h *vaultsHandler) rotate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "bad_request", "malformed JSON body")
 		return
 	}
-	if req.FromGeneration == nil || *req.FromGeneration < 1 || len(req.RemoveMembers) > maxRotateMembers || len(req.KeyWraps) > maxRotateMembers {
+	// meta_blob は必須(保管庫名を新しい世代の鍵で封じ直したもの。古い鍵を持つ人に以後の保管庫名を読ませない)。
+	meta, okMeta := vaultMetaBlob(req.MetaBlob)
+	if !okMeta || req.FromGeneration == nil || *req.FromGeneration < 1 || len(req.RemoveMembers) > maxRotateMembers || len(req.KeyWraps) > maxRotateMembers {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid rotate request")
 		return
 	}
@@ -269,7 +306,7 @@ func (h *vaultsHandler) rotate(w http.ResponseWriter, r *http.Request) {
 		wraps = append(wraps, service.MemberWrap{MemberID: kw.MemberID, WrappedVK: b})
 	}
 	p, _ := auth.FromContext(r.Context())
-	v, err := h.svc.Rotate(r.Context(), p.Member, vaultID, *req.FromGeneration, req.RemoveMembers, wraps)
+	v, err := h.svc.Rotate(r.Context(), p.Member, vaultID, *req.FromGeneration, req.RemoveMembers, wraps, meta)
 	if err != nil {
 		h.fail(w, r, err)
 		return

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/blake2b"
-	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/nacl/box"
 
 	"gilkaxa/server/internal/auth"
 	"gilkaxa/server/internal/service"
@@ -47,13 +47,26 @@ type frEnv struct {
 	h      http.Handler
 	secret []byte
 	notify int
+	events []string // 通知された出来事(requested / completed)の順
 	actors map[string]*t17Actor
+	acct   map[string]ed25519.PrivateKey // 導入時の account_auth 鍵(今のパスワードを知っている証明に使う)
 
 	// クライアント側の秘密(サーバーへは送らない・送っても封じた形)
 	shareSrv []byte
 	authPriv ed25519.PrivateKey // K_fr_auth の代わり
 	ephemera *ecdh.PrivateKey   // 復旧の QR の一時鍵
 }
+
+func (e *frEnv) limits(big Limit) FamilyRecoveryLimits {
+	l := FamilyRecoveryLimits{StartApprover: big, AuthFail: big, CollectIP: big, CompleteIP: big, CompleteFail: big}
+	if frStartLimit.N != 0 {
+		l.StartApprover = frStartLimit
+	}
+	return l
+}
+
+// frStartLimit は、次の frNew が使う要求の開始の回数制限(0 値なら実質なし)。使うテストは終わりに 0 値へ戻す(並行に走らせない)。
+var frStartLimit Limit
 
 func frNew(t *testing.T) *frEnv {
 	t.Helper()
@@ -66,7 +79,8 @@ func frNew(t *testing.T) *frEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e := &frEnv{t: t, clock: clock, st: st, dbPath: dbPath, secret: bytes.Repeat([]byte{7}, 32), actors: map[string]*t17Actor{}}
+	e := &frEnv{t: t, clock: clock, st: st, dbPath: dbPath, secret: bytes.Repeat([]byte{7}, 32), actors: map[string]*t17Actor{},
+		acct: map[string]ed25519.PrivateKey{}}
 	if err := st.Update(ctx, func(q *store.Queries) error {
 		if err := q.EnsureMeta(ctx, "ssssssssssssssssssssssssssssssss", "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr", 2); err != nil {
 			return err
@@ -78,7 +92,8 @@ func frNew(t *testing.T) *frEnv {
 			priv := ed25519.NewKeyFromSeed(seed)
 			dev := fmt.Sprintf("cccccccc-0000-4000-8000-0000000000f%d", i)
 			e.actors[a.name] = &t17Actor{member: a.id, device: dev, priv: priv}
-			m := store.Member{ID: a.id, DisplayName: a.name, Role: a.role, PersonalPK: bytes.Repeat([]byte{byte(60 + i)}, 32), AccountAuthPK: []byte("OLD-AUTH-PK"),
+			e.acct[a.name] = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(80 + i)}, 32))
+			m := store.Member{ID: a.id, DisplayName: a.name, Role: a.role, PersonalPK: bytes.Repeat([]byte{byte(60 + i)}, 32), AccountAuthPK: e.acct[a.name].Public().(ed25519.PublicKey),
 				KDFSalt: []byte("OLD-SALT"), KDFParams: "{}", EWrapPersonalSK: []byte("OLD-EWRAP"), RecoveryWrap: []byte("OLD-RECOVERY-WRAP"),
 				RecoveryAuthPK: []byte("OLD-RECOVERY-PK"), CreatedAt: 1, Status: "active"}
 			if a.role == "admin" {
@@ -100,9 +115,9 @@ func frNew(t *testing.T) *frEnv {
 	od := OnboardingDeps{Members: service.NewMemberService(st, clock), Auth: a, Clock: clock}
 	big := Limit{N: 1_000_000, Window: time.Minute}
 	e.h = NewRouter(Deps{Proto: 2, MinProto: 1, ServerID: "srv", ServerVersion: "0.0.0-test"},
-		SyncModule(service.NewSyncService(st), a, nil), AdminStatusModule(ds, a), AdminMembersModule(od), RosterModule(service.NewRosterService(st), a),
+		SyncModule(service.NewSyncService(st), a, nil), AdminStatusModule(ds, a), AdminDevicesModule(ds, a), AdminMembersModule(od), RosterModule(service.NewRosterService(st), a),
 		FamilyRecoveryModule(FamilyRecoveryDeps{Svc: service.NewFamilyRecoveryService(st, clock), Auth: a, Secret: e.secret, Clock: clock,
-			Limits: FamilyRecoveryLimits{CollectIP: big, CompleteIP: big, CompleteFail: big}, Notify: func() { e.notify++ }}))
+			Limits: e.limits(big), Notify: func(ev string) { e.notify++; e.events = append(e.events, ev) }}))
 	e.shareSrv = bytes.Repeat([]byte("S"), 32)
 	e.authPriv = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{91}, 32))
 	if e.ephemera, err = ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{92}, 32)); err != nil {
@@ -111,9 +126,38 @@ func frNew(t *testing.T) *frEnv {
 	return e
 }
 
+// oldAuthPK は導入時の account_auth_pk。
+func (e *frEnv) oldAuthPK(actor string) []byte { return e.acct[actor].Public().(ed25519.PublicKey) }
+
+// signConfig は設定の本文に current_auth_sig を足す(actor の端末から、signer の鍵で。本文にすでに有れば何もしない)。
+func (e *frEnv) signConfig(actor string, signer ed25519.PrivateKey, body string) string {
+	var f struct {
+		Version                                              int64
+		ApproverID                                           string `json:"approver_member_id"`
+		ShareSrv, ApproverShare, FamilyWrap, FamilyAuthPK, S string
+	}
+	raw := map[string]json.RawMessage{}
+	if json.Unmarshal([]byte(body), &raw) != nil || raw["current_auth_sig"] != nil {
+		return body
+	}
+	get := func(k string) string {
+		var s string
+		_ = json.Unmarshal(raw[k], &s)
+		return s
+	}
+	_ = json.Unmarshal(raw["version"], &f.Version)
+	a := e.actors[actor]
+	msg := auth.FamilyConfigMessage(a.member, a.device, f.Version, get("approver_member_id"), get("share_srv"), get("approver_share"), get("family_wrap"), get("family_auth_pk"))
+	return strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"current_auth_sig":%q}`, b64(ed25519.Sign(signer, msg)))
+}
+
 func (e *frEnv) do(actor, method, path, body string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	a := e.actors[actor]
+	// 設定の変更には、今のパスワードを知っている証明が要る(M-1)。テストの本文には、送る人の鍵で足す
+	if method == "PUT" && path == "/v1/recovery/config" {
+		body = e.signConfig(actor, e.acct[actor], body)
+	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	nb := b64(nonce)
@@ -179,28 +223,26 @@ func (e *frEnv) completeBody(requestID, member string, signer ed25519.PrivateKey
 		member, b64(sig), frNewDevice, devPK, salt, authPK, ewrap, adminJSON, rwrap, rpk)
 }
 
-// openServerShare は新しい端末の開き方(ベクタ family_recovery_share の server_seal と同じ式)。
+// openServerShare は新しい端末の開き方(ベクタ family_recovery_share の server_seal と同じ): 匿名の封を一時秘密鍵で開き、文脈を確かめる。
+// 開く側の box を使うのはテストだけ(サーバーの本体は封じるだけ。TestNoNaClOrLibsodiumInDeps)。
 func (e *frEnv) openServerShare(sealed []byte, member, request string) ([]byte, error) {
-	epk, err := ecdh.X25519().NewPublicKey(sealed[:32])
-	if err != nil {
-		return nil, err
+	var pk, sk [32]byte
+	copy(pk[:], e.ephemera.PublicKey().Bytes())
+	copy(sk[:], e.ephemera.Bytes())
+	pt, ok := box.OpenAnonymous(nil, sealed, &pk, &sk)
+	if !ok {
+		return nil, errors.New("封が開かない")
 	}
-	shared, err := e.ephemera.ECDH(epk)
-	if err != nil {
-		return nil, err
-	}
-	h, _ := blake2b.New256(shared)
-	h.Write([]byte("GKX-FRSRV-v1"))
-	h.Write(sealed[:32])
-	h.Write(e.ephemera.PublicKey().Bytes())
-	aead, _ := chacha20poly1305.NewX(h.Sum(nil))
 	uid := func(u string) []byte {
 		var out []byte
 		fmt.Sscanf(strings.ReplaceAll(u, "-", ""), "%x", &out)
 		return out
 	}
-	ad := append(append([]byte("GKX-FRSRV-v1"), uid(member)...), uid(request)...)
-	return aead.Open(nil, sealed[32:56], sealed[56:], ad)
+	head := append(append([]byte("GKX-FRSRV-v1"), uid(member)...), uid(request)...)
+	if !bytes.HasPrefix(pt, head) {
+		return nil, errors.New("文脈が合わない")
+	}
+	return pt[len(head):], nil
 }
 
 type frStatus struct {
@@ -315,7 +357,7 @@ func TestFamilyRecoveryConfig(t *testing.T) {
 	}
 }
 
-// 要求を始められるのは承認者の端末だけ。QR を読んだ証拠(一時公開鍵と包み)が無ければ始められない。
+// 要求を始められるのは承認者の端末だけ。一時公開鍵と包みの形が合わなければ始められない(対面で読んだことまでは確かめられない)。
 func TestFamilyRecoveryStartRequiresApproverAndQRProof(t *testing.T) {
 	e := frNew(t)
 	t121Want(t, e.do("approver", "POST", "/v1/recovery/requests", e.startBody(frRequest, frPrincipal)), 403, "not_approver", "設定の無い本人")
@@ -455,7 +497,7 @@ func TestFamilyRecoveryWaitCollectComplete(t *testing.T) {
 	t121Want(t, e.anon(frCompletePath(frRequest), `{}`), 400, "bad_request", "空の本文")
 	// 役割と合わない(member なのに admin_sign_wrap つき)は、署名が正しいときだけ 400
 	t121Want(t, e.anon(frCompletePath(frRequest), e.completeBody(frRequest, frPrincipal, e.authPriv, true)), 400, "bad_request", "役割と合わない")
-	if m := e.member(frPrincipal); string(m.AccountAuthPK) != "OLD-AUTH-PK" || string(m.RecoveryAuthPK) != "OLD-RECOVERY-PK" {
+	if m := e.member(frPrincipal); !bytes.Equal(m.AccountAuthPK, e.oldAuthPK("principal")) || string(m.RecoveryAuthPK) != "OLD-RECOVERY-PK" {
 		t.Fatal("失敗した完了で資格情報が変わった")
 	}
 
@@ -539,14 +581,13 @@ func TestFamilyRecoveryWaitCollectComplete(t *testing.T) {
 	}
 }
 
-// 停止の後は、48 時間を過ぎても断片を渡さない・完了もできない。止められるのは本人か承認者だけ。
+// 停止の後は、48 時間を過ぎても断片を渡さない・完了もできない。止められるのは本人・承認者・管理者(関係ない家族は止められない)。
 func TestFamilyRecoveryCancel(t *testing.T) {
-	for _, by := range []string{"principal", "approver"} {
+	for _, by := range []string{"principal", "approver", "admin"} {
 		t.Run(by, func(t *testing.T) {
 			e := frNew(t)
 			e.setup()
 			t121Want(t, e.do("other", "POST", frCancelPath(frRequest), ""), 404, "not_found", "関係ない人の停止")
-			t121Want(t, e.do("admin", "POST", frCancelPath(frRequest), ""), 404, "not_found", "管理者の停止")
 			t121Want(t, e.do(by, "POST", frCancelPath("bbbbbbbb-0000-4000-8000-00000000dead"), ""), 404, "not_found", "無い要求")
 			t121Want(t, e.do(by, "POST", frCancelPath("x"), ""), 400, "bad_request", "ID の形")
 			e.clock.advance(time.Hour)
@@ -579,11 +620,22 @@ func TestFamilyRecoveryCancel(t *testing.T) {
 	e.setup()
 	e.clock.advance(frWait)
 	t121Want(t, e.anon(frCollectPath(frRequest), ""), 200, "", "受け取り")
-	t121Want(t, e.do("principal", "POST", frCancelPath(frRequest), ""), 200, "", "受け取り後の停止")
+	rec := e.do("principal", "POST", frCancelPath(frRequest), "")
+	t121Want(t, rec, 200, "", "受け取り後の停止")
+	var stopped recoveryRequestJSON
+	t17Decode(t, rec, &stopped)
+	if stopped.CollectedAt == nil || *stopped.CollectedAt != frT0+int64(frWait/time.Second) {
+		t.Fatalf("停止した後も、断片を渡した時刻は残す: %+v", stopped)
+	}
 	t121Want(t, e.anon(frCompletePath(frRequest), e.completeBody(frRequest, frPrincipal, e.authPriv, false)), 401, "bad_signature", "停止後の完了")
-	if string(e.member(frPrincipal).AccountAuthPK) != "OLD-AUTH-PK" {
+	if !bytes.Equal(e.member(frPrincipal).AccountAuthPK, e.oldAuthPK("principal")) {
 		t.Fatal("停止した要求で資格情報が変わった")
 	}
+	// 断片が渡った後の停止は、設定も消す(同じ RS で次の要求を狙わせない)。本人が設定し直すまで、要求は始められない
+	if _, err := e.st.R.GetRecoveryConfig(context.Background(), frPrincipal); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("受け取り後に止めたのに設定が残っている: %v", err)
+	}
+	t121Want(t, e.do("approver", "POST", "/v1/recovery/requests", e.startBody("bbbbbbbb-0000-4000-8000-0000000000f2", frPrincipal)), 403, "not_approver", "設定が消えた後の要求")
 }
 
 // 待機が明けてから 7 日で失効する。設定のやり直し・設定をやめる・家族の削除でも失効する。
@@ -606,7 +658,21 @@ func TestFamilyRecoveryExpiry(t *testing.T) {
 			t.Fatalf("失効後 = %+v", st)
 		}
 		t121Want(t, e.do("principal", "POST", frCancelPath(frRequest), ""), 409, "recovery_request_closed", "失効後の停止")
+		// 断片が渡ったまま失効したので、次の開始の前の片付けで設定が消える(片付けは開始が断られても残る)
+		t121Want(t, e.do("approver", "POST", "/v1/recovery/requests", e.startBody("bbbbbbbb-0000-4000-8000-0000000000f2", frPrincipal)), 403, "not_approver", "受け取り済みで失効した後の要求")
+		r, err := e.st.R.GetRecoveryRequest(context.Background(), frRequest)
+		if err != nil || r.State != store.RecoveryExpired || r.EphemeralPK != nil || r.HandoffShare != nil || r.CollectedAt == nil {
+			t.Fatalf("失効の片付け = %+v %v", r, err)
+		}
+	})
+	t.Run("7 日(受け取りなし)", func(t *testing.T) {
+		e := frNew(t)
+		e.setup()
+		e.clock.advance(frWait + frWindow)
 		t121Want(t, e.do("approver", "POST", "/v1/recovery/requests", e.startBody("bbbbbbbb-0000-4000-8000-0000000000f2", frPrincipal)), 201, "", "失効後の新しい要求")
+		if _, err := e.st.R.GetRecoveryConfig(context.Background(), frPrincipal); err != nil {
+			t.Fatalf("断片を渡していない失効で設定が消えた: %v", err)
+		}
 	})
 	t.Run("設定し直し", func(t *testing.T) {
 		e := frNew(t)
@@ -625,7 +691,7 @@ func TestFamilyRecoveryExpiry(t *testing.T) {
 	})
 	disable := func(e *frEnv, member string, remaining ...string) {
 		t.Helper()
-		body := fmt.Sprintf(`{"roster":%s}`, t121Roster(1, 1, remaining...))
+		body := fmt.Sprintf(`{"roster":%s}`, t121RosterOf(t, e.st, 1, 1, append(remaining, member+":disabled")...))
 		t121Want(t, e.do("admin", "POST", "/v1/admin/members/"+member+"/disable", body), 200, "", "家族の削除")
 	}
 	t.Run("承認者が家族から外れる", func(t *testing.T) {
@@ -678,6 +744,7 @@ func TestFamilyRecoveryStateVectors(t *testing.T) {
 				Allowed        bool   `json:"allowed"`
 				NextState      string `json:"next_state"`
 				Error          string `json:"error"`
+				ConfigRemoved  bool   `json:"config_removed"`
 			} `json:"expected"`
 		} `json:"vectors"`
 	}
@@ -695,7 +762,10 @@ func TestFamilyRecoveryStateVectors(t *testing.T) {
 			e.setup()
 			if v.Input.StoredState != store.RecoveryWaiting {
 				if err := e.st.Update(ctx, func(q *store.Queries) error {
-					return q.SetRecoveryRequestState(ctx, frRequest, v.Input.StoredState, nil)
+					if v.Input.StoredState == store.RecoveryCollected {
+						return q.MarkRecoveryCollected(ctx, frRequest)
+					}
+					return q.EndRecoveryRequest(ctx, frRequest, v.Input.StoredState, nil)
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -735,6 +805,15 @@ func TestFamilyRecoveryStateVectors(t *testing.T) {
 			if err != nil || r.State != v.Expected.NextState {
 				t.Fatalf("保存された状態 = %q(期待 %q)%v", r.State, v.Expected.NextState, err)
 			}
+			// 設定が消えるのは、完了・断片が渡った後の停止・断片が渡ったまま失効した要求の片付けだけ
+			_, err = e.st.R.GetRecoveryConfig(ctx, frPrincipal)
+			if removed := errors.Is(err, store.ErrNotFound); removed != v.Expected.ConfigRemoved || (err != nil && !removed) {
+				t.Fatalf("設定が消えたか = %v(期待 %v)%v", removed, v.Expected.ConfigRemoved, err)
+			}
+			// 終わった要求には、一時公開鍵と承認者の包みを残さない
+			if ended := r.State != store.RecoveryWaiting && r.State != store.RecoveryCollected; ended != (r.EphemeralPK == nil) || ended != (r.HandoffShare == nil) {
+				t.Fatalf("終わった要求の材料: state=%s epk=%v handoff=%v", r.State, r.EphemeralPK != nil, r.HandoffShare != nil)
+			}
 		})
 	}
 }
@@ -762,7 +841,7 @@ func TestFamilyRecoveryRateLimits(t *testing.T) {
 		t121Want(t, e.anon(frCompletePath(frRequest), e.completeBody(frRequest, frPrincipal, wrong, false)), 401, "bad_signature", "失敗")
 	}
 	t121Want(t, e.anon(frCompletePath(frRequest), e.completeBody(frRequest, frPrincipal, e.authPriv, false)), 429, "rate_limited", "失敗の上限の後")
-	if string(e.member(frPrincipal).AccountAuthPK) != "OLD-AUTH-PK" {
+	if !bytes.Equal(e.member(frPrincipal).AccountAuthPK, e.oldAuthPK("principal")) {
 		t.Fatal("制限中に完了した")
 	}
 	e.clock.advance(time.Hour)

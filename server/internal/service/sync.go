@@ -75,19 +75,22 @@ func (s *SyncService) PullFor(ctx context.Context, memberID string, proto int, s
 	if limit > MaxSyncLimit {
 		limit = MaxSyncLimit
 	}
-	q := s.st.R
-	vaults, err := q.ListVaultsForMember(ctx, memberID)
+	// 変更・先頭の seq・メンバー・系統・名簿の版を、1 つの読み取りの取引(同じ時点の DB)で読む。
+	// ばらばらに読むと、途中の書き込みで「変更には無いのに head_seq や名簿の版だけ進んだ」応答になる(セキュリティ監査 LOW-8)。
+	var page SyncPage
+	err := s.st.View(ctx, func(q *store.Queries) error {
+		var err error
+		page, err = s.pull(ctx, q, memberID, proto >= ProtoSharing, since, limit)
+		return err
+	})
 	if err != nil {
 		return SyncPage{}, err
 	}
-	sharing := proto >= ProtoSharing
-	vaultIDs := make([]string, 0, len(vaults))
-	for _, v := range vaults {
-		if sharing || v.Kind == "personal" {
-			vaultIDs = append(vaultIDs, v.ID)
-		}
-	}
-	raw, err := q.ListChangesForMember(ctx, vaultIDs, memberID, sharing, since, limit+1)
+	return page, nil
+}
+
+func (s *SyncService) pull(ctx context.Context, q *store.Queries, memberID string, sharing bool, since int64, limit int) (SyncPage, error) {
+	raw, err := q.ListChangesForMember(ctx, memberID, sharing, since, limit+1)
 	if err != nil {
 		return SyncPage{}, err
 	}

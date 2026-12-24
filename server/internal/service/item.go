@@ -12,11 +12,21 @@ import (
 // 鍵の世代(409 stale_key_generation。ADR-020 判断 4)は最後に見る(どちらの 409 でも端末は最新を受けて封じ直すので、
 // 先に版の食い違いを返す方が往復が少ない)。
 type ItemService struct {
-	st *store.Store
+	st    *store.Store
+	proto int
 }
 
 // NewItemService は ItemService を作る。
-func NewItemService(st *store.Store) *ItemService { return &ItemService{st: st} }
+func NewItemService(st *store.Store) *ItemService { return &ItemService{st: st, proto: ProtoSharing} }
+
+// ForProto は、要求の規約バージョン proto で動く ItemService を返す。ProtoSharing より小さい版の端末には
+// 共有の保管庫を「メンバーでない」として扱う(同期で見せないのと同じ。一覧・履歴・書き込みも拒む。ADR-020 D-8)。
+func (s *ItemService) ForProto(proto int) *ItemService { return &ItemService{st: s.st, proto: proto} }
+
+// sharedHidden は、この要求の版には保管庫 v を見せないかを返す。
+func (s *ItemService) sharedHidden(v store.Vault) bool {
+	return s.proto < ProtoSharing && v.Kind != "personal"
+}
 
 // Put は新しい版を追加する。baseVersion が最新版と一致すれば version = head + 1(新規は 0)。
 // 不一致は *ItemConflictError。アイテムが無いのに baseVersion != 0 は ErrItemNotFound。
@@ -48,6 +58,13 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 		if role == "viewer" {
 			return ErrViewerCannotWrite
 		}
+		vault, err := q.GetVault(ctx, vaultID)
+		if err != nil {
+			return err
+		}
+		if s.sharedHidden(vault) {
+			return ErrVaultNotMember
+		}
 		if m.Status != "active" {
 			return ErrMemberNotApproved
 		}
@@ -67,14 +84,15 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 		if del && head.Deleted {
 			return ErrItemNotFound
 		}
-		vault, err := q.GetVault(ctx, vaultID)
-		if err != nil {
-			return err
-		}
 		if del {
 			keyGen, resealed = vault.KeyGeneration, false
 		} else if keyGen != vault.KeyGeneration {
 			return &StaleKeyGenerationError{Current: vault.KeyGeneration}
+		}
+		// 封じ直しの印は「古い世代で封じられた、削除されていない最新版を、今の世代で封じ直す」ときだけ認める。
+		// それ以外(新規・削除済みからの復元・すでに今の世代の版)に付けると、内容の改変を封じ直しに見せられる(セキュリティ監査 MEDIUM-2)。
+		if resealed && (head.Version == 0 || head.Deleted || head.KeyGeneration >= vault.KeyGeneration) {
+			return badInput("resealed is only allowed when re-sealing a live version from an older key generation")
 		}
 		v, err := q.AppendItemVersion(ctx, store.ItemVersion{
 			VaultID: vaultID, ItemID: itemID, Version: head.Version + 1,
@@ -101,6 +119,15 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 func (s *ItemService) Versions(ctx context.Context, m store.Member, vaultID, itemID string) ([]store.ItemVersion, error) {
 	if _, err := memberRole(ctx, s.st.R, vaultID, m.ID); err != nil {
 		return nil, err
+	}
+	if s.proto < ProtoSharing {
+		v, err := s.st.R.GetVault(ctx, vaultID)
+		if err != nil {
+			return nil, err
+		}
+		if s.sharedHidden(v) {
+			return nil, ErrVaultNotMember
+		}
 	}
 	vs, err := s.st.R.ListItemVersions(ctx, vaultID, itemID)
 	if err != nil {

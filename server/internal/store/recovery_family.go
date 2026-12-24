@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 )
 
 // 家族リカバリー(ADR-004 改訂。0004_family_recovery.sql)のクエリ。
@@ -37,7 +38,20 @@ type RecoveryShare struct {
 	CreatedAt      int64
 }
 
-// RecoveryRequest は recovery_request 行(復旧の要求)。
+// 家族リカバリーの時間の規則(ADR-004 改訂 判断 4)。サービス層と掃除(ops)の両方が使うので、ここに置く。
+const (
+	// RecoveryWait は要求の開始(承認)から断片を渡すまでの待機。
+	RecoveryWait = 48 * time.Hour
+	// RecoveryCollectWindow は待機が明けてから失効するまでの期間。
+	RecoveryCollectWindow = 7 * 24 * time.Hour
+	// RecoveryUndoWindow は、家族リカバリーの完了を取り消せる期間(置き換える前の資格情報を退避しておく期間)。
+	RecoveryUndoWindow = 30 * 24 * time.Hour
+	// RecoveryRevokedDeviceGrace は、無効化された本人の端末に復旧の状態の確認と停止を許す範囲:
+	// 要求の開始の、この期間より前に無効化された端末には許さない(【仮定】30 日)。
+	RecoveryRevokedDeviceGrace = 30 * 24 * time.Hour
+)
+
+// RecoveryRequest は recovery_request 行(復旧の要求)。EphemeralPK / HandoffShare は、終わった要求では nil(消してある)。
 type RecoveryRequest struct {
 	ID              string
 	MemberID        string
@@ -49,6 +63,8 @@ type RecoveryRequest struct {
 	RequestedAt     int64
 	UpdatedAt       int64
 	UpdatedByDevice *string
+	StartedByDevice string
+	CollectedAt     *int64 // 断片を初めて渡した時刻(渡していなければ nil)
 }
 
 // GetRecoveryConfig は本人の設定を返す。無ければ ErrNotFound。
@@ -116,6 +132,11 @@ func (q *Queries) ListRecoverySharesByApprover(ctx context.Context, approver str
 	return q.listRecoveryShares(ctx, `approver_member = ?`, approver)
 }
 
+// ListAllRecoveryShares は全員の断片を返す(セルフチェックが、サーバーの断片を開けるかを確かめる)。
+func (q *Queries) ListAllRecoveryShares(ctx context.Context) ([]RecoveryShare, error) {
+	return q.listRecoveryShares(ctx, `member_id <> ?`, "")
+}
+
 // GetRecoveryShare は本人と承認者の組の断片を返す。無ければ ErrNotFound。
 func (q *Queries) GetRecoveryShare(ctx context.Context, memberID, approver string) (RecoveryShare, error) {
 	var s RecoveryShare
@@ -124,19 +145,20 @@ func (q *Queries) GetRecoveryShare(ctx context.Context, memberID, approver strin
 	return s, notFound(err)
 }
 
-const recoveryRequestCols = `id, member_id, approver_member, config_version, ephemeral_pk, handoff_share, state, requested_at, updated_at, updated_by_device`
+const recoveryRequestCols = `id, member_id, approver_member, config_version, ephemeral_pk, handoff_share, state, requested_at, updated_at, updated_by_device, started_by_device, collected_at`
 
 func scanRecoveryRequest(sc interface{ Scan(...any) error }) (RecoveryRequest, error) {
 	var r RecoveryRequest
-	err := sc.Scan(&r.ID, &r.MemberID, &r.ApproverMember, &r.ConfigVersion, &r.EphemeralPK, &r.HandoffShare, &r.State, &r.RequestedAt, &r.UpdatedAt, &r.UpdatedByDevice)
+	err := sc.Scan(&r.ID, &r.MemberID, &r.ApproverMember, &r.ConfigVersion, &r.EphemeralPK, &r.HandoffShare, &r.State, &r.RequestedAt, &r.UpdatedAt,
+		&r.UpdatedByDevice, &r.StartedByDevice, &r.CollectedAt)
 	return r, err
 }
 
 // InsertRecoveryRequest は待機中の要求を作る。requested_at / updated_at は注入時計の現在時刻。ID の重複は ErrAlreadyExists。
 func (q *Queries) InsertRecoveryRequest(ctx context.Context, r RecoveryRequest) error {
 	now := q.clock.Now().Unix()
-	_, err := q.x.ExecContext(ctx, `INSERT INTO recovery_request (`+recoveryRequestCols+`) VALUES (?,?,?,?,?,?,?,?,?,NULL)`,
-		r.ID, r.MemberID, r.ApproverMember, r.ConfigVersion, r.EphemeralPK, r.HandoffShare, RecoveryWaiting, now, now)
+	_, err := q.x.ExecContext(ctx, `INSERT INTO recovery_request (`+recoveryRequestCols+`) VALUES (?,?,?,?,?,?,?,?,?,NULL,?,NULL)`,
+		r.ID, r.MemberID, r.ApproverMember, r.ConfigVersion, r.EphemeralPK, r.HandoffShare, RecoveryWaiting, now, now, r.StartedByDevice)
 	return mapErr(err)
 }
 
@@ -146,10 +168,18 @@ func (q *Queries) GetRecoveryRequest(ctx context.Context, id string) (RecoveryRe
 	return r, notFound(err)
 }
 
-// SetRecoveryRequestState は要求の状態を変える。device は変えた端末(サーバーが変えたときは nil)。無ければ ErrNotFound。
-func (q *Queries) SetRecoveryRequestState(ctx context.Context, id, state string, device *string) error {
-	return q.oneRow(q.x.ExecContext(ctx, `UPDATE recovery_request SET state = ?, updated_at = ?, updated_by_device = ? WHERE id = ?`,
-		state, q.clock.Now().Unix(), device, id))
+// MarkRecoveryCollected は要求を collected にし、断片を初めて渡した時刻を記録する。無ければ ErrNotFound。
+func (q *Queries) MarkRecoveryCollected(ctx context.Context, id string) error {
+	now := q.clock.Now().Unix()
+	return q.oneRow(q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'collected', updated_at = ?, updated_by_device = NULL,
+		collected_at = COALESCE(collected_at, ?) WHERE id = ?`, now, now, id))
+}
+
+// EndRecoveryRequest は要求を終わった状態(cancelled / completed / expired)にし、一時公開鍵と承認者の包みを消す。
+// device は変えた端末(サーバーが変えたときは nil)。無ければ ErrNotFound。
+func (q *Queries) EndRecoveryRequest(ctx context.Context, id, state string, device *string) error {
+	return q.oneRow(q.x.ExecContext(ctx, `UPDATE recovery_request SET state = ?, updated_at = ?, updated_by_device = ?,
+		ephemeral_pk = NULL, handoff_share = NULL WHERE id = ?`, state, q.clock.Now().Unix(), device, id))
 }
 
 func (q *Queries) listRecoveryRequests(ctx context.Context, where string, args ...any) ([]RecoveryRequest, error) {
@@ -187,15 +217,15 @@ func (q *Queries) ListOpenRecoveryRequests(ctx context.Context) ([]RecoveryReque
 
 // ExpireRecoveryRequestsForMember は本人への進行中(waiting / collected)の要求をすべて失効させる。
 func (q *Queries) ExpireRecoveryRequestsForMember(ctx context.Context, memberID string) error {
-	_, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL
-		WHERE member_id = ? AND state IN ('waiting', 'collected')`, q.clock.Now().Unix(), memberID)
+	_, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL,
+		ephemeral_pk = NULL, handoff_share = NULL WHERE member_id = ? AND state IN ('waiting', 'collected')`, q.clock.Now().Unix(), memberID)
 	return mapErr(err)
 }
 
 // ExpireAllRecoveryRequests は進行中の要求をすべて失効させ、件数を返す(サーバーの復元のとき。ADR-004 改訂 F-6)。at は失効の時刻。
 func (q *Queries) ExpireAllRecoveryRequests(ctx context.Context, at int64) (int64, error) {
-	res, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL
-		WHERE state IN ('waiting', 'collected')`, at)
+	res, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL,
+		ephemeral_pk = NULL, handoff_share = NULL WHERE state IN ('waiting', 'collected')`, at)
 	if err != nil {
 		return 0, mapErr(err)
 	}
@@ -210,4 +240,106 @@ func (q *Queries) LatestCompletedRecovery(ctx context.Context, memberID string) 
 		return 0, false, err
 	}
 	return *v, true, nil
+}
+
+// SweepRecoveryRequests は家族リカバリーの掃除(定期の削除ジョブと、要求の開始の直前に呼ぶ)。
+//   - 時間で失効した要求(requested_at が now - 待機 - 受け取りの期間 以前で、まだ waiting / collected のもの)を expired にし、材料を消す。
+//     そのうち断片が渡っていた(collected)要求の本人の設定は消す(同じ RS で次の要求を狙わせない)。
+//   - 終わってから purgeBefore より前に変わらなくなった要求の行を消す(purgeBefore が 0 以下なら消さない)。
+//
+// 失効させた件数と消した件数を返す。
+func (q *Queries) SweepRecoveryRequests(ctx context.Context, purgeBefore int64) (expired, purged int64, err error) {
+	now := q.clock.Now().Unix()
+	deadline := now - int64((RecoveryWait+RecoveryCollectWindow)/time.Second)
+	const timedOutCollected = `SELECT member_id FROM recovery_request WHERE state = 'collected' AND requested_at <= ?`
+	if _, err = q.x.ExecContext(ctx, `DELETE FROM recovery_share WHERE member_id IN (`+timedOutCollected+`)`, deadline); err != nil {
+		return 0, 0, mapErr(err)
+	}
+	if _, err = q.x.ExecContext(ctx, `DELETE FROM recovery_config WHERE member_id IN (`+timedOutCollected+`)`, deadline); err != nil {
+		return 0, 0, mapErr(err)
+	}
+	res, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL,
+		ephemeral_pk = NULL, handoff_share = NULL WHERE state IN ('waiting', 'collected') AND requested_at <= ?`, now, deadline)
+	if err != nil {
+		return 0, 0, mapErr(err)
+	}
+	if expired, err = res.RowsAffected(); err != nil || purgeBefore <= 0 {
+		return expired, 0, err
+	}
+	res, err = q.x.ExecContext(ctx, `DELETE FROM recovery_request WHERE state IN ('cancelled', 'completed', 'expired') AND updated_at < ?`, purgeBefore)
+	if err != nil {
+		return expired, 0, mapErr(err)
+	}
+	purged, err = res.RowsAffected()
+	return expired, purged, err
+}
+
+// RecoveryUndo は recovery_undo 行(家族リカバリーの完了で置き換える前の資格情報と復旧コード)。
+type RecoveryUndo struct {
+	MemberID        string
+	RequestID       string
+	CompletedAt     int64
+	NewDeviceID     string
+	KDFSalt         []byte
+	KDFParams       string
+	AccountAuthPK   []byte
+	EWrapPersonalSK []byte
+	AdminSignWrap   []byte
+	RecoveryWrap    []byte
+	RecoveryAuthPK  []byte
+}
+
+func (q *Queries) undoDeadline() int64 {
+	return q.clock.Now().Unix() - int64(RecoveryUndoWindow/time.Second)
+}
+
+// StashRecoveryUndo は、完了で置き換える前の値を退避する(完了と同じ取引)。completed_at は注入時計の現在時刻。
+// 期限内の退避がすでに有れば、何もしない(いちばん古い「復旧の前」を残す)。期限を過ぎた退避は置き換える。
+func (q *Queries) StashRecoveryUndo(ctx context.Context, u RecoveryUndo) error {
+	if _, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE member_id = ? AND completed_at <= ?`, u.MemberID, q.undoDeadline()); err != nil {
+		return mapErr(err)
+	}
+	_, err := q.x.ExecContext(ctx, `INSERT OR IGNORE INTO recovery_undo (member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params,
+		account_auth_pk, e_wrap_personal_sk, admin_sign_wrap, recovery_wrap, recovery_auth_pk) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		u.MemberID, u.RequestID, q.clock.Now().Unix(), u.NewDeviceID, u.KDFSalt, u.KDFParams, u.AccountAuthPK, u.EWrapPersonalSK,
+		u.AdminSignWrap, u.RecoveryWrap, u.RecoveryAuthPK)
+	return mapErr(err)
+}
+
+// GetRecoveryUndo は期限内の退避を返す。無い・期限を過ぎていれば ErrNotFound。
+func (q *Queries) GetRecoveryUndo(ctx context.Context, memberID string) (RecoveryUndo, error) {
+	var u RecoveryUndo
+	err := q.x.QueryRowContext(ctx, `SELECT member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params, account_auth_pk,
+		e_wrap_personal_sk, admin_sign_wrap, recovery_wrap, recovery_auth_pk FROM recovery_undo WHERE member_id = ? AND completed_at > ?`,
+		memberID, q.undoDeadline()).Scan(&u.MemberID, &u.RequestID, &u.CompletedAt, &u.NewDeviceID, &u.KDFSalt, &u.KDFParams, &u.AccountAuthPK,
+		&u.EWrapPersonalSK, &u.AdminSignWrap, &u.RecoveryWrap, &u.RecoveryAuthPK)
+	return u, notFound(err)
+}
+
+// DeleteRecoveryUndo は退避を消す(取り消したとき)。
+func (q *Queries) DeleteRecoveryUndo(ctx context.Context, memberID string) error {
+	_, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE member_id = ?`, memberID)
+	return mapErr(err)
+}
+
+// PurgeRecoveryUndo は期限を過ぎた退避を消し、件数を返す(定期の削除ジョブ)。
+func (q *Queries) PurgeRecoveryUndo(ctx context.Context) (int64, error) {
+	res, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE completed_at <= ?`, q.undoDeadline())
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return res.RowsAffected()
+}
+
+// RevokedDeviceMayWatchRecovery は、revokedAt に無効化された端末(持ち主は memberID)に、復旧の状態の確認と停止を許すかを返す。
+// 許すのは、持ち主への進行中の要求(待機中・受け取れる・受け取り済みで、時間による失効の前)が有り、
+// 端末の無効化がその要求の開始の RecoveryRevokedDeviceGrace 前より後(開始の後を含む)のときだけ。
+// 攻撃者が先に本人の端末を無効にさせてから要求を始めても、本人が気づいて止められるようにする(M-3)。
+func (q *Queries) RevokedDeviceMayWatchRecovery(ctx context.Context, memberID string, revokedAt int64) (bool, error) {
+	now := q.clock.Now().Unix()
+	var n int
+	err := q.x.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_request WHERE member_id = ? AND state IN ('waiting', 'collected')
+		AND requested_at > ? AND requested_at - ? <= ?`,
+		memberID, now-int64((RecoveryWait+RecoveryCollectWindow)/time.Second), int64(RecoveryRevokedDeviceGrace/time.Second), revokedAt).Scan(&n)
+	return n > 0, mapErr(err)
 }

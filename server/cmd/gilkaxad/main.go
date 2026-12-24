@@ -161,7 +161,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 	if err := syncAgeRecipient(ctx, st, cfg); err != nil {
 		return fmt.Errorf("バックアップ設定エラー(%s): %w", config.EnvAgeRecipient, err)
 	}
-	sc, err := newSelfChecker(st, clock, log, cfg, cert, opts.TuneSelfCheck)
+	sc, err := newSelfChecker(st, clock, log, cfg, cert, secret, opts.TuneSelfCheck)
 	if err != nil {
 		return err
 	}

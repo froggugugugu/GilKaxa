@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
@@ -661,7 +662,7 @@ func TestSharedVaultAccess(t *testing.T) {
 		if _, err := vaults.PutMember(ctx, admin, vid, adminID, "editor", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(9)}}); !errors.Is(err, ErrVaultNotMember) {
 			t.Fatalf("管理者が自分を足す(%s): %v", vid, err)
 		}
-		if _, err := vaults.Rotate(ctx, admin, vid, 1, nil, []MemberWrap{{MemberID: adminID, WrappedVK: wrap109(9)}}); !errors.Is(err, ErrVaultNotMember) {
+		if _, err := vaults.Rotate(ctx, admin, vid, 1, nil, []MemberWrap{{MemberID: adminID, WrappedVK: wrap109(9)}}, []byte("META2")); !errors.Is(err, ErrVaultNotMember) {
 			t.Fatalf("管理者の作り直し(%s): %v", vid, err)
 		}
 	}
@@ -706,10 +707,10 @@ func TestSharedVaultAccess(t *testing.T) {
 	}
 
 	// 作り直し(third を外す): 外された人は新しい世代の包みを取得できない
-	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}, {MemberID: thirdID, WrappedVK: wrap109(4)}}); !errors.Is(err, ErrKeyWrapsMismatch) {
+	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}, {MemberID: thirdID, WrappedVK: wrap109(4)}}, []byte("META2")); !errors.Is(err, ErrKeyWrapsMismatch) {
 		t.Fatalf("外す人への包み: %v", err)
 	}
-	v, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}})
+	v, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, []string{thirdID}, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(3)}}, []byte("META2"))
 	if err != nil || v.KeyGeneration != 2 || v.RotationPending {
 		t.Fatalf("作り直し: %+v %v", v, err)
 	}
@@ -736,7 +737,7 @@ func TestSharedVaultAccess(t *testing.T) {
 	if _, err := items.PutSealed(ctx, mem, sharedVaultID, item, 1, []byte("x"), 1, false); !errors.As(err, &stale) || stale.Current != 2 {
 		t.Fatalf("古い世代での書き込み: %v", err)
 	}
-	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, nil, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(5)}}); !errors.As(err, &stale) {
+	if _, err := vaults.Rotate(ctx, mem, sharedVaultID, 1, nil, []MemberWrap{{MemberID: memID, WrappedVK: wrap109(5)}}, []byte("META2")); !errors.As(err, &stale) {
 		t.Fatalf("二重の作り直し: %v", err)
 	}
 	if rs, _ := st.R.ListVaultRotations(ctx, sharedVaultID); len(rs) != 1 || rs[0].KeyGeneration != 2 || rs[0].RotatedBy != memID || rs[0].RemovedMembers != thirdID {
@@ -755,7 +756,10 @@ func TestDisableMemberService(t *testing.T) {
 	if _, err := vaults.PutMember(ctx, mem, sharedVaultID, adminID, "viewer", []WrapInput{{KeyGeneration: 1, WrappedVK: wrap109(2)}}); err != nil {
 		t.Fatal(err)
 	}
-	roster := RosterInput{Version: 1, Sig: bytes.Repeat([]byte{1}, 64), Members: []RosterMember{{MemberID: adminID, PersonalPK: "AA==", DisplayName: "a", Status: "active"}}}
+	rosterMembers := []RosterMember{{MemberID: adminID, PersonalPK: "AQ==", DisplayName: "a", Status: "active"},
+		{MemberID: memID, PersonalPK: "AQ==", DisplayName: "m", Status: "disabled"}}
+	sort.Slice(rosterMembers, func(i, j int) bool { return rosterMembers[i].MemberID < rosterMembers[j].MemberID })
+	roster := RosterInput{Version: 1, Sig: bytes.Repeat([]byte{1}, 64), Members: rosterMembers}
 	if _, err := ms.Disable(ctx, mem, memID, roster, "dev-mem-1"); !errors.Is(err, ErrNotAdmin) {
 		t.Fatalf("管理者でない: %v", err)
 	}
@@ -800,5 +804,25 @@ func TestDisableMemberService(t *testing.T) {
 	}
 	if _, err := vaults.AppointOwner(ctx, admin, sharedVaultID, adminID); !errors.Is(err, ErrOwnerExists) {
 		t.Fatalf("持ち主の居る保管庫: %v", err)
+	}
+}
+
+// 作成時の状態は取引の中で読み直す(認証の後に家族から削除された人の、古い状態のままの要求を通さない)。
+func TestCreateVaultRechecksStatusInTransaction(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	_, mem := seed(t, st, "editor")
+	if err := st.Update(ctx, func(q *store.Queries) error { return q.SetMemberStatus(ctx, memID, "disabled") }); err != nil {
+		t.Fatal(err)
+	}
+	if mem.Status != "active" {
+		t.Fatalf("前提: 手元の状態は古いまま(active)のはず: %s", mem.Status)
+	}
+	vaults := NewVaultService(st, testClock())
+	if _, err := vaults.Create(ctx, mem, "00000000-0000-4000-8000-0000000000c9", []byte{1}, wrap109(1)); !errors.Is(err, ErrMemberNotApproved) {
+		t.Fatalf("削除済みの人の作成: %v", err)
+	}
+	if _, err := vaults.PutMember(ctx, mem, sharedVaultID, adminID, "viewer", nil); err == nil {
+		t.Fatal("削除済みの人の操作が通った")
 	}
 }

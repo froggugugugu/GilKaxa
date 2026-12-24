@@ -64,6 +64,10 @@ func (s *DeviceService) Revoke(ctx context.Context, admin store.Member, deviceID
 		if err := q.RevokeDevice(ctx, d.ID); err != nil {
 			return err
 		}
+		// この端末が始めた家族リカバリーの要求は、端末と一緒に止める(失効)。
+		if _, err := expireRecoveryStartedBy(ctx, q, d.ID); err != nil {
+			return err
+		}
 		if err := q.InsertOpsEvent(ctx, "device_revoked", ""); err != nil {
 			return err
 		}

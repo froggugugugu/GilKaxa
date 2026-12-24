@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -71,7 +72,7 @@ func t17New(t *testing.T) *t17Env {
 		dev := fmt.Sprintf("cccccccc-0000-4000-8000-00000000000%d", i+1)
 		e.actors[a.name] = &t17Actor{member: a.member, device: dev, priv: priv}
 		if err := st.Update(ctx, func(q *store.Queries) error {
-			if err := q.InsertMember(ctx, store.Member{ID: a.member, DisplayName: a.name, Role: "member", PersonalPK: []byte{1, byte(i)}, AccountAuthPK: []byte{2, byte(i)},
+			if err := q.InsertMember(ctx, store.Member{ID: a.member, DisplayName: a.name, Role: "member", PersonalPK: append(bytes.Repeat([]byte{1}, 31), byte(i)), AccountAuthPK: []byte{2, byte(i)},
 				KDFSalt: []byte{3}, RecoveryWrap: []byte{5}, RecoveryAuthPK: []byte{6}, KDFParams: "{}", EWrapPersonalSK: []byte{4}, CreatedAt: int64(i + 1), Status: a.status}); err != nil {
 				return err
 			}

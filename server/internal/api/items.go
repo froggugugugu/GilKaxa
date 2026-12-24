@@ -118,7 +118,7 @@ func (h *itemsHandler) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	v, err := h.svc.PutSealed(r.Context(), p.Member, vaultID, itemID, req.BaseVersion, req.Blob, req.KeyGeneration, req.Resealed)
+	v, err := h.svc.ForProto(requestProto(r)).PutSealed(r.Context(), p.Member, vaultID, itemID, req.BaseVersion, req.Blob, req.KeyGeneration, req.Resealed)
 	h.finish(w, r, v, err)
 }
 
@@ -139,7 +139,7 @@ func (h *itemsHandler) del(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	v, err := h.svc.Delete(r.Context(), p.Member, vaultID, itemID, base)
+	v, err := h.svc.ForProto(requestProto(r)).Delete(r.Context(), p.Member, vaultID, itemID, base)
 	h.finish(w, r, v, err)
 }
 
@@ -157,7 +157,7 @@ func (h *itemsHandler) versions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := auth.FromContext(r.Context())
-	vs, err := h.svc.Versions(r.Context(), p.Member, vaultID, itemID)
+	vs, err := h.svc.ForProto(requestProto(r)).Versions(r.Context(), p.Member, vaultID, itemID)
 	if err != nil {
 		h.writeServiceError(w, r, err)
 		return
@@ -178,7 +178,10 @@ func (h *itemsHandler) writeServiceError(w http.ResponseWriter, r *http.Request,
 func writeItemError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
 	var ce *service.ItemConflictError
 	var se *service.StaleKeyGenerationError
+	var ie *service.InputError
 	switch {
+	case errors.As(err, &ie):
+		WriteError(w, http.StatusBadRequest, "bad_request", ie.Msg)
 	case errors.As(err, &se):
 		writeStaleKeyGeneration(w, se.Current)
 	case errors.As(err, &ce):

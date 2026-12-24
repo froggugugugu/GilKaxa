@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"unicode/utf8"
 
 	"gilkaxa/server/internal/store"
@@ -26,7 +28,13 @@ func (e *RosterConflictError) Error() string { return "service: roster version c
 const (
 	MaxRosterMembers = 200
 	maxRosterName    = 100
+	// MaxRosterVersionStep は 1 回の置き換えで版を進められる幅の上限。
+	// 端末は受け入れた版より小さい名簿を拒むので、版を極端に大きくされると以後の名簿を出せなくなる。
+	MaxRosterVersionStep = 1000
 )
+
+// OpsRosterReplaced は名簿の置き換えの ops_event.kind。detail は版と端末の ID だけ。
+const OpsRosterReplaced = "roster_replaced"
 
 // RosterMember は名簿の 1 人。PersonalPK は Base64 の文字列のまま持つ(署名対象が Base64 を連結するため。形は API 層が確かめる)。
 type RosterMember struct {
@@ -80,6 +88,11 @@ func validateRoster(in RosterInput) error {
 }
 
 // putRoster は名簿を置き換える(トランザクション内で呼ぶ)。版が今の版以下なら *RosterConflictError。
+// 署名は検証しないが、サーバーが知っている事実との食い違いは拒む(*InputError。セキュリティ監査 HIGH-1 / LOW-5 / LOW-6):
+//   - 版は今の版 + MaxRosterVersionStep まで。
+//   - 載せる人はメンバー表に居て、personal_pk と状態(active / disabled)がメンバー表と同じ。承認待ちの人は載せられない。
+//   - 前の名簿に載っていた人を除けない(家族から削除した人は disabled で残す。受け入れ済みの世代の包みの送り主の
+//     公開鍵を、残ったメンバーの端末が確かめられるようにするため)。
 func putRoster(ctx context.Context, q *store.Queries, in RosterInput, deviceID string) error {
 	if err := validateRoster(in); err != nil {
 		return err
@@ -91,11 +104,58 @@ func putRoster(ctx context.Context, q *store.Queries, in RosterInput, deviceID s
 	if in.Version <= cur {
 		return &RosterConflictError{Current: cur}
 	}
+	if in.Version-cur > MaxRosterVersionStep {
+		return badInput("roster version advances too far")
+	}
+	listed := map[string]bool{}
+	for _, rm := range in.Members {
+		m, err := q.GetMember(ctx, rm.MemberID)
+		if errors.Is(err, store.ErrNotFound) {
+			return badInput("roster member does not exist")
+		} else if err != nil {
+			return err
+		}
+		if rm.PersonalPK != base64.StdEncoding.EncodeToString(m.PersonalPK) {
+			return badInput("roster personal_pk does not match the member")
+		}
+		if rm.Status != m.Status {
+			return badInput("roster status does not match the member")
+		}
+		listed[rm.MemberID] = true
+	}
+	if cur > 0 {
+		prev, err := q.GetRoster(ctx)
+		if err != nil {
+			return err
+		}
+		old, err := rosterFromStore(prev)
+		if err != nil {
+			return err
+		}
+		for _, om := range old.Members {
+			if !listed[om.MemberID] {
+				return badInput("roster must keep every member of the previous roster")
+			}
+		}
+	}
 	members, err := json.Marshal(in.Members)
 	if err != nil {
 		return err
 	}
-	return q.PutRoster(ctx, store.Roster{Version: in.Version, Members: string(members), Sig: in.Sig, PostedByDevice: deviceID})
+	if err := q.PutRoster(ctx, store.Roster{Version: in.Version, Members: string(members), Sig: in.Sig, PostedByDevice: deviceID}); err != nil {
+		return err
+	}
+	return q.InsertOpsEvent(ctx, OpsRosterReplaced, "version="+strconv.FormatInt(in.Version, 10)+" device_id="+deviceID)
+}
+
+// rosterHas は名簿の入力に memberID が載っているかを返す(状態と公開鍵の照合は putRoster が行う)。
+func rosterHas(in RosterInput, memberID string) bool {
+	for _, m := range in.Members {
+		if m.MemberID == memberID {
+			return true
+		}
+	}
+	return false
 }
 
 // RosterService は名簿の読み書き。

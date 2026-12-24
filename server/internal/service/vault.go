@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"gilkaxa/server/internal/store"
@@ -27,6 +28,30 @@ var (
 	ErrMemberNotActive = errors.New("service: member is not active")
 	// ErrOwnerCannotLeave は持ち主が自分を外そうとした(409 owner_cannot_leave)。
 	ErrOwnerCannotLeave = errors.New("service: owner cannot leave the vault")
+	// ErrVaultLimit は保管庫の数の上限(持ち主ごと・メンバーごと)に達した(409 vault_limit_reached)。
+	ErrVaultLimit = errors.New("service: vault limit reached")
+)
+
+// MaxSharedVaultsPerMember は、1 人が持ち主になれる共有の保管庫の数と、1 人が入れる共有の保管庫の数の上限(【仮定】50)。
+// 保管庫への追加は相手の同意なしにできるので、上限が無いと他人の同期を重くできる(セキュリティ監査 MEDIUM-3)。
+const MaxSharedVaultsPerMember = 50
+
+// KeyWrapsMissingError は、メンバーの追加で、版が残っている世代の包みが足りない(409 key_wraps_missing)。
+// Missing は足りない世代(昇順)。包みの無い世代の版は、入った人には開けない。
+type KeyWrapsMissingError struct {
+	Missing []int64
+}
+
+func (e *KeyWrapsMissingError) Error() string {
+	return "service: key wraps missing for some generations"
+}
+
+// 共有の保管庫の操作の ops_event.kind(セキュリティ監査 LOW-14)。detail は ID と世代だけ(名前・内容・鍵を含めない)。
+const (
+	OpsVaultMemberAdded   = "vault_member_added"
+	OpsVaultMemberRemoved = "vault_member_removed"
+	OpsVaultRotated       = "vault_rotated"
+	OpsVaultOwnerSet      = "vault_owner_appointed"
 )
 
 // VaultService は共有の保管庫の作成とメンバーの出し入れ。
@@ -52,11 +77,26 @@ type WrapInput struct {
 // Create は共有の保管庫を作る。actor が持ち主・editor になり、世代は 1。wrappedVK は本人宛ての送り主つきの包み。
 // 承認待ちのメンバーは ErrMemberNotApproved、ID の衝突は ErrIDConflict。
 func (s *VaultService) Create(ctx context.Context, actor store.Member, vaultID string, metaBlob, wrappedVK []byte) (store.Vault, error) {
-	if actor.Status != "active" {
-		return store.Vault{}, ErrMemberNotApproved
-	}
 	var out store.Vault
 	err := s.st.Update(ctx, func(q *store.Queries) error {
+		// 状態は取引の中で読み直す(認証の後に家族から削除された人が作れないようにする。セキュリティ監査 LOW-9)。
+		cur, err := q.GetMember(ctx, actor.ID)
+		if err != nil {
+			return err
+		}
+		if cur.Status != "active" {
+			return ErrMemberNotApproved
+		}
+		if n, err := q.CountSharedVaultsOwnedBy(ctx, actor.ID); err != nil {
+			return err
+		} else if n >= MaxSharedVaultsPerMember {
+			return ErrVaultLimit
+		}
+		if n, err := q.CountSharedMemberships(ctx, actor.ID); err != nil {
+			return err
+		} else if n >= MaxSharedVaultsPerMember {
+			return ErrVaultLimit
+		}
 		v := store.Vault{ID: vaultID, Kind: "shared", MetaBlob: metaBlob, CreatedAt: s.clock.Now().Unix(),
 			OwnerMember: &actor.ID, KeyGeneration: 1}
 		if _, err := q.InsertVault(ctx, v); err != nil {
@@ -94,7 +134,12 @@ func ownedSharedVault(ctx context.Context, q *store.Queries, vaultID string, act
 	if v.Kind != "shared" {
 		return store.Vault{}, ErrPersonalVault
 	}
-	if actor.Status != "active" {
+	// 状態は取引の中で読み直す(認証の後に変わっていても、古い状態で通さない)。
+	cur, err := q.GetMember(ctx, actor.ID)
+	if err != nil {
+		return store.Vault{}, err
+	}
+	if cur.Status != "active" {
 		return store.Vault{}, ErrMemberNotApproved
 	}
 	return v, nil
@@ -102,8 +147,9 @@ func ownedSharedVault(ctx context.Context, q *store.Queries, vaultID string, act
 
 // PutMember は持ち主 actor が、保管庫にメンバー memberID を足す、または権限を変える。
 //   - 追加(まだメンバーでない): wraps は対象宛ての包み。今の世代は必須(無ければ *StaleKeyGenerationError)、世代は 1〜今の世代で重複なし
-//     (違反は *InputError)。対象は active のメンバーに限る(ErrMemberNotActive)。途中から入った人に届くよう、
-//     vault と全員の membership の変更を新しい seq で積み直す。
+//     (違反は *InputError)。版が残っている世代(tombstone を除く)の包みがすべて要る(足りなければ *KeyWrapsMissingError)。
+//     対象は active のメンバーに限る(ErrMemberNotActive)。対象が入っている共有の保管庫が上限なら ErrVaultLimit。
+//     途中から入った人に届くよう、vault と全員の membership の変更を新しい seq で積み直す。
 //   - 権限の変更(すでにメンバー): wraps は空でなければならない。持ち主自身の権限は変えられない(*InputError)。
 //
 // 対象のメンバーが居なければ ErrVaultMemberNotFound。
@@ -155,6 +201,24 @@ func (s *VaultService) PutMember(ctx context.Context, actor store.Member, vaultI
 		if !seen[v.KeyGeneration] {
 			return &StaleKeyGenerationError{Current: v.KeyGeneration}
 		}
+		gens, err := q.ListItemKeyGenerations(ctx, vaultID)
+		if err != nil {
+			return err
+		}
+		var missing []int64
+		for _, g := range gens {
+			if !seen[g] {
+				missing = append(missing, g)
+			}
+		}
+		if len(missing) > 0 {
+			return &KeyWrapsMissingError{Missing: missing}
+		}
+		if n, err := q.CountSharedMemberships(ctx, memberID); err != nil {
+			return err
+		} else if n >= MaxSharedVaultsPerMember {
+			return ErrVaultLimit
+		}
 		// 途中から入った人のカーソルは保管庫の過去の変更を通り過ぎている。保管庫の行 → 全員の membership → 本人宛ての包みの順に、新しい seq で届ける。
 		if _, err := q.TouchVault(ctx, vaultID); err != nil {
 			return err
@@ -181,7 +245,7 @@ func (s *VaultService) PutMember(ctx context.Context, actor store.Member, vaultI
 				return err
 			}
 		}
-		return nil
+		return q.InsertOpsEvent(ctx, OpsVaultMemberAdded, "vault_id="+vaultID+" member_id="+memberID+" by="+actor.ID)
 	})
 	return out, err
 }
@@ -210,6 +274,9 @@ func (s *VaultService) RemoveMember(ctx context.Context, actor store.Member, vau
 			return err
 		}
 		if err := removeFromVault(ctx, q, vaultID, memberID); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsVaultMemberRemoved, "vault_id="+vaultID+" member_id="+memberID+" by="+actor.ID); err != nil {
 			return err
 		}
 		var err error
@@ -293,13 +360,15 @@ type MemberWrap struct {
 }
 
 // Rotate は持ち主 actor が保管庫の鍵を作り直す。1 つのトランザクションで、remove のメンバーの membership と包みを消し、
-// 世代を fromGeneration + 1 に進め、残る全員へ新しい世代の包みを保存し、作り直し待ちを消す。
+// 世代を fromGeneration + 1 に進め、残る全員へ新しい世代の包みを保存し、保管庫の meta_blob を metaBlob(新しい世代の鍵で
+// 封じ直した保管庫名)に置き換え、作り直し待ちを消す。meta_blob を置き換えないと、外れた人が持っている古い鍵で
+// 以後の保管庫名を読める(セキュリティ監査 LOW-12)。
 //   - fromGeneration が今の世代と違えば *StaleKeyGenerationError(2 台が同時に作り直すのを止める)。
 //   - remove のメンバーが保管庫に居なければ ErrVaultMemberNotFound、持ち主自身なら ErrOwnerCannotLeave。
 //   - wraps の宛先が、残るメンバーの集合とちょうど一致しなければ ErrKeyWrapsMismatch(包み漏れを止める)。
 //
 // 古い世代の包みは残す(封じ直されていない版と履歴を、残るメンバーが開くため)。
-func (s *VaultService) Rotate(ctx context.Context, actor store.Member, vaultID string, fromGeneration int64, remove []string, wraps []MemberWrap) (store.Vault, error) {
+func (s *VaultService) Rotate(ctx context.Context, actor store.Member, vaultID string, fromGeneration int64, remove []string, wraps []MemberWrap, metaBlob []byte) (store.Vault, error) {
 	var out store.Vault
 	err := s.st.Update(ctx, func(q *store.Queries) error {
 		v, err := ownedSharedVault(ctx, q, vaultID, actor)
@@ -347,8 +416,8 @@ func (s *VaultService) Rotate(ctx context.Context, actor store.Member, vaultID s
 		if err := q.SetMembershipKeyGenerations(ctx, vaultID, next); err != nil {
 			return err
 		}
-		// 保管庫(新しい世代)→ membership → 包みの順に届ける。
-		if _, err := q.TouchVault(ctx, vaultID); err != nil {
+		// 保管庫(新しい世代・封じ直した meta_blob)→ membership → 包みの順に届ける。
+		if _, err := q.UpdateVaultMeta(ctx, vaultID, metaBlob); err != nil {
 			return err
 		}
 		for _, m := range rest {
@@ -364,6 +433,9 @@ func (s *VaultService) Rotate(ctx context.Context, actor store.Member, vaultID s
 		}
 		if err := q.InsertVaultRotation(ctx, store.VaultRotation{VaultID: vaultID, KeyGeneration: next, RotatedBy: actor.ID,
 			RemovedMembers: strings.Join(remove, ",")}); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsVaultRotated, "vault_id="+vaultID+" key_generation="+strconv.FormatInt(next, 10)+" by="+actor.ID); err != nil {
 			return err
 		}
 		out, err = q.GetVault(ctx, vaultID)
@@ -445,6 +517,9 @@ func (s *VaultService) AppointOwner(ctx context.Context, actor store.Member, vau
 			}
 		}
 		if _, err := q.TouchVault(ctx, vaultID); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsVaultOwnerSet, "vault_id="+vaultID+" member_id="+memberID+" by="+actor.ID); err != nil {
 			return err
 		}
 		out, err = q.GetVault(ctx, vaultID)

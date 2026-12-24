@@ -159,10 +159,11 @@ func TestSelfCheckOnStartAndNoMailWhenUnconfigured(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.SelfCheck == nil || got.SelfCheck.OK || got.SelfCheck.CheckedAt == 0 || len(got.SelfCheck.Items) != 4 {
+	if got.SelfCheck == nil || got.SelfCheck.OK || got.SelfCheck.CheckedAt == 0 || len(got.SelfCheck.Items) != 5 {
 		t.Fatalf("self_check = %s", body)
 	}
-	want := map[string]string{"disk": "disk_low", "backup": "backup_not_configured", "cert": "ok", "tailscale": "tailscale_no_address"}
+	want := map[string]string{"disk": "disk_low", "backup": "backup_not_configured", "cert": "ok", "tailscale": "tailscale_no_address",
+		"family_recovery": "ok"}
 	for _, it := range got.SelfCheck.Items {
 		if it.Code != want[it.ID] || it.OK != (it.Code == "ok") || it.Message == "" || (it.Fix == "") != it.OK {
 			t.Errorf("項目 = %+v(code は %s のはず)", it, want[it.ID])

@@ -14,9 +14,9 @@ import (
 
 const (
 	// FamilyRecoveryWait は要求の開始(承認)から断片を渡すまでの待機(判断 4)。
-	FamilyRecoveryWait = 48 * time.Hour
+	FamilyRecoveryWait = store.RecoveryWait
 	// FamilyRecoveryCollectWindow は待機が明けてから失効するまでの期間。
-	FamilyRecoveryCollectWindow = 7 * 24 * time.Hour
+	FamilyRecoveryCollectWindow = store.RecoveryCollectWindow
 	// FamilyRecoveryHistory は状態の一覧に出す期間(終わった要求を含む)。
 	FamilyRecoveryHistory = 30 * 24 * time.Hour
 
@@ -25,6 +25,8 @@ const (
 
 	// OpsFamilyRecoveryRequested / OpsMemberFamilyRecovered は ops_event の種類(detail は ID だけ。秘密を含めない)。
 	OpsFamilyRecoveryRequested = "family_recovery_requested"
+	// OpsFamilyRecoveryCollected は断片を初めて渡した記録(渡った事実は、要求が止められても残す)。
+	OpsFamilyRecoveryCollected = "family_recovery_collected"
 	OpsMemberFamilyRecovered   = store.OpsKindMemberFamilyRecovered
 
 	familyWrapMemberLen = 72
@@ -160,7 +162,10 @@ type FamilyConfigInput struct {
 //   - 版が今の版以下: *RecoveryConfigConflictError。
 //
 // 設定し直すと、古い断片を消し、本人への進行中の要求を失効させる(同じ取引)。
-func (s *FamilyRecoveryService) PutConfig(ctx context.Context, actor store.Member, in FamilyConfigInput) (FamilyConfigView, error) {
+//
+// verify は、今の account_auth_pk による current_auth_sig の検証(今のパスワードを知っている証明。解錠したままの端末を
+// 手にしただけの相手に、承認者を自分へ替えさせない。M-1)。取引の中で読み直したメンバーで確かめ、合わなければ ErrCurrentAuthInvalid。
+func (s *FamilyRecoveryService) PutConfig(ctx context.Context, actor store.Member, in FamilyConfigInput, verify VerifyFunc) (FamilyConfigView, error) {
 	if actor.Status != "active" {
 		return FamilyConfigView{}, ErrMemberNotApproved
 	}
@@ -173,6 +178,13 @@ func (s *FamilyRecoveryService) PutConfig(ctx context.Context, actor store.Membe
 	}
 	var out FamilyConfigView
 	err := s.st.Update(ctx, func(q *store.Queries) error {
+		me, err := q.GetMember(ctx, actor.ID)
+		if err != nil {
+			return err
+		}
+		if !verify(me) {
+			return ErrCurrentAuthInvalid
+		}
 		ap, err := q.GetMember(ctx, in.ApproverID)
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrMemberNotFound
@@ -226,6 +238,39 @@ func dropFamilyRecovery(ctx context.Context, q *store.Queries, memberID string) 
 	return q.DeleteRecoveryConfig(ctx, memberID)
 }
 
+// endRecoveryRequest は進行中の要求 r を止める・失効させる(state は cancelled / expired)。一時公開鍵と承認者の包みは消える。
+// 断片がすでに渡っていた(collected)なら、本人の設定も同じ取引で消す: 新しい端末は RS を組み立てられる状態なので、
+// 設定を残すと、同じ RS で次の要求を狙える。本人は設定し直す(新しい RS)。
+func endRecoveryRequest(ctx context.Context, q *store.Queries, r store.RecoveryRequest, state string, device *string) error {
+	if err := q.EndRecoveryRequest(ctx, r.ID, state, device); err != nil {
+		return err
+	}
+	if r.State != store.RecoveryCollected {
+		return nil
+	}
+	return dropFamilyRecovery(ctx, q, r.MemberID)
+}
+
+// expireRecoveryStartedBy は、端末 deviceID が始めた進行中の要求を失効させる(端末の無効化と同じ取引。
+// 盗まれた・手放した承認者の端末が始めた要求を、端末を止めた後に生かしておかない)。失効させた件数を返す。
+func expireRecoveryStartedBy(ctx context.Context, q *store.Queries, deviceID string) (int, error) {
+	open, err := q.ListOpenRecoveryRequests(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range open {
+		if r.StartedByDevice != deviceID {
+			continue
+		}
+		if err := endRecoveryRequest(ctx, q, r, store.RecoveryExpired, nil); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
 // purgeFamilyRecoveryFor は、家族から外れるメンバーに関わる家族リカバリーを片付ける(家族の削除と同じ取引。判断 7)。
 // 本人としての設定と要求を消し、承認者として預かっていた相手の設定も消す(承認者の居ない設定は使えない。相手は設定し直す)。
 func purgeFamilyRecoveryFor(ctx context.Context, q *store.Queries, memberID string) error {
@@ -248,6 +293,7 @@ func purgeFamilyRecoveryFor(ctx context.Context, q *store.Queries, memberID stri
 type StartRecoveryInput struct {
 	ID           string
 	MemberID     string
+	DeviceID     string // 要求を始めた承認者の端末
 	EphemeralPK  []byte
 	HandoffShare []byte
 }
@@ -260,6 +306,14 @@ type StartRecoveryInput struct {
 func (s *FamilyRecoveryService) Start(ctx context.Context, approver store.Member, in StartRecoveryInput) (RecoveryRequestView, error) {
 	if approver.Status != "active" {
 		return RecoveryRequestView{}, ErrNotApprover
+	}
+	// 時間で失効した要求を先に片付ける(断片が渡ったまま失効した要求の設定は、ここで消える)。
+	// 別の取引にする(この後の開始が断られても、片付けは残す)。
+	if err := s.st.Update(ctx, func(q *store.Queries) error {
+		_, _, err := q.SweepRecoveryRequests(ctx, 0)
+		return err
+	}); err != nil {
+		return RecoveryRequestView{}, err
 	}
 	var out store.RecoveryRequest
 	err := s.st.Update(ctx, func(q *store.Queries) error {
@@ -280,7 +334,7 @@ func (s *FamilyRecoveryService) Start(ctx context.Context, approver store.Member
 			}
 		}
 		if err := q.InsertRecoveryRequest(ctx, store.RecoveryRequest{ID: in.ID, MemberID: in.MemberID, ApproverMember: approver.ID,
-			ConfigVersion: sh.Version, EphemeralPK: in.EphemeralPK, HandoffShare: in.HandoffShare}); err != nil {
+			ConfigVersion: sh.Version, EphemeralPK: in.EphemeralPK, HandoffShare: in.HandoffShare, StartedByDevice: in.DeviceID}); err != nil {
 			return err
 		}
 		if err := q.InsertOpsEvent(ctx, OpsFamilyRecoveryRequested, "member_id="+in.MemberID+" approver_id="+approver.ID); err != nil {
@@ -311,20 +365,45 @@ type FamilyRecoveryStatus struct {
 	Incoming []RecoveryRequestView
 	Approved []RecoveryRequestView
 	Family   []RecoveryPending
+	// Undo は、取り消せる完了(無ければ nil)。
+	Undo *RecoveryUndoView
 }
 
-// Status は自分への要求・自分が始めた要求(直近 30 日)と、家族の進行中の要求を返す。
-func (s *FamilyRecoveryService) Status(ctx context.Context, memberID string) (FamilyRecoveryStatus, error) {
+// RecoveryUndoView は取り消せる完了。KDFSalt / KDFParams は復旧の前の値(公開の値。前から有った端末が、
+// 前のパスワードから前の account_auth 鍵を導くのに使う)。
+type RecoveryUndoView struct {
+	RequestID   string
+	CompletedAt int64
+	ExpiresAt   int64
+	KDFSalt     []byte
+	KDFParams   string
+}
+
+// Status は自分への要求・自分が始めた要求(直近 30 日)と、家族の進行中の要求、取り消せる完了を返す。
+// watchOnly(無効化された端末。M-3)のときは、自分への進行中の要求だけを返す。
+func (s *FamilyRecoveryService) Status(ctx context.Context, memberID string, watchOnly bool) (FamilyRecoveryStatus, error) {
 	q := s.st.R
 	now := s.clock.Now().Unix()
 	since := now - int64(FamilyRecoveryHistory/time.Second)
-	out := FamilyRecoveryStatus{Now: now, Incoming: []RecoveryRequestView{}, Approved: []RecoveryRequestView{}}
+	out := FamilyRecoveryStatus{Now: now, Incoming: []RecoveryRequestView{}, Approved: []RecoveryRequestView{}, Family: []RecoveryPending{}}
 	in, err := q.ListRecoveryRequestsForMember(ctx, memberID, since)
 	if err != nil {
 		return out, err
 	}
 	for _, r := range in {
-		out.Incoming = append(out.Incoming, s.view(r))
+		if v := s.view(r); !watchOnly || recoveryLive(v.EffectiveState) {
+			out.Incoming = append(out.Incoming, v)
+		}
+	}
+	if watchOnly {
+		return out, nil
+	}
+	switch u, err := q.GetRecoveryUndo(ctx, memberID); {
+	case err == nil:
+		out.Undo = &RecoveryUndoView{RequestID: u.RequestID, CompletedAt: u.CompletedAt,
+			ExpiresAt: u.CompletedAt + int64(store.RecoveryUndoWindow/time.Second), KDFSalt: u.KDFSalt, KDFParams: u.KDFParams}
+	case !errors.Is(err, store.ErrNotFound):
+		return out, err
 	}
 	ap, err := q.ListRecoveryRequestsByApprover(ctx, memberID, since)
 	if err != nil {
@@ -355,14 +434,20 @@ func pendingFamilyRecoveries(ctx context.Context, q *store.Queries, now int64) (
 	return pend, live, nil
 }
 
-// Cancel は要求を止める。止められるのは本人か、その要求の承認者。
-//   - 無い要求・どちらでもない: ErrRecoveryRequestNotFound(区別しない)。
+// Cancel は要求を止める。止められるのは本人・その要求の承認者・管理者(ADR-004 改訂の脅威の表:
+// 「本人・家族・管理者の誰かが気づけば、止められる」。管理者は GET /v1/admin/status と通知メールで要求を知る)。
+//   - 無い要求・上のどれでもない: ErrRecoveryRequestNotFound(区別しない)。
 //   - 完了・失効: ErrRecoveryRequestClosed。停止済みは何も変えずに成功。
-func (s *FamilyRecoveryService) Cancel(ctx context.Context, actorID, deviceID, requestID string) (RecoveryRequestView, error) {
+//
+// 断片がすでに渡っていた要求を止めると、本人の設定も消える(endRecoveryRequest)。
+//
+// ownOnly(無効化された端末。M-3)のときは、自分のアカウントへの要求だけを止められる(承認者・管理者としては止められない)。
+func (s *FamilyRecoveryService) Cancel(ctx context.Context, actor store.Member, deviceID, requestID string, ownOnly bool) (RecoveryRequestView, error) {
 	var out store.RecoveryRequest
 	err := s.st.Update(ctx, func(q *store.Queries) error {
 		r, err := q.GetRecoveryRequest(ctx, requestID)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && r.MemberID != actorID && r.ApproverMember != actorID) {
+		allowed := err == nil && (r.MemberID == actor.ID || (!ownOnly && (r.ApproverMember == actor.ID || actor.Role == "admin")))
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !allowed) {
 			return ErrRecoveryRequestNotFound
 		} else if err != nil {
 			return err
@@ -374,10 +459,10 @@ func (s *FamilyRecoveryService) Cancel(ctx context.Context, actorID, deviceID, r
 		case !recoveryLive(eff):
 			return ErrRecoveryRequestClosed
 		}
-		if err := q.SetRecoveryRequestState(ctx, r.ID, store.RecoveryCancelled, &deviceID); err != nil {
+		if err := endRecoveryRequest(ctx, q, r, store.RecoveryCancelled, &deviceID); err != nil {
 			return err
 		}
-		if err := q.InsertOpsEvent(ctx, "family_recovery_cancelled", "member_id="+r.MemberID+" by="+actorID); err != nil {
+		if err := q.InsertOpsEvent(ctx, "family_recovery_cancelled", "member_id="+r.MemberID+" by="+actor.ID); err != nil {
 			return err
 		}
 		out, err = q.GetRecoveryRequest(ctx, r.ID)
@@ -390,19 +475,21 @@ func (s *FamilyRecoveryService) Cancel(ctx context.Context, actorID, deviceID, r
 }
 
 // RecoveryCollected は Collect が返す材料。ShareSrvEnc は保存された形(呼び出し側が開いて、一時公開鍵宛てに封じ直す)。
+// Roster は管理者が署名した名簿(まだ登録されていなければ nil)。新しい端末が、承認者と本人の公開鍵を確かめるのに使う。
 type RecoveryCollected struct {
-	Request      store.RecoveryRequest
-	ShareSrvEnc  []byte
-	FamilyWrap   []byte
-	ApproverPK   []byte
-	ConfigExists bool
+	Request     store.RecoveryRequest
+	ShareSrvEnc []byte
+	FamilyWrap  []byte
+	ApproverPK  []byte
+	Roster      *Roster
 }
 
 // Collect は、48 時間が過ぎ・止められておらず・失効していない要求の断片と封筒を返し、要求を collected にする。
 // それ以外(無い ID を含む)は、すべて ErrRecoveryNotAvailable。失効までは何度でも呼べる。
-func (s *FamilyRecoveryService) Collect(ctx context.Context, requestID string) (RecoveryCollected, error) {
-	var out RecoveryCollected
-	err := s.st.Update(ctx, func(q *store.Queries) error {
+// seal は、返す材料から応答(一時公開鍵宛ての封)を作る処理。seal が失敗したら要求の状態を変えない
+// (封じられなかった = 断片は渡っていないのに、渡したことにしない)。初めて渡したときだけ ops_event に記録する。
+func (s *FamilyRecoveryService) Collect(ctx context.Context, requestID string, seal func(RecoveryCollected) error) error {
+	return s.st.Update(ctx, func(q *store.Queries) error {
 		r, cfg, sh, err := s.collectable(ctx, q, requestID)
 		if err != nil {
 			return err
@@ -411,16 +498,27 @@ func (s *FamilyRecoveryService) Collect(ctx context.Context, requestID string) (
 		if err != nil {
 			return err
 		}
-		if r.State == store.RecoveryWaiting {
-			if err := q.SetRecoveryRequestState(ctx, r.ID, store.RecoveryCollected, nil); err != nil {
+		out := RecoveryCollected{Request: r, ShareSrvEnc: sh.ShareSrvEnc, FamilyWrap: cfg.FamilyWrap, ApproverPK: ap.PersonalPK}
+		if sr, err := q.GetRoster(ctx); err == nil {
+			ros, err := rosterFromStore(sr)
+			if err != nil {
 				return err
 			}
-			r.State = store.RecoveryCollected
+			out.Roster = &ros
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
-		out = RecoveryCollected{Request: r, ShareSrvEnc: sh.ShareSrvEnc, FamilyWrap: cfg.FamilyWrap, ApproverPK: ap.PersonalPK}
-		return nil
+		if err := seal(out); err != nil {
+			return err
+		}
+		if r.State != store.RecoveryWaiting {
+			return nil
+		}
+		if err := q.MarkRecoveryCollected(ctx, r.ID); err != nil {
+			return err
+		}
+		return q.InsertOpsEvent(ctx, OpsFamilyRecoveryCollected, "member_id="+r.MemberID+" request_id="+r.ID)
 	})
-	return out, err
 }
 
 // collectable は、受け取れる状態の要求と、その設定・断片を返す。受け取れなければ ErrRecoveryNotAvailable。
@@ -465,6 +563,7 @@ type CompleteRecoveryInput struct {
 // 要求が受け取れる状態(48 時間後・停止なし・失効なし)で、署名が正しいときだけ、同じ取引で
 // (1)資格情報の置き換え、(2)復旧コードの置き換え、(3)端末の登録、(4)家族リカバリーの設定の削除、
 // (5)要求を completed にする、(6)ops_event(member_family_recovered)の記録を行い、更新後のメンバーを返す。
+// 置き換える前の資格情報と復旧コードは、取り消し(Undo)のために 30 日だけ退避する。
 // 本人のほかの端末は無効にしない。個人の鍵の対は変えない。
 // 無い要求・本人の不一致・受け取れない状態・署名の不正は、すべて ErrAuthFailed(区別しない)。
 // 署名が正しいときだけ、無効のメンバーは ErrMemberDisabled、役割と長さの不整合は *InputError、端末 ID の重複は ErrIDConflict。
@@ -494,6 +593,12 @@ func (s *FamilyRecoveryService) Complete(ctx context.Context, in CompleteRecover
 		if len(in.Recovery.RecoveryWrap) != want {
 			return badInput("invalid recovery_wrap length")
 		}
+		// 置き換える前の値を 30 日だけ退避する(取り消しのため。H-1)。
+		if err := q.StashRecoveryUndo(ctx, store.RecoveryUndo{MemberID: m.ID, RequestID: r.ID, NewDeviceID: in.DeviceID,
+			KDFSalt: m.KDFSalt, KDFParams: m.KDFParams, AccountAuthPK: m.AccountAuthPK, EWrapPersonalSK: m.EWrapPersonalSK,
+			AdminSignWrap: m.AdminSignWrap, RecoveryWrap: m.RecoveryWrap, RecoveryAuthPK: m.RecoveryAuthPK}); err != nil {
+			return err
+		}
 		if err := applyCredentials(ctx, q, m, in.Credentials); err != nil {
 			return err
 		}
@@ -504,7 +609,7 @@ func (s *FamilyRecoveryService) Complete(ctx context.Context, in CompleteRecover
 			return err
 		}
 		// 完了にしてから設定を消す(dropFamilyRecovery は進行中の要求だけを失効させるので、完了の記録は残る)。
-		if err := q.SetRecoveryRequestState(ctx, r.ID, store.RecoveryCompleted, &in.DeviceID); err != nil {
+		if err := q.EndRecoveryRequest(ctx, r.ID, store.RecoveryCompleted, &in.DeviceID); err != nil {
 			return err
 		}
 		if err := dropFamilyRecovery(ctx, q, m.ID); err != nil {
@@ -519,5 +624,68 @@ func (s *FamilyRecoveryService) Complete(ctx context.Context, in CompleteRecover
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return out, ErrIDConflict
 	}
+	return out, err
+}
+
+// OpsMemberFamilyRecoveryUndone は家族リカバリーの取り消しの ops_event.kind(detail は member_id と、取り消した端末の device_id)。
+const OpsMemberFamilyRecoveryUndone = "member_family_recovery_undone"
+
+// ErrRecoveryUndoNotAvailable は、取り消せる完了が無い(無い・30 日を過ぎた・要求 ID が違う・復旧の後に登録された端末からの要求)。区別しない。
+var ErrRecoveryUndoNotAvailable = errors.New("service: recovery undo not available")
+
+// UndoResult は取り消しの結果。
+type UndoResult struct {
+	Member         store.Member
+	RevokedDevices []string // 無効にした端末(完了で登録された端末と、その後に登録された端末)
+}
+
+// Undo は家族リカバリーの完了を取り消す(2026-12-25 人間の決定 H-1)。不正な復旧に気づいた本人が、資格情報を取り戻す道。
+// 条件は、復旧の前から有効だった端末の署名(呼び出し側が認証済み。device)と、復旧の前の account_auth 鍵による署名(verify)の両方。
+// 同じ取引で、(1)資格情報と復旧コードを復旧の前の値に戻す、(2)完了の時とその後に登録された端末を無効にする
+// (その端末が始めた進行中の要求も失効する)、(3)家族リカバリーの設定を消す(同じ承認者がやり直せない。本人が設定し直す)、
+// (4)退避を消す、(5)ops_event を残す。
+//   - 取り消せる完了が無い・要求 ID が違う・device が復旧の時か後に登録された: ErrRecoveryUndoNotAvailable。
+//   - verify が合わない: ErrCurrentAuthInvalid。
+func (s *FamilyRecoveryService) Undo(ctx context.Context, actor store.Member, device store.Device, requestID string, verify func(oldAccountAuthPK []byte) bool) (UndoResult, error) {
+	var out UndoResult
+	err := s.st.Update(ctx, func(q *store.Queries) error {
+		u, err := q.GetRecoveryUndo(ctx, actor.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrRecoveryUndoNotAvailable
+		} else if err != nil {
+			return err
+		}
+		if u.RequestID != requestID || device.MemberID != actor.ID || (device.CreatedAt != nil && *device.CreatedAt >= u.CompletedAt) {
+			return ErrRecoveryUndoNotAvailable
+		}
+		if !verify(u.AccountAuthPK) {
+			return ErrCurrentAuthInvalid
+		}
+		if err := q.UpdateCredentials(ctx, actor.ID, u.KDFSalt, u.KDFParams, u.AccountAuthPK, u.EWrapPersonalSK, u.AdminSignWrap); err != nil {
+			return err
+		}
+		if err := q.UpdateRecovery(ctx, actor.ID, u.RecoveryWrap, u.RecoveryAuthPK); err != nil {
+			return err
+		}
+		if out.RevokedDevices, err = q.RevokeDevicesCreatedSince(ctx, actor.ID, u.CompletedAt); err != nil {
+			return err
+		}
+		for _, id := range out.RevokedDevices {
+			if _, err := expireRecoveryStartedBy(ctx, q, id); err != nil {
+				return err
+			}
+		}
+		if err := dropFamilyRecovery(ctx, q, actor.ID); err != nil {
+			return err
+		}
+		if err := q.DeleteRecoveryUndo(ctx, actor.ID); err != nil {
+			return err
+		}
+		if err := q.InsertOpsEvent(ctx, OpsMemberFamilyRecoveryUndone, "member_id="+actor.ID+" device_id="+device.ID); err != nil {
+			return err
+		}
+		out.Member, err = q.GetMember(ctx, actor.ID)
+		return err
+	})
 	return out, err
 }

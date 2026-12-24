@@ -84,29 +84,23 @@ func (q *Queries) DeleteMembershipRemoved(ctx context.Context, vaultID, memberID
 	return err
 }
 
-// ListChangesForMember は同期の取得元(ADR-020 判断 8)。vaultIDs の変更に加えて、includeRemoved が true なら
-// memberID が保管庫から外れたときの変更(membership_removed.seq の 1 件ずつ)も、seq > after の昇順で最大 limit 件返す。
-func (q *Queries) ListChangesForMember(ctx context.Context, vaultIDs []string, memberID string, includeRemoved bool, after int64, limit int) ([]Change, error) {
-	if limit <= 0 || (len(vaultIDs) == 0 && !includeRemoved) {
+// ListChangesForMember は同期の取得元(ADR-020 判断 8)。memberID がメンバーの保管庫の変更を seq > after の昇順で最大 limit 件返す。
+// sharing が false なら個人の保管庫だけ(規約バージョン 1 の端末)。true なら共有の保管庫に加えて、
+// memberID が保管庫から外れたときの変更(membership_removed.seq の 1 件ずつ)も返す。
+// 保管庫は membership への副問い合わせで選ぶ(ID を列挙しない。保管庫の数がバインド変数の上限に届かない)。
+func (q *Queries) ListChangesForMember(ctx context.Context, memberID string, sharing bool, after int64, limit int) ([]Change, error) {
+	if limit <= 0 {
 		return nil, nil
 	}
-	args := []any{after}
-	cond := ""
-	if len(vaultIDs) > 0 {
-		cond = `vault_id IN (` + placeholders(len(vaultIDs)) + `)`
-		for _, id := range vaultIDs {
-			args = append(args, id)
-		}
-	}
-	if includeRemoved {
-		if cond != "" {
-			cond += ` OR `
-		}
-		cond += `seq IN (SELECT r.seq FROM membership_removed r WHERE r.member_id = ?)`
+	cond := `vault_id IN (SELECT ms.vault_id FROM membership ms JOIN vault v ON v.id = ms.vault_id WHERE ms.member_id = ? AND v.kind = 'personal')`
+	args := []any{after, memberID}
+	if sharing {
+		cond = `vault_id IN (SELECT ms.vault_id FROM membership ms WHERE ms.member_id = ?)
+			OR seq IN (SELECT r.seq FROM membership_removed r WHERE r.member_id = ?)`
 		args = append(args, memberID)
 	}
 	args = append(args, limit)
-	// #nosec G202 -- 連結するのはプレースホルダ(?)と固定の文字列だけ。値はすべてバインドする
+	// #nosec G202 -- 連結するのは固定の文字列だけ。値はすべてバインドする
 	rows, err := q.x.QueryContext(ctx, `SELECT seq, vault_id, kind, ref FROM change_log WHERE seq > ? AND (`+cond+`) ORDER BY seq LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -119,6 +113,40 @@ func (q *Queries) ListChangesForMember(ctx context.Context, vaultIDs []string, m
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CountSharedVaultsOwnedBy は memberID が持ち主の共有の保管庫の数を返す。
+func (q *Queries) CountSharedVaultsOwnedBy(ctx context.Context, memberID string) (int, error) {
+	var n int
+	err := q.x.QueryRowContext(ctx, `SELECT COUNT(*) FROM vault WHERE kind = 'shared' AND owner_member = ?`, memberID).Scan(&n)
+	return n, err
+}
+
+// CountSharedMemberships は memberID が入っている共有の保管庫の数を返す。
+func (q *Queries) CountSharedMemberships(ctx context.Context, memberID string) (int, error) {
+	var n int
+	err := q.x.QueryRowContext(ctx, `SELECT COUNT(*) FROM membership ms JOIN vault v ON v.id = ms.vault_id
+		WHERE ms.member_id = ? AND v.kind = 'shared'`, memberID).Scan(&n)
+	return n, err
+}
+
+// ListItemKeyGenerations は保管庫に版が残っている鍵の世代(tombstone を除く)を昇順で返す。
+// 途中から入るメンバーが開く必要のある世代(包みが要る世代)。
+func (q *Queries) ListItemKeyGenerations(ctx context.Context, vaultID string) ([]int64, error) {
+	rows, err := q.x.QueryContext(ctx, `SELECT DISTINCT key_generation FROM item_version WHERE vault_id = ? AND deleted = 0 ORDER BY key_generation`, vaultID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var g int64
+		if err := rows.Scan(&g); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
 	}
 	return out, rows.Err()
 }

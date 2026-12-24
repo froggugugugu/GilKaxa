@@ -179,6 +179,10 @@ func (s *MemberService) ApproveWithRoster(ctx context.Context, actor store.Membe
 			return err
 		}
 		if roster != nil {
+			// 承認と同時に出す名簿には、承認した人が active で載っていること(状態と公開鍵の照合は putRoster)。
+			if !rosterHas(*roster, memberID) {
+				return badInput("roster must list the approved member")
+			}
 			if err := putRoster(ctx, q, *roster, deviceID); err != nil {
 				return err
 			}
@@ -243,6 +247,11 @@ func (s *MemberService) Disable(ctx context.Context, actor store.Member, memberI
 		// 家族リカバリー: 本人の設定と要求、承認者として預かっていた相手の設定を片付ける(ADR-004 改訂 判断 7)。
 		if err := purgeFamilyRecoveryFor(ctx, q, memberID); err != nil {
 			return err
+		}
+		// 名簿には、削除した人を disabled で残す(名簿から除かない。セキュリティ監査 HIGH-1)。
+		// 名簿に載ったことのない人(承認前に削除した人)は載せない(putRoster が状態の食い違いを拒む)。
+		if m.Status == "active" && !rosterHas(roster, memberID) {
+			return badInput("roster must keep the removed member as disabled")
 		}
 		if err := putRoster(ctx, q, roster, deviceID); err != nil {
 			return err

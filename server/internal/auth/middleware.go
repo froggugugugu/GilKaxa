@@ -83,6 +83,18 @@ func FromContext(ctx context.Context) (Principal, bool) {
 // Require は署名認証を要求するミドルウェア。失敗は JSON(401 / 403 / 429 / 413 / 500)。
 // 本文は署名のために読み切り、ハンドラには読み直せる形で渡す。
 func (a *Authenticator) Require() func(http.Handler) http.Handler {
+	return a.require(false)
+}
+
+// RequireRecoveryWatch は Require と同じだが、無効化された端末でも、持ち主への家族リカバリーの要求が進行中で、
+// 無効化がその要求の開始の少し前(store.RecoveryRevokedDeviceGrace)より後なら通す(2026-12-25 人間の決定 M-3)。
+// **復旧の状態の確認と停止の 2 つの口にだけ使う。** 通った端末は Principal.Device.Status が "revoked" のまま渡るので、
+// ハンドラは、自分のアカウントへの要求の確認と停止だけを許す。それ以外の無効化された端末は、今までどおり 401 device_revoked。
+func (a *Authenticator) RequireRecoveryWatch() func(http.Handler) http.Handler {
+	return a.require(true)
+}
+
+func (a *Authenticator) require(recoveryWatch bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// 署名の検証(DB 読み取り + Ed25519)より前に IP 単位で数える。tailscale の背後なので RemoteAddr だけを見る。
@@ -93,7 +105,7 @@ func (a *Authenticator) Require() func(http.Handler) http.Handler {
 			body, aerr := readBody(w, r)
 			if aerr == nil {
 				var p Principal
-				if p, aerr = a.Authenticate(r.Context(), r.Method, RequestURI(r), body, r.Header); aerr == nil {
+				if p, aerr = a.authenticate(r.Context(), r.Method, RequestURI(r), body, r.Header, recoveryWatch); aerr == nil {
 					r.Body = io.NopCloser(bytes.NewReader(body))
 					next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
 					return
@@ -106,6 +118,10 @@ func (a *Authenticator) Require() func(http.Handler) http.Handler {
 
 // Authenticate は 1 リクエストを検証する(ミドルウェアの本体。ハンドラ外から使うこともできる)。
 func (a *Authenticator) Authenticate(ctx context.Context, method, pathAndQuery string, body []byte, h http.Header) (Principal, *Error) {
+	return a.authenticate(ctx, method, pathAndQuery, body, h, false)
+}
+
+func (a *Authenticator) authenticate(ctx context.Context, method, pathAndQuery string, body []byte, h http.Header, recoveryWatch bool) (Principal, *Error) {
 	hd, aerr := ParseHeaders(h)
 	if aerr != nil {
 		return Principal{}, aerr
@@ -125,12 +141,23 @@ func (a *Authenticator) Authenticate(ctx context.Context, method, pathAndQuery s
 	}
 	// 無効化は署名が正しい要求にだけ伝える(署名を持たない相手に端末の状態を教えない)。
 	if dev.Status != "active" {
-		return Principal{}, unauthorized(CodeDeviceRevoked, "device revoked")
+		watch := false
+		if recoveryWatch && dev.RevokedAt != nil {
+			if watch, err = a.st.R.RevokedDeviceMayWatchRecovery(ctx, dev.MemberID, *dev.RevokedAt); err != nil {
+				return Principal{}, a.internal(err)
+			}
+		}
+		if !watch {
+			return Principal{}, unauthorized(CodeDeviceRevoked, "device revoked")
+		}
 	}
-	// 署名が正しい場合だけ書く。ノンス記録と last_seen 更新は 1 トランザクション。
+	// 署名が正しい場合だけ書く。ノンス記録と last_seen 更新は 1 トランザクション(無効化された端末の last_seen は進めない)。
 	err = a.st.Update(ctx, func(q *store.Queries) error {
 		if err := q.ConsumeNonce(ctx, dev.ID, hd.Nonce, hd.Ts); err != nil {
 			return err
+		}
+		if dev.Status != "active" {
+			return nil
 		}
 		return q.TouchDevice(ctx, dev.ID)
 	})

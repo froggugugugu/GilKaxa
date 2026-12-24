@@ -110,6 +110,20 @@ func (s *Store) Update(ctx context.Context, fn func(q *Queries) error) (err erro
 	return tx.Commit()
 }
 
+// View は読み取りプールで 1 トランザクションを実行する(WAL のスナップショット。fn の中の読み取りは同じ時点の DB を見る)。
+// 複数の表を読んで 1 つの応答を組み立てるとき(同期)に使う。書き込みはできない(query_only)。
+func (s *Store) View(ctx context.Context, fn func(q *Queries) error) error {
+	tx, err := s.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(&Queries{x: tx, clock: s.clock}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Backup は VACUUM INTO で dest(存在しないパス)へ整合したコピーを作る。
 // 書き込みプールの 1 接続を占有しないよう、専用の短命な接続で実行する(query_only の読み取りプールでは実行できない)。
 func (s *Store) Backup(ctx context.Context, dest string) error {

@@ -19,7 +19,8 @@ import (
 
 // セルフチェック(T134 / FR-028)。
 //
-// 起動時と定期に 4 項目(ディスクの空き・最後のバックアップの成否・証明書の期限・Tailscale の接続)を確かめ、
+// 起動時と定期に 4 項目(ディスクの空き・最後のバックアップの成否・証明書の期限・Tailscale の接続)と、
+// 口が渡されていれば 5 つ目(家族リカバリーのサーバーの断片を開けるか)を確かめ、
 // 異常には直し方の文言を付ける。結果は GET /v1/admin/status の self_check に出る(管理者のアプリが警告を出す)。
 // メールは通知先が設定されているときだけ送る。文言・ログ・メールに内容(アイテム・メンバーの情報・鍵)は入れない。
 
@@ -29,6 +30,8 @@ const (
 	SelfCheckBackup    = "backup"
 	SelfCheckCert      = "cert"
 	SelfCheckTailscale = "tailscale"
+	// SelfCheckFamilyRecovery は、家族リカバリーのサーバーの断片を開けるか(SelfCheckConfig.FamilyShares があるときだけ出る 5 つ目の項目)。
+	SelfCheckFamilyRecovery = "family_recovery"
 )
 
 // セルフチェックの結果を残す ops_event.kind。結果(異常の項目の組)が変わったときと起動時にだけ記録する。
@@ -63,7 +66,7 @@ type SelfCheckItem struct {
 	Fix     string // 直し方(OK のときは空)
 }
 
-// SelfCheckReport は 1 回のセルフチェックの結果(項目は disk / backup / cert / tailscale の順)。
+// SelfCheckReport は 1 回のセルフチェックの結果(項目は disk / backup / cert / tailscale の順。続けて family_recovery)。
 type SelfCheckReport struct {
 	CheckedAt int64
 	Items     []SelfCheckItem
@@ -101,6 +104,10 @@ type SelfCheckConfig struct {
 	CertNotAfter time.Time
 	// StartedAt はサーバーの起動時刻(最初のバックアップを待つ猶予の起点)。
 	StartedAt time.Time
+
+	// FamilyShares は、保存してある家族リカバリーのサーバーの断片を開いてみて、全体の件数と開けなかった件数を返す
+	// (main が server_secret を使って組み立てる)。nil ならこの項目を出さない。
+	FamilyShares func(ctx context.Context) (total, unreadable int, err error)
 
 	// 以下は差し替えの口(テスト用)。nil なら実物を使う。
 	// DiskFree は path のあるファイルシステムの、一般ユーザーが使える空き(バイト)を返す。
@@ -201,6 +208,9 @@ func (c *SelfChecker) Run(ctx context.Context) SelfCheckReport {
 	rep := SelfCheckReport{CheckedAt: now.Unix(), Items: []SelfCheckItem{
 		c.checkDisk(), c.checkBackup(ctx, now), c.checkCert(now), c.checkTailscale(),
 	}}
+	if c.cfg.FamilyShares != nil {
+		rep.Items = append(rep.Items, c.checkFamilyShares(ctx))
+	}
 	c.mu.Lock()
 	c.latest = &rep
 	c.mu.Unlock()
@@ -253,6 +263,28 @@ func (c *SelfChecker) Run(ctx context.Context) SelfCheckReport {
 		}
 	}
 	return rep
+}
+
+// ---- 家族リカバリーの断片 ----
+
+const titleFamilyRecovery = "家族リカバリーの断片"
+
+// checkFamilyShares は、保存してあるサーバーの断片が今の server_secret で開くかを確かめる。
+// server_secret を失う・取り違えると、全員の家族リカバリーが、使う段になって初めて失敗する(48 時間待った後)。
+func (c *SelfChecker) checkFamilyShares(ctx context.Context) SelfCheckItem {
+	const fix = "サーバーの秘密(DATA_DIR の server_secret)が、家族リカバリーを設定したときのものと違います。" +
+		"バックアップから戻したときは、DB と一緒に server_secret も戻したかを確かめてください(ops/backup.md §6)。" +
+		"元の server_secret を戻せないときは、家族リカバリーを使っている人が、アプリの設定から設定し直してください(設定し直すまで、その人の家族リカバリーは使えません)。"
+	total, bad, err := c.cfg.FamilyShares(ctx)
+	switch {
+	case err != nil:
+		return SelfCheckItem{ID: SelfCheckFamilyRecovery, Title: titleFamilyRecovery, Code: "family_recovery_unknown",
+			Message: "家族リカバリーの断片を確認できませんでした。", Fix: "しばらくしても直らないときは、ホストで `docker compose logs gilkaxad` を確かめてください。"}
+	case bad > 0:
+		return SelfCheckItem{ID: SelfCheckFamilyRecovery, Title: titleFamilyRecovery, Code: "family_recovery_unreadable",
+			Message: fmt.Sprintf("家族リカバリーの設定 %d 件のうち %d 件で、サーバーの断片を開けません。", total, bad), Fix: fix}
+	}
+	return okItem(SelfCheckFamilyRecovery, titleFamilyRecovery, fmt.Sprintf("家族リカバリーの断片を開けます(%d 件)。", total))
 }
 
 func joinIDs(items []SelfCheckItem) string {

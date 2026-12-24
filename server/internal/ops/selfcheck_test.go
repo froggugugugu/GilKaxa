@@ -483,3 +483,36 @@ func TestSelfCheckConcurrentReaders(t *testing.T) {
 	}
 	<-done
 }
+
+// 家族リカバリーの断片(5 つ目の項目): 口が渡されたときだけ出る。開けない断片があれば異常にし、直し方を付ける。
+func TestSelfCheckFamilyShares(t *testing.T) {
+	ctx := context.Background()
+	e := newSCEnv(t)
+	total, bad, failure := 3, 0, error(nil)
+	e.cfg.FamilyShares = func(context.Context) (int, int, error) { return total, bad, failure }
+	c := e.checker(nil)
+	rep := c.Run(ctx)
+	if len(rep.Items) != 5 || rep.Items[4].ID != SelfCheckFamilyRecovery || !rep.OK() {
+		t.Fatalf("結果 = %+v", rep)
+	}
+	if it := rep.Items[4]; it.Code != "ok" || it.Fix != "" || !strings.Contains(it.Message, "3 件") {
+		t.Fatalf("正常 = %+v", it)
+	}
+	bad = 2
+	rep = c.Run(ctx)
+	it := itemOf(t, rep, SelfCheckFamilyRecovery)
+	if it.OK || it.Code != "family_recovery_unreadable" || !strings.Contains(it.Message, "3 件のうち 2 件") || !strings.Contains(it.Fix, "server_secret") {
+		t.Fatalf("開けない断片 = %+v", it)
+	}
+	if ids := rep.FailedIDs(); len(ids) != 1 || ids[0] != SelfCheckFamilyRecovery {
+		t.Fatalf("異常の項目 = %v", ids)
+	}
+	bad, failure = 0, errors.New("db")
+	if it := itemOf(t, c.Run(ctx), SelfCheckFamilyRecovery); it.OK || it.Code != "family_recovery_unknown" || it.Fix == "" {
+		t.Fatalf("読めない = %+v", it)
+	}
+	total, failure = 0, nil
+	if it := itemOf(t, c.Run(ctx), SelfCheckFamilyRecovery); !it.OK {
+		t.Fatalf("設定が 1 件も無い = %+v", it)
+	}
+}
