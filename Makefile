@@ -266,3 +266,15 @@ ios-spike-s4:
 
 server-image-smoke: server-image-load
 	@tools/server-image-smoke.sh $(ARCH) $(IMAGE_TAG)-$(ARCH)
+
+# --- Chrome 拡張(apps/extensions/chrome。node と zip だけ。npm の依存なし) ---
+EXT_DIR := apps/extensions/chrome
+
+.PHONY: ext-test ext-package
+
+ext-test:
+	node --test $(EXT_DIR)/test/*.test.js
+
+# ウェブストアへ上げる zip を $(EXT_DIR)/dist/ に作り、中身の一覧を出す
+ext-package:
+	@$(EXT_DIR)/scripts/package.sh
