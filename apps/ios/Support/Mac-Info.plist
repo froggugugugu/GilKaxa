@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Mac アプリ(ターゲット GilKaxaMac。ADR-021)の Info.plist。ビルド設定(INFOPLIST_KEY_*)で書けない項目だけを置く。
+  ATS の例外は iOS(Support/Info.plist)と同じ(ADR-017): *.ts.net に限って外し、証明書は SPKI 固定で確かめる。
+  フォルダー同期のターゲットに plist を入れると二重に取り込まれるので、Mac/ ではなく Support/ に置く。
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>ts.net</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
+</dict>
+</plist>

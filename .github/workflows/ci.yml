@@ -89,11 +89,13 @@ jobs:
       - run: xcodebuild -version
       - name: minisign を入れる(Docker の代替)
         run: brew install minisign
-      - name: libsodium をビルド(ios-sim-arm64 ios-arm64 macos-arm64)
+      - name: libsodium をビルド(ios-sim-arm64 ios-arm64 macos-arm64 macos-arm64-static)
         run: shared/crypto/native/build-libsodium.sh
       - run: ./gradlew allTests checkLayers
       - run: make shared-check-layers
       - run: make ios-check
+      # Mac アプリ(署名なし。arm64 のランナー)。ビルドと単体テスト
+      - run: make mac-test
       # IOS_DEST の既定は iPhone 17。ランナーの Xcode に無い場合は make ios-test IOS_DEST=... で上書きする
       - run: xcrun simctl list devices available | grep -i iphone | head
       - run: make ios-test

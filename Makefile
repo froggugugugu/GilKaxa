@@ -21,7 +21,8 @@ FUZZ_ALL    ?= ./internal/auth:FuzzParseHeaders \
                ./internal/api:FuzzPutItemRequest \
                ./internal/api:FuzzParseRecoverRequest \
                ./internal/api:FuzzParseUpdateCredentials \
-               ./internal/api:FuzzRestoreDeclarationBody
+               ./internal/api:FuzzRestoreDeclarationBody \
+               ./internal/api:FuzzParseCompleteRecovery
 FUZZ_ALL_TIME ?= 60s
 IMAGE_TAG   ?= gilkaxa-server:dev
 IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
@@ -33,6 +34,7 @@ help:
 	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
 	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
+	@echo "Mac:    mac-build mac-test(署名なし)"
 	@echo "実機:   ios-devices ios-spike-s3 ios-spike-s2(IOS_DEVICE= IOS_TEAM= STEP=) ios-spike-s4(IOS_DEVICE= COUNT=)"
 	@echo "CI:     ci-lock-gradle ci-lock-go"
 
@@ -48,6 +50,7 @@ shared-check-layers:
 test-tools:
 	@tools/tests/check-layers_test.sh
 	@tools/tests/check-ios-rules_test.sh
+	@tools/tests/check-keychain_test.sh
 
 # secrets-scan: Git の履歴のシークレット検出(gitleaks。偽陽性の場所は .gitleaks.toml)
 secrets-scan:
@@ -82,13 +85,13 @@ server-image:
 	$(call require_server,server-image)
 	# マルチアーキの結果はローカルのイメージストアに載らない(--load は単一アーキのみ)ため、OCI の tar に出力する。
 	@mkdir -p $(SERVER_DIR)/dist
-	docker buildx build --platform linux/amd64,linux/arm64 --output type=oci,dest=$(IMAGE_OCI) -t $(IMAGE_TAG) $(SERVER_DIR)
+	docker buildx build --platform linux/amd64,linux/arm64 --build-arg GKX_BUILD_TAGS= --output type=oci,dest=$(IMAGE_OCI) -t $(IMAGE_TAG) $(SERVER_DIR)
 
 # 単一アーキをローカルに載せる(例: make server-image-load ARCH=amd64)
 ARCH ?= arm64
 server-image-load:
 	$(call require_server,server-image-load)
-	docker buildx build --platform linux/$(ARCH) --load -t $(IMAGE_TAG)-$(ARCH) $(SERVER_DIR)
+	docker buildx build --platform linux/$(ARCH) --build-arg GKX_BUILD_TAGS= --load -t $(IMAGE_TAG)-$(ARCH) $(SERVER_DIR)
 
 server-up:
 	$(call require_server,server-up)
@@ -142,9 +145,26 @@ ios-build:
 ios-test:
 	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' test
 
-# ハードコード色・URL 手入力欄の検査(apps/ios のソース)
+# ハードコード色・URL 手入力欄の検査(apps/ios のソース)+ Keychain の指定の検査(apps/ と shared/。ADR-022)
 ios-check:
 	@$(IOS_DIR)/scripts/check-ios-rules.sh
+	@tools/check-keychain.sh
+
+# --- Mac アプリ(apps/ios の GilKaxaMac ターゲット。ADR-021。arm64・macOS 14 以降) ---
+# 署名なしで作る(MAC_SIGN)。署名なしではエンタイトルメント(App Sandbox・App Group・Keychain のグループ)が付かないので、
+# Keychain・App Group・Touch ID・自動入力の実際の挙動はここでは確かめられない(署名した版での確認は人間の作業)。
+# derivedData は iOS と分ける。xcodebuild は同時に 1 つ(docs/development-patterns.md §8)。
+MAC_DEST ?= platform=macOS,arch=arm64
+MAC_DD   ?= $(CURDIR)/$(IOS_DIR)/build/DerivedDataMac
+MAC_SIGN ?= CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
+
+.PHONY: mac-build mac-test
+
+mac-build:
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) build
+
+mac-test:
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) test
 
 # --- CI(.github/workflows/ci.yml が呼ぶ。ロックファイルの再生成。差分の判定は CI 側の git diff --exit-code) ---
 CI_GRADLE_MODULES := crypto domain storage sync app platform testvectors
@@ -266,6 +286,15 @@ ios-spike-s4:
 
 server-image-smoke: server-image-load
 	@tools/server-image-smoke.sh $(ARCH) $(IMAGE_TAG)-$(ARCH)
+
+# --- テスト用の口が配布物に入っていないことの確認(T130) ---
+# server-check-testhooks: タグなしのバイナリに「時計を進める口」が無い・タグ gkxtest のバイナリにはある・その口のテストが通る
+#   (server/scripts/check-testhooks.sh)。配布するイメージ側の確認は server-image-smoke が行う。
+.PHONY: server-check-testhooks
+
+server-check-testhooks:
+	$(call require_server,server-check-testhooks)
+	$(DOCKER_GO) sh scripts/check-testhooks.sh
 
 # --- Chrome 拡張(apps/extensions/chrome。node と zip だけ。npm の依存なし) ---
 EXT_DIR := apps/extensions/chrome
