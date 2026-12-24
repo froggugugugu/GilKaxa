@@ -212,7 +212,7 @@ func TestRestoreFromV1OnlyBackup(t *testing.T) {
 	}
 	defer st.Close()
 	m, _ := st.R.GetMeta(ctx)
-	if m.SchemaVersion != 3 || m.ServerID != "srv-old" || m.RestoreEpoch != 1 || m.RestoreID != res.RestoreID || m.RestoreBaseID == nil || !isHex32T(*m.RestoreBaseID) || *m.RestoreHeadSeq != 0 {
+	if m.SchemaVersion != 4 || m.ServerID != "srv-old" || m.RestoreEpoch != 1 || m.RestoreID != res.RestoreID || m.RestoreBaseID == nil || !isHex32T(*m.RestoreBaseID) || *m.RestoreHeadSeq != 0 {
 		t.Fatalf("meta = %+v", m)
 	}
 }

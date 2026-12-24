@@ -24,6 +24,7 @@ const (
 var opsEventKeepLatest = [][]string{
 	{store.OpsKindBackup, store.OpsKindBackupFailed},
 	{store.OpsKindMemberRecovered},
+	{store.OpsKindMemberFamilyRecovered},
 }
 
 // PurgeConfig は削除ジョブの設定。0 以下の項目は既定値になる。

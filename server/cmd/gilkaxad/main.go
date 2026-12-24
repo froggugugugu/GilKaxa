@@ -96,6 +96,8 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		return fmt.Errorf("設定エラー:\n%w", err)
 	}
 	log := ops.NewLogger(logw, cfg.LogLevel)
+	// テスト用ビルド(ビルドタグ gkxtest)だけ、時計を進める口が付く。通常のビルドでは何も変えない(testhooks.go)。
+	clock, testModules := testHooks(clock, log)
 	log.Info("設定を読み込みました", "config", cfg)
 
 	// 2. SQLite を開きマイグレーション適用(T11)、meta(server_id)の用意
@@ -168,7 +170,7 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		ServerID: serverID, ServerVersion: serverVersion, Logger: log,
 		Restore:   service.NewRestoreService(st),
 		SelfCheck: func() *api.SelfCheckStatus { return selfCheckStatus(sc) },
-	},
+	}, append(testModules,
 		api.InvitesModule(od),
 		api.AdminMembersModule(od),
 		api.SyncModule(service.NewSyncService(st), a, log),
@@ -180,7 +182,9 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		api.RestoreDeclarationModule(service.NewRestoreDeclarationService(st), a),
 		api.VaultsModule(service.NewVaultService(st, clock), a, log),
 		api.RosterModule(service.NewRosterService(st), a),
-	)
+		api.FamilyRecoveryModule(api.FamilyRecoveryDeps{Svc: service.NewFamilyRecoveryService(st, clock), Auth: a, Secret: secret,
+			Clock: clock, Notify: familyRecoveryNotifier(ctx, cfg, clock, log)}),
+	)...)
 
 	// 6. 定期ジョブ: 削除ジョブ(起動直後に 1 回、以後 1 時間ごと)・日次バックアップ・セルフチェック。
 	// st.Close より先に止めるため、return するときは必ず「bgCtx を終わらせてから待つ」(ctx が生きたままエラーで

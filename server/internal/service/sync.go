@@ -38,6 +38,10 @@ type SyncPage struct {
 	Restore RestoreState
 	// RosterVersion は名簿の今の版(無ければ 0)。
 	RosterVersion int64
+	// RecoveryPending は家族の進行中の家族リカバリーの要求(本人と時刻だけ。ADR-004 改訂 判断 8)。
+	RecoveryPending []RecoveryPending
+	// FamilyRecoveredAt は呼び出し元のアカウントが最後に家族リカバリーで復旧された時刻(無ければ nil)。
+	FamilyRecoveredAt *int64
 }
 
 // ProtoSharing は共有の保管庫を扱える最小の規約バージョン(ADR-020 D-8)。これより小さい版の端末には個人の保管庫だけを見せる。
@@ -113,6 +117,14 @@ func (s *SyncService) PullFor(ctx context.Context, memberID string, proto int, s
 	}
 	if page.RosterVersion, err = q.RosterVersion(ctx); err != nil {
 		return SyncPage{}, err
+	}
+	if page.RecoveryPending, _, err = pendingFamilyRecoveries(ctx, q, q.Now()); err != nil {
+		return SyncPage{}, err
+	}
+	if at, ok, err := q.LatestCompletedRecovery(ctx, memberID); err != nil {
+		return SyncPage{}, err
+	} else if ok {
+		page.FamilyRecoveredAt = &at
 	}
 	return page, nil
 }

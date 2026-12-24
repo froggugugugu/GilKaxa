@@ -99,9 +99,12 @@ type AdminStatus struct {
 	Checks        []StatusCheck
 	LastBackup    *StatusCheck
 	LastRecovery  *StatusRecovery
-	Members       []store.Member
-	Devices       []store.Device
-	Restore       RestoreState
+	// LastFamilyRecovery は直近の家族リカバリーの完了。RecoveryRequests は進行中の要求(時刻から決めた状態つき)。
+	LastFamilyRecovery *StatusRecovery
+	RecoveryRequests   []RecoveryRequestView
+	Members            []store.Member
+	Devices            []store.Device
+	Restore            RestoreState
 }
 
 // MaxStatusChecks は checks に載せる運用イベントの最大件数。
@@ -168,6 +171,20 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 		if r, parsed := parseRecoveryDetail(e); ok && parsed {
 			out.LastRecovery = &r
 		}
+	}
+	if e, ok, err := q.LatestOpsEvent(ctx, OpsMemberFamilyRecovered); err != nil {
+		return out, err
+	} else if r, parsed := parseRecoveryDetail(e); ok && parsed {
+		out.LastFamilyRecovery = &r
+	}
+	now := q.Now()
+	_, live, err := pendingFamilyRecoveries(ctx, q, now)
+	if err != nil {
+		return out, err
+	}
+	out.RecoveryRequests = make([]RecoveryRequestView, 0, len(live))
+	for _, r := range live {
+		out.RecoveryRequests = append(out.RecoveryRequests, newRecoveryRequestView(r, now))
 	}
 	if out.Members, err = q.ListMembers(ctx); err != nil {
 		return out, err

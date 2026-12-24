@@ -34,6 +34,14 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			if st.LastRecovery != nil {
 				recovery = map[string]any{"member_id": st.LastRecovery.MemberID, "device_id": st.LastRecovery.DeviceID, "ts": st.LastRecovery.TS}
 			}
+			var familyRecovery any
+			if st.LastFamilyRecovery != nil {
+				familyRecovery = map[string]any{"member_id": st.LastFamilyRecovery.MemberID, "device_id": st.LastFamilyRecovery.DeviceID, "ts": st.LastFamilyRecovery.TS}
+			}
+			requests := make([]recoveryRequestJSON, 0, len(st.RecoveryRequests))
+			for _, rr := range st.RecoveryRequests {
+				requests = append(requests, toRecoveryRequestJSON(rr))
+			}
 			members := make([]map[string]any, 0, len(st.Members))
 			for _, m := range st.Members {
 				members = append(members, memberPublicT15(m))
@@ -51,7 +59,9 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			WriteJSON(w, http.StatusOK, map[string]any{
 				"self_check": selfCheckJSON(d),
 				"server_id": d.ServerID, "server_version": d.ServerVersion, "schema_version": st.SchemaVersion, "proto": d.Proto,
-				"checks": checks, "last_backup": last, "last_recovery": recovery, "restore": restore, "members": members, "devices": devices,
+				"checks": checks, "last_backup": last, "last_recovery": recovery,
+				"last_family_recovery": familyRecovery, "recovery_requests": requests,
+				"restore": restore, "members": members, "devices": devices,
 			})
 		})))
 	}

@@ -57,6 +57,10 @@ var wantTables = map[string][]string{
 	"member_roster":      {"id*1", "version", "members", "sig", "posted_by_device", "posted_at"},
 	"membership_removed": {"vault_id*1", "member_id*2", "seq", "role", "key_generation", "removed_at"},
 	"vault_rotation":     {"vault_id*1", "key_generation*2", "rotated_by", "removed_members", "rotated_at"},
+	// 0004_family_recovery(ADR-004 改訂)
+	"recovery_config":  {"member_id*1", "version", "family_wrap", "family_auth_pk", "created_at"},
+	"recovery_share":   {"member_id*1", "approver_member*2", "version", "share_srv_enc", "approver_share", "created_at"},
+	"recovery_request": {"id*1", "member_id", "approver_member", "config_version", "ephemeral_pk", "handoff_share", "state", "requested_at", "updated_at", "updated_by_device"},
 }
 
 func TestSchemaMatchesAppendixC(t *testing.T) {
@@ -84,7 +88,7 @@ func TestSchemaMatchesAppendixC(t *testing.T) {
 	}
 	var ver int
 	s.R.x.QueryRowContext(ctx, "PRAGMA user_version").Scan(&ver)
-	if ver != 3 {
+	if ver != 4 {
 		t.Errorf("user_version=%d", ver)
 	}
 	var mode string
@@ -451,7 +455,7 @@ func TestMetaAndDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := s.R.GetMeta(ctx)
-	if m.ServerID != "srv-1" || m.SchemaVersion != 3 {
+	if m.ServerID != "srv-1" || m.SchemaVersion != 4 {
 		t.Fatalf("%+v", m)
 	}
 	d, _ := s.R.GetDevice(ctx, "d1")
@@ -580,7 +584,7 @@ func TestMigration0002BackfillsRestoreID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !isHex32(m.RestoreID) || m.RestoreEpoch != 0 || m.RestoreBaseID != nil || m.RestoreHeadSeq != nil || m.RestoredAt != nil || m.SchemaVersion != 3 {
+	if !isHex32(m.RestoreID) || m.RestoreEpoch != 0 || m.RestoreBaseID != nil || m.RestoreHeadSeq != nil || m.RestoredAt != nil || m.SchemaVersion != 4 {
 		t.Fatalf("meta = %+v", m)
 	}
 	if b, _ := filepath.Glob(path + ".pre-v1-*"); len(b) != 1 {

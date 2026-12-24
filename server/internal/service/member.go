@@ -240,6 +240,10 @@ func (s *MemberService) Disable(ctx context.Context, actor store.Member, memberI
 				return err
 			}
 		}
+		// 家族リカバリー: 本人の設定と要求、承認者として預かっていた相手の設定を片付ける(ADR-004 改訂 判断 7)。
+		if err := purgeFamilyRecoveryFor(ctx, q, memberID); err != nil {
+			return err
+		}
 		if err := putRoster(ctx, q, roster, deviceID); err != nil {
 			return err
 		}

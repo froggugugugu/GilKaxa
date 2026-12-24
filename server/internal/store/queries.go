@@ -68,7 +68,7 @@ func (q *Queries) GetMeta(ctx context.Context) (Meta, error) {
 
 // MarkRestored は復元の記録を 1 回分進める(トランザクション内で呼ぶこと)。
 // restore_base_id = 旧 restore_id、restore_id = newID、restore_epoch + 1、restore_head_seq = headSeq、restored_at = at。
-// meta 行が無ければ ErrNotFound。
+// meta 行が無ければ ErrNotFound。進行中の家族リカバリーの要求もすべて失効させる。
 func (q *Queries) MarkRestored(ctx context.Context, newID string, headSeq, at int64) error {
 	res, err := q.x.ExecContext(ctx, `UPDATE meta SET restore_base_id = restore_id, restore_id = ?,
 		restore_epoch = restore_epoch + 1, restore_head_seq = ?, restored_at = ? WHERE id = 1`, newID, headSeq, at)
@@ -78,7 +78,9 @@ func (q *Queries) MarkRestored(ctx context.Context, newID string, headSeq, at in
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	// 復元の前に始まった家族リカバリーの要求は、復元後のサーバーでは受け取らせない(ADR-004 改訂 F-6。同じ取引)。
+	_, err = q.ExpireAllRecoveryRequests(ctx, at)
+	return err
 }
 
 // SetAgeRecipient はバックアップ暗号化用の age 公開鍵を設定する。
@@ -660,6 +662,8 @@ const (
 	OpsKindBackup          = "backup"
 	OpsKindBackupFailed    = "backup_failed"
 	OpsKindMemberRecovered = "member_recovered"
+	// OpsKindMemberFamilyRecovered は家族リカバリーの完了(ADR-004 改訂)。detail は member_id と device_id だけ。
+	OpsKindMemberFamilyRecovered = "member_family_recovered"
 )
 
 // LatestOpsEvent は kinds のどれかに当たるイベントのうち最新の 1 件を返す(並びは ListOpsEvents と同じ)。無ければ ok = false。

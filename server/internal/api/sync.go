@@ -78,6 +78,9 @@ type syncPageResponse struct {
 	RestoreDeclared bool   `json:"restore_declared"`
 	// RosterVersion は名簿の今の版(無ければ 0)。
 	RosterVersion int64 `json:"roster_version"`
+	// 家族の進行中の家族リカバリーの要求と、自分のアカウントが最後に家族リカバリーで復旧された時刻(ADR-004 改訂)。
+	RecoveryPending   []recoveryPendingJSON `json:"recovery_pending"`
+	FamilyRecoveredAt *int64                `json:"family_recovered_at"`
 }
 
 // SyncModule は GET /v1/sync を登録する Module。
@@ -164,6 +167,7 @@ func toSyncResponse(p service.SyncPage) syncPageResponse {
 	for _, m := range p.Members {
 		out.Members = append(out.Members, toSyncMember(m))
 	}
+	out.RecoveryPending, out.FamilyRecoveredAt = toRecoveryPendingJSON(p.RecoveryPending), p.FamilyRecoveredAt
 	return out
 }
 

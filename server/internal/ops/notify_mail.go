@@ -88,6 +88,17 @@ func (m *MailNotifier) NotifySelfCheck(ctx context.Context, at time.Time, items 
 	return m.send(ctx, "[GilKaxa] サーバーの異常: "+strings.Join(titles, "、"), body.String(), at)
 }
 
+// NotifyFamilyRecovery は、家族リカバリーの要求が始まったことをメールで知らせる(ADR-004 改訂 判断 8)。
+// 誰の要求かは書かない(メールは平文で届くことがある。詳しくは管理者のアプリで見る)。
+func (m *MailNotifier) NotifyFamilyRecovery(ctx context.Context, at time.Time) error {
+	body := fmt.Sprintf("GilKaxa サーバー(%s)で、家族リカバリーの要求がありました。\r\n", m.cfg.ServerName) +
+		fmt.Sprintf("要求の時刻: %s\r\n", at.UTC().Format("2006-01-02 15:04 UTC")) +
+		"\r\n48 時間たつと、復旧する人の新しい端末が保管庫を開けるようになります。\r\n" +
+		"心当たりが無いときは、本人か承認者の GilKaxa アプリで止めてください。\r\n" +
+		"このメールは、サーバーの設定(GILKAXA_SMTP_*)に従って送っています。\r\n"
+	return m.send(ctx, "[GilKaxa] 家族リカバリーの要求がありました", body, at)
+}
+
 // message は RFC 5322 のメール(ヘッダ + Base64 の本文)を作る。
 func (m *MailNotifier) message(subject, body string, at time.Time) []byte {
 	var b strings.Builder

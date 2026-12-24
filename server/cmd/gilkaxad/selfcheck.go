@@ -37,13 +37,37 @@ func newSelfChecker(st *store.Store, clock store.Clock, log *slog.Logger, cfg co
 	}
 	// nil の *MailNotifier をインターフェースに入れると「通知先あり」に見えるので、設定があるときだけ代入する。
 	var notifier ops.SelfCheckNotifier
-	if m := ops.NewMailNotifier(ops.MailConfig{
-		Addr: cfg.SMTPAddr, From: cfg.SMTPFrom, To: cfg.SMTPTo,
-		Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, AllowPlaintext: cfg.SMTPAllowPlaintext, ServerName: cfg.PublicHost,
-	}); m != nil {
+	if m := mailNotifier(cfg); m != nil {
 		notifier = m
 	}
 	return ops.NewSelfChecker(st, clock, log, sc, notifier), nil
+}
+
+// mailNotifier は設定からメールの通知先を作る(GILKAXA_SMTP_ADDR が無ければ nil)。
+func mailNotifier(cfg config.Config) *ops.MailNotifier {
+	return ops.NewMailNotifier(ops.MailConfig{
+		Addr: cfg.SMTPAddr, From: cfg.SMTPFrom, To: cfg.SMTPTo,
+		Username: cfg.SMTPUsername, Password: cfg.SMTPPassword, AllowPlaintext: cfg.SMTPAllowPlaintext, ServerName: cfg.PublicHost,
+	})
+}
+
+// familyRecoveryNotifier は、家族リカバリーの要求が始まったときに呼ぶ関数を返す(メールの設定が無ければ nil)。
+// 送信は要求の応答を待たせない(別のゴルーチン。失敗はログだけ)。メールには誰の要求かを書かない。
+func familyRecoveryNotifier(ctx context.Context, cfg config.Config, clock store.Clock, log *slog.Logger) func() {
+	m := mailNotifier(cfg)
+	if m == nil {
+		return nil
+	}
+	return func() {
+		at := clock.Now()
+		go func() {
+			sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			if err := m.NotifyFamilyRecovery(sendCtx, at); err != nil {
+				log.Error("家族リカバリーの通知メールを送れません", "err", err)
+			}
+		}()
+	}
 }
 
 // selfCheckLoop は interval ごとにセルフチェックを行い、ctx の終了で戻る(起動時の 1 回は呼び出し側が済ませている)。
