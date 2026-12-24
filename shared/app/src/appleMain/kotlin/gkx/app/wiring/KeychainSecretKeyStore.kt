@@ -35,6 +35,7 @@ import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecMatchLimit
 import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecReturnData
+import platform.Security.kSecUseDataProtectionKeychain
 import platform.Security.kSecValueData
 
 /**
@@ -93,6 +94,8 @@ class KeychainSecretKeyStore(private val service: String) : SecretKeyStore {
             CFDictionaryAddValue(q, kSecClass, kSecClassGenericPassword)
             CFDictionaryAddValue(q, kSecAttrService, svc)
             CFDictionaryAddValue(q, kSecAttrAccount, acct)
+            // data protection keychain に固定する(ADR-022 (a))。macOS は指定が無いと利用者のログイン Keychain を使う。iOS は無視する
+            CFDictionaryAddValue(q, kSecUseDataProtectionKeychain, kCFBooleanTrue)
             return block(q)
         } finally {
             CFRelease(svc)

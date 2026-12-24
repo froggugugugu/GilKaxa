@@ -92,8 +92,13 @@ struct KeychainSecretStore: BiometricSecretStore {
     /// 自動入力拡張と共有するアクセスグループ(App Group の名前。ADR-018)。nil なら本体だけの項目にする。
     var accessGroup: String? = SharedContainer.appGroup
 
+    /// どの問い合わせにも data protection keychain の指定を付ける(ADR-022 (a))。
+    /// macOS は指定が無いと利用者のログイン Keychain を使い、生体のアクセス制御とアクセスグループが効かない。iOS は無視する。
     private func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
     }
 
     func exists(account: String) -> Bool {

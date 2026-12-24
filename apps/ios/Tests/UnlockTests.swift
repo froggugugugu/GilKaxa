@@ -231,6 +231,7 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: store.service,
             kSecAttrAccount as String: "a", kSecReturnAttributes as String: true,
+            kSecUseDataProtectionKeychain as String: true,
         ]
         q[kSecUseAuthenticationContext as String] = silent
         var out: CFTypeRef?
