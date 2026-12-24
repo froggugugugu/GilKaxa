@@ -577,7 +577,6 @@ func TestT124RotateRemovesMemberAndAdvancesGeneration(t *testing.T) {
 		"外す人への包み":   {t17Editor, t17Other, t17Viewer},
 		"宛先の重複":     {t17Editor, t17Editor},
 		"メンバーでない宛先": {t17Editor, t17Pending},
-		"包みなし":      {},
 	} {
 		remove := []string{t17Viewer}
 		if name == "包み漏れ" {
@@ -585,6 +584,8 @@ func TestT124RotateRemovesMemberAndAdvancesGeneration(t *testing.T) {
 		}
 		t121Want(t, t124Rotate(e, "editor", t121Vault, 1, remove, to...), 409, "key_wraps_mismatch", name)
 	}
+	// 包みが 1 つも無い要求は、契約の minItems 1 に合わない(状態の食い違い 409 ではなく、形の不正 400)
+	t121Want(t, t124Rotate(e, "editor", t121Vault, 1, []string{t17Viewer}), 400, "bad_request", "包みなし")
 	t121Want(t, e.do("editor", "POST", "/v1/vaults/"+t121Vault+"/rotate", `{"remove_members":[],"key_wraps":[]}`), 400, "bad_request", "前の世代なし")
 	// 拒否された要求は何も変えていない(1 取引)
 	if n := len(t121Pull(e, "viewer", 0, 2).forVault(t121Vault)); n == 0 {
@@ -713,8 +714,8 @@ func TestT124DisableMember(t *testing.T) {
 		if _, err := e.st.R.GetMembership(ctx, vid, t17Viewer); err == nil {
 			t.Fatalf("%s に membership が残っている", vid)
 		}
-		if ws, _ := e.st.R.ListKeyWraps(ctx, t17Viewer, vid); len(ws) != 0 {
-			t.Fatalf("%s に包みが残っている", vid)
+		if ws, err := e.st.R.ListKeyWraps(ctx, t17Viewer, vid); err != nil || len(ws) != 0 {
+			t.Fatalf("%s に包みが残っている: %d %v", vid, len(ws), err)
 		}
 		if v, _ := e.st.R.GetVault(ctx, vid); !v.RotationPending {
 			t.Fatalf("%s が作り直し待ちになっていない", vid)

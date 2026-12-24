@@ -94,6 +94,8 @@ type StatusRecovery struct {
 	TS       int64
 	MemberID string
 	DeviceID string
+	// UndoneAt は、その復旧が取り消された時刻(家族リカバリーだけ。取り消されていなければ nil)。
+	UndoneAt *int64
 }
 
 // AdminStatus は GET /v1/admin/status の中身。暗号文・鍵の包みは取得すらしない(Members は store.Member のまま
@@ -179,6 +181,12 @@ func (s *DeviceService) Status(ctx context.Context, admin store.Member) (AdminSt
 	if e, ok, err := q.LatestOpsEvent(ctx, OpsMemberFamilyRecovered); err != nil {
 		return out, err
 	} else if r, parsed := parseRecoveryDetail(e); ok && parsed {
+		// 取り消されていれば、その時刻を添える(本人の行の印。記録の後の取り消しだけ)
+		if _, undone, err := q.FamilyRecoveryMarks(ctx, r.MemberID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return out, err
+		} else if undone != nil && *undone >= r.TS {
+			r.UndoneAt = undone
+		}
 		out.LastFamilyRecovery = &r
 	}
 	now := q.Now()

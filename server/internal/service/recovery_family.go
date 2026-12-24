@@ -178,9 +178,16 @@ func (s *FamilyRecoveryService) PutConfig(ctx context.Context, actor store.Membe
 	}
 	var out FamilyConfigView
 	err := s.st.Update(ctx, func(q *store.Queries) error {
+		// 取引の中で読み直した状態で確かめる(家族の削除と競合しても、削除された人の設定を残さない)
 		me, err := q.GetMember(ctx, actor.ID)
 		if err != nil {
 			return err
+		}
+		if me.Status != "active" {
+			return ErrMemberNotApproved
+		}
+		if (me.Role == "admin") != (actor.Role == "admin") {
+			return badInput("invalid recovery config")
 		}
 		if !verify(me) {
 			return ErrCurrentAuthInvalid
@@ -193,6 +200,9 @@ func (s *FamilyRecoveryService) PutConfig(ctx context.Context, actor store.Membe
 		}
 		if ap.Status != "active" {
 			return ErrMemberNotActive
+		}
+		if err := requireActiveInRoster(ctx, q, actor.ID, in.ApproverID); err != nil {
+			return err
 		}
 		cur, err := q.GetRecoveryConfig(ctx, actor.ID)
 		if err == nil && in.Version <= cur.Version {
@@ -228,6 +238,35 @@ func (s *FamilyRecoveryService) DeleteConfig(ctx context.Context, memberID strin
 		return err
 	})
 	return out, err
+}
+
+// ErrNotInRoster は、名簿がまだ無いか、本人か承認者が名簿に active で載っていない(409 not_in_roster)。
+var ErrNotInRoster = errors.New("service: member not active in roster")
+
+// requireActiveInRoster は、ids の全員が今の名簿に active で載っていることを確かめる(合わなければ ErrNotInRoster)。
+// 新しい端末は、受け取った材料を名簿で確かめる(ADR-004 H-2)。名簿に載っていない組み合わせの設定・要求は、
+// 48 時間待った後に端末で必ず失敗するので、サーバーが入口で断る。署名は確かめない(確かめるのは端末)。
+func requireActiveInRoster(ctx context.Context, q *store.Queries, ids ...string) error {
+	sr, err := q.GetRoster(ctx)
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNotInRoster
+	} else if err != nil {
+		return err
+	}
+	ros, err := rosterFromStore(sr)
+	if err != nil {
+		return err
+	}
+	active := map[string]bool{}
+	for _, m := range ros.Members {
+		active[m.MemberID] = m.Status == "active"
+	}
+	for _, id := range ids {
+		if !active[id] {
+			return ErrNotInRoster
+		}
+	}
+	return nil
 }
 
 // dropFamilyRecovery は本人の設定と断片を消し、進行中の要求を失効させる。
@@ -323,6 +362,9 @@ func (s *FamilyRecoveryService) Start(ctx context.Context, approver store.Member
 		} else if err != nil {
 			return err
 		}
+		if err := requireActiveInRoster(ctx, q, in.MemberID, approver.ID); err != nil {
+			return err
+		}
 		now := s.clock.Now().Unix()
 		existing, err := q.ListRecoveryRequestsForMember(ctx, in.MemberID, 0)
 		if err != nil {
@@ -382,10 +424,20 @@ type RecoveryUndoView struct {
 // Status は自分への要求・自分が始めた要求(直近 30 日)と、家族の進行中の要求、取り消せる完了を返す。
 // watchOnly(無効化された端末。M-3)のときは、自分への進行中の要求だけを返す。
 func (s *FamilyRecoveryService) Status(ctx context.Context, memberID string, watchOnly bool) (FamilyRecoveryStatus, error) {
-	q := s.st.R
 	now := s.clock.Now().Unix()
-	since := now - int64(FamilyRecoveryHistory/time.Second)
 	out := FamilyRecoveryStatus{Now: now, Incoming: []RecoveryRequestView{}, Approved: []RecoveryRequestView{}, Family: []RecoveryPending{}}
+	// 複数の表を読むので、1 つの読み取り取引で同じ時点を見る
+	err := s.st.View(ctx, func(q *store.Queries) error {
+		var err error
+		out, err = s.status(ctx, q, out, memberID, watchOnly)
+		return err
+	})
+	return out, err
+}
+
+func (s *FamilyRecoveryService) status(ctx context.Context, q *store.Queries, out FamilyRecoveryStatus, memberID string, watchOnly bool) (FamilyRecoveryStatus, error) {
+	now := out.Now
+	since := now - int64(FamilyRecoveryHistory/time.Second)
 	in, err := q.ListRecoveryRequestsForMember(ctx, memberID, since)
 	if err != nil {
 		return out, err
@@ -615,6 +667,9 @@ func (s *FamilyRecoveryService) Complete(ctx context.Context, in CompleteRecover
 		if err := dropFamilyRecovery(ctx, q, m.ID); err != nil {
 			return err
 		}
+		if err := q.MarkFamilyRecovered(ctx, m.ID); err != nil {
+			return err
+		}
 		if err := q.InsertOpsEvent(ctx, OpsMemberFamilyRecovered, "member_id="+m.ID+" device_id="+in.DeviceID); err != nil {
 			return err
 		}
@@ -679,6 +734,9 @@ func (s *FamilyRecoveryService) Undo(ctx context.Context, actor store.Member, de
 			return err
 		}
 		if err := q.DeleteRecoveryUndo(ctx, actor.ID); err != nil {
+			return err
+		}
+		if err := q.MarkFamilyRecoveryUndone(ctx, actor.ID); err != nil {
 			return err
 		}
 		if err := q.InsertOpsEvent(ctx, OpsMemberFamilyRecoveryUndone, "member_id="+actor.ID+" device_id="+device.ID); err != nil {

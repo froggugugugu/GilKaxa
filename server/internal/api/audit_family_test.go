@@ -27,17 +27,18 @@ func TestAuditFamilyCollectCarriesRoster(t *testing.T) {
 		Roster *rosterJSON `json:"roster"`
 	}
 	rec := e.anon(frCollectPath(frRequest), "")
-	t121Want(t, rec, 200, "", "名簿が無いときの受け取り")
+	t121Want(t, rec, 200, "", "受け取り(frNew が置いた版 1 の名簿)")
 	t17Decode(t, rec, &got)
-	if got.Roster != nil {
-		t.Fatalf("名簿が無いのに roster = %+v", got.Roster)
+	if got.Roster == nil || got.Roster.Version != 1 {
+		t.Fatalf("roster = %+v", got.Roster)
 	}
-	body := t121RosterOf(t, e.st, 1, 7, frAdmin, frPrincipal, frApprover, frOther)
-	t121Want(t, e.do("admin", "PUT", "/v1/admin/roster", body), 200, "", "名簿の登録")
+	// 名簿が新しくなれば、受け取りには今の版が入る
+	body := t121RosterOf(t, e.st, 2, 7, frAdmin, frPrincipal, frApprover, frOther)
+	t121Want(t, e.do("admin", "PUT", "/v1/admin/roster", body), 200, "", "名簿の更新")
 	rec = e.anon(frCollectPath(frRequest), "")
 	t121Want(t, rec, 200, "", "受け取り")
 	t17Decode(t, rec, &got)
-	if got.Roster == nil || got.Roster.Version != 1 || len(got.Roster.Members) != 4 || got.Roster.Sig == "" {
+	if got.Roster == nil || got.Roster.Version != 2 || len(got.Roster.Members) != 4 || got.Roster.Sig == "" {
 		t.Fatalf("roster = %+v", got.Roster)
 	}
 	seen := map[string]string{}

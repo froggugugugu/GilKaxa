@@ -81,6 +81,8 @@ type syncPageResponse struct {
 	// 家族の進行中の家族リカバリーの要求と、自分のアカウントが最後に家族リカバリーで復旧された時刻(ADR-004 改訂)。
 	RecoveryPending   []recoveryPendingJSON `json:"recovery_pending"`
 	FamilyRecoveredAt *int64                `json:"family_recovered_at"`
+	// FamilyRecoveryUndoneAt は、その復旧が取り消された時刻(取り消されていなければ null)。
+	FamilyRecoveryUndoneAt *int64 `json:"family_recovery_undone_at"`
 }
 
 // SyncModule は GET /v1/sync を登録する Module。
@@ -168,6 +170,7 @@ func toSyncResponse(p service.SyncPage) syncPageResponse {
 		out.Members = append(out.Members, toSyncMember(m))
 	}
 	out.RecoveryPending, out.FamilyRecoveredAt = toRecoveryPendingJSON(p.RecoveryPending), p.FamilyRecoveredAt
+	out.FamilyRecoveryUndoneAt = p.FamilyRecoveryUndoneAt
 	return out
 }
 

@@ -328,11 +328,14 @@ func (s *VaultService) CurrentItems(ctx context.Context, actor store.Member, vau
 	if limit > MaxVaultItemsLimit {
 		limit = MaxVaultItemsLimit
 	}
-	q := s.st.R
-	if _, err := memberRole(ctx, q, vaultID, actor.ID); err != nil {
-		return nil, false, err
-	}
-	items, err = q.ListCurrentItems(ctx, vaultID, after, limit+1)
+	err = s.st.View(ctx, func(q *store.Queries) error {
+		if _, err := memberRole(ctx, q, vaultID, actor.ID); err != nil {
+			return err
+		}
+		var err error
+		items, err = q.ListCurrentItems(ctx, vaultID, after, limit+1)
+		return err
+	})
 	if err != nil {
 		return nil, false, err
 	}
@@ -451,28 +454,31 @@ type OwnerlessVault struct {
 }
 
 // Ownerless は持ち主が居ない共有の保管庫と、そのメンバーの ID を返す。管理者以外は ErrNotAdmin。
+// メンバーが 1 人も残っていない保管庫は出さない(指名できる人が居ない。データは消さずに残す)。
 func (s *VaultService) Ownerless(ctx context.Context, actor store.Member) ([]OwnerlessVault, error) {
 	if actor.Role != "admin" {
 		return nil, ErrNotAdmin
 	}
-	q := s.st.R
-	ids, err := q.ListOwnerlessSharedVaults(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]OwnerlessVault, 0, len(ids))
-	for _, id := range ids {
-		ms, err := q.ListMemberships(ctx, id)
+	out := []OwnerlessVault{}
+	err := s.st.View(ctx, func(q *store.Queries) error {
+		ids, err := q.ListOwnerlessSharedVaults(ctx)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		ov := OwnerlessVault{VaultID: id, MemberIDs: make([]string, 0, len(ms))}
-		for _, m := range ms {
-			ov.MemberIDs = append(ov.MemberIDs, m.MemberID)
+		for _, id := range ids {
+			ms, err := q.ListMemberships(ctx, id)
+			if err != nil {
+				return err
+			}
+			ov := OwnerlessVault{VaultID: id, MemberIDs: make([]string, 0, len(ms))}
+			for _, m := range ms {
+				ov.MemberIDs = append(ov.MemberIDs, m.MemberID)
+			}
+			out = append(out, ov)
 		}
-		out = append(out, ov)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 // AppointOwner は管理者 actor が、持ち主の居ない共有の保管庫の持ち主に memberID を指名する(ADR-020 判断 2)。

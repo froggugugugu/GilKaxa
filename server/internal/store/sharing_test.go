@@ -116,17 +116,17 @@ func TestListChangesForMemberIncludesOwnRemoval(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Seq != removedSeq || got[0].Kind != "membership" {
 		t.Fatalf("外された本人 = %+v %v", got, err)
 	}
-	if got, _ := s.R.ListChangesForMember(ctx, "m2", false, 0, 100); len(got) != 0 {
-		t.Fatalf("版 1 の端末には届けない: %+v", got)
+	if got, err := s.R.ListChangesForMember(ctx, "m2", false, 0, 100); err != nil || len(got) != 0 {
+		t.Fatalf("版 1 の端末には届けない: %+v %v", got, err)
 	}
 	// 残っているメンバーには保管庫の変更の全部が届く(ListChanges と同じ)。版 1 の端末には共有の保管庫を見せない
-	all, _ := s.R.ListChangesForMember(ctx, "m1", true, 0, 100)
-	plain, _ := s.R.ListChanges(ctx, []string{"v1"}, 0, 100)
-	if len(all) != len(plain) || len(all) == 0 {
-		t.Fatalf("メンバーの取得が ListChanges と違う: %d / %d", len(all), len(plain))
+	all, err1 := s.R.ListChangesForMember(ctx, "m1", true, 0, 100)
+	plain, err2 := s.R.ListChanges(ctx, []string{"v1"}, 0, 100)
+	if err1 != nil || err2 != nil || len(all) != len(plain) || len(all) == 0 {
+		t.Fatalf("メンバーの取得が ListChanges と違う: %d / %d(%v %v)", len(all), len(plain), err1, err2)
 	}
-	if got, _ := s.R.ListChangesForMember(ctx, "m1", false, 0, 100); len(got) != 0 {
-		t.Fatalf("版 1 の端末に共有の保管庫が届いた: %+v", got)
+	if got, err := s.R.ListChangesForMember(ctx, "m1", false, 0, 100); err != nil || len(got) != 0 {
+		t.Fatalf("版 1 の端末に共有の保管庫が届いた: %+v %v", got, err)
 	}
 	r, err := s.R.GetMembershipRemoved(ctx, "v1", "m2")
 	if err != nil || r.Seq != removedSeq || r.RemovedAt != testClock().Now().Unix() {

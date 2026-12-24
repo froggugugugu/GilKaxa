@@ -286,7 +286,7 @@ func (h *vaultsHandler) rotate(w http.ResponseWriter, r *http.Request) {
 	}
 	// meta_blob は必須(保管庫名を新しい世代の鍵で封じ直したもの。古い鍵を持つ人に以後の保管庫名を読ませない)。
 	meta, okMeta := vaultMetaBlob(req.MetaBlob)
-	if !okMeta || req.FromGeneration == nil || *req.FromGeneration < 1 || len(req.RemoveMembers) > maxRotateMembers || len(req.KeyWraps) > maxRotateMembers {
+	if !okMeta || req.FromGeneration == nil || *req.FromGeneration < 1 || len(req.RemoveMembers) > maxRotateMembers || len(req.KeyWraps) < 1 || len(req.KeyWraps) > maxRotateMembers {
 		WriteError(w, http.StatusBadRequest, "bad_request", "invalid rotate request")
 		return
 	}

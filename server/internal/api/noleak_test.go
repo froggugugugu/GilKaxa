@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,7 +232,9 @@ func newNoleakEnv(t *testing.T) *noleakEnv {
 		InvitesModule(od), AdminMembersModule(od), AdminDevicesModule(ds, a), AdminStatusModule(ds, a),
 		AuthEnrollModule(ed), MeModule(ed),
 		ItemsModule(service.NewItemService(st), a, logger), SyncModule(service.NewSyncService(st), a, logger),
-		VaultsModule(service.NewVaultService(st, clock), a, logger), RosterModule(service.NewRosterService(st), a))
+		VaultsModule(service.NewVaultService(st, clock), a, logger), RosterModule(service.NewRosterService(st), a),
+		FamilyRecoveryModule(FamilyRecoveryDeps{Svc: service.NewFamilyRecoveryService(st, clock), Auth: a, Secret: secret, Clock: clock,
+			Limits: FamilyRecoveryLimits{StartApprover: Limit{N: 10000}, AuthFail: Limit{N: 10000}, CollectIP: Limit{N: 10000}, CompleteIP: Limit{N: 10000}, CompleteFail: Limit{N: 10000}}}))
 	reqs := &syncBuf{}
 	rec := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -469,6 +472,88 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	wantStatus(t, e.signed(admin.m.onbActor, "/v1/admin/status", nil), 405, "") // 経路の存在確認(GET 専用)
 	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/admin/status", nil, onbReq{}), 200, "")
 
+	// 5b. 家族リカバリー(ADR-004 改訂): 設定 → 要求の開始 → 状態 → 48 時間後の受け取り。
+	// サーバーの断片(平文で届く)は server_secret 由来の鍵で封じて保存し、DB・ログ・バックアップに平文を残さない。
+	// 設定・状態・同期・管理状態の応答には、断片・封筒・資格情報を出さない(出るのは承認者自身の断片と、受け取りの封だけ)。
+	frShareSrv := make([]byte, 32) // サーバーの断片(平文)
+	rand.Read(frShareSrv)
+	frApproverShare, frHandoff, frWrap := make([]byte, recoveryApproverShareLen), make([]byte, recoveryHandoffShareLen), make([]byte, 72)
+	rand.Read(frApproverShare) // 承認者宛ての封(暗号文)
+	rand.Read(frHandoff)       // 新しい端末宛ての封(暗号文)
+	rand.Read(frWrap)          // 封筒(RS で封じた個人秘密鍵。暗号文)
+	frAuthSeed := kdf("fr-auth", plMemberRC)
+	frAuthPK := ed25519.NewKeyFromSeed(frAuthSeed).Public().(ed25519.PublicKey)
+	frEph, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frCfg := map[string]any{"version": 1, "approver_member_id": admin.m.memberID, "share_srv": b64s(frShareSrv),
+		"approver_share": b64s(frApproverShare), "family_wrap": b64s(frWrap), "family_auth_pk": b64s(frAuthPK)}
+	frCfg["current_auth_sig"] = b64s(ed25519.Sign(nc3.priv, auth.FamilyConfigMessage(member.m.memberID, member.m.deviceID, 1, admin.m.memberID,
+		b64s(frShareSrv), b64s(frApproverShare), b64s(frWrap), b64s(frAuthPK))))
+	frCfgBody, _ := json.Marshal(frCfg)
+	const frReqID = "dddddddd-0000-4000-8000-0000000000c1"
+	frStart, _ := json.Marshal(map[string]any{"id": frReqID, "member_id": member.m.memberID,
+		"ephemeral_pk": b64s(frEph.PublicKey().Bytes()), "handoff_share": b64s(frHandoff)})
+	var frResponses [][]byte // 受け取り以外の応答(断片・封筒が出てはいけない)
+	frCall := func(en *enrolled, method, path string, body []byte, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := e.send(en.m.priv, en.m.deviceID, method, path, body, p2)
+		wantStatus(t, rec, want, "")
+		frResponses = append(frResponses, rec.Body.Bytes())
+		return rec
+	}
+	frCall(member, "PUT", "/v1/recovery/config", frCfgBody, 200)
+	// 陽性対照: 預かった暗号文は DB にあり、サーバーの断片の平文は無い(設定は後の家族の削除で消えるので、ここで確かめる)
+	_, frLive := dumpFiles(t, filepath.Dir(e.dbPath))
+	for name, v := range map[string][]byte{"承認者宛ての封": frApproverShare, "封筒": frWrap, "family_auth_pk": frAuthPK} {
+		if !bytes.Contains(frLive, v) {
+			t.Errorf("陽性対照: 家族リカバリーの %s が DB に無い", name)
+		}
+	}
+	if hits := findLeaks(frLive, []leakSecret{{"サーバーの断片", frShareSrv}}); len(hits) != 0 {
+		t.Errorf("設定の直後の DB にサーバーの断片が平文: %v", hits)
+	}
+	frCall(member, "GET", "/v1/recovery/config", nil, 200)
+	approverView := e.send(admin.m.priv, admin.m.deviceID, "GET", "/v1/recovery/config", nil, p2)
+	wantStatus(t, approverView, 200, "")
+	if !strings.Contains(approverView.Body.String(), b64s(frApproverShare)) { // 承認者は自分宛ての封だけを受け取る
+		t.Fatal("承認者の設定の応答に、自分宛ての封が無い")
+	}
+	for name, v := range map[string][]byte{"サーバーの断片": frShareSrv, "封筒": frWrap} {
+		if strings.Contains(approverView.Body.String(), b64s(v)) {
+			t.Fatalf("承認者の設定の応答に %s が含まれる", name)
+		}
+	}
+	frCall(admin, "POST", "/v1/recovery/requests", frStart, 201)
+	frCall(member, "GET", "/v1/recovery/status", nil, 200)
+	frCall(admin, "GET", "/v1/recovery/status", nil, 200)
+	frCall(member, "GET", "/v1/sync?since=0&limit=1000", nil, 200)
+	frCall(admin, "GET", "/v1/admin/status", nil, 200)
+	e.clock.advance(48 * time.Hour)
+	collectReq := httptest.NewRequest("POST", "/v1/recovery/requests/"+frReqID+"/collect", nil)
+	collectReq.Header.Set(auth.HeaderProto, "2")
+	collected := httptest.NewRecorder()
+	e.h.ServeHTTP(collected, collectReq)
+	wantStatus(t, collected, 200, "")
+	// 受け取りは、新しい端末宛ての封と封筒を返す(陽性対照)。サーバーの断片は一時公開鍵宛てに封じてあり、平文では出ない
+	if !strings.Contains(collected.Body.String(), b64s(frHandoff)) || !strings.Contains(collected.Body.String(), b64s(frWrap)) {
+		t.Fatalf("受け取りの応答に封・封筒が無い: %s", collected.Body.String())
+	}
+	frCall(member, "GET", "/v1/recovery/status", nil, 200)
+	frPlain := []leakSecret{{"サーバーの断片", frShareSrv}, {"K_fr_auth の種", frAuthSeed}, {"要求の一時秘密鍵", frEph.Bytes()}}
+	if hits := findLeaks(collected.Body.Bytes(), frPlain); len(hits) != 0 {
+		t.Errorf("受け取りの応答に平文: %v", hits)
+	}
+	for _, body := range frResponses {
+		for name, v := range map[string][]byte{"サーバーの断片": frShareSrv, "承認者宛ての封": frApproverShare, "新しい端末宛ての封": frHandoff,
+			"封筒": frWrap, "family_auth_pk": frAuthPK, "資格情報 e_wrap_personal_sk": mustB64(t, nc3.ewrap), "資格情報 recovery_wrap": mustB64(t, recBody["recovery_wrap"])} {
+			if bytes.Contains(body, []byte(b64s(v))) {
+				t.Errorf("家族リカバリーの応答に %s が含まれる: %s", name, body)
+			}
+		}
+	}
+
 	// 6. 家族の削除(名簿つき。最後に行う。以後そのメンバーの要求は 403)
 	disableBody := `{"roster":` + t121RosterOf(t, e.st, 2, 2, admin.m.memberID, member.m.memberID+":disabled") + `}`
 	wantStatus(t, e.send(admin.m.priv, admin.m.deviceID, "POST", "/v1/admin/members/"+member.m.memberID+"/disable", []byte(disableBody), p2), 200, "")
@@ -485,6 +570,9 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	)
 	secrets = append(secrets, leakSecret{"共有の保管庫の鍵 VK", sharedVK}, leakSecret{"作り直した共有の保管庫の鍵 VK", sharedVK2},
 		leakSecret{"平文 作り直した保管庫名", []byte(plSharedVault2)})
+	// 家族リカバリー: サーバーの断片は平文で届く(仕様)ので、リクエストの検査(forReq)からは除く。DB・ログ・バックアップには残さない
+	secrets = append(secrets, leakSecret{"K_fr_auth の種", frAuthSeed}, leakSecret{"要求の一時秘密鍵", frEph.Bytes()},
+		leakSecret{"家族リカバリーのサーバーの断片", frShareSrv})
 	for _, s := range []string{plVaultName, plItemName, plItemURL, plItemUser, plItemPass, plItemNote,
 		plItemName2, plItemPass2, plItemName3, plItemPass3, plMemberItem, plSharedVault, plSharedItem} {
 		secrets = append(secrets, leakSecret{"平文 " + s[:10], []byte(s)})
@@ -494,7 +582,7 @@ func TestNoPlaintextInDBLogsBackupsAndTemp(t *testing.T) {
 	// (招待トークンだけは redeem の URL に載る仕様なので除く。サーバーは保存せず(ハッシュのみ)ログにも出さない。)
 	var forReq []leakSecret
 	for _, s := range secrets {
-		if s.label != "招待トークン" {
+		if s.label != "招待トークン" && s.label != "家族リカバリーのサーバーの断片" {
 			forReq = append(forReq, s)
 		}
 	}

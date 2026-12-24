@@ -42,6 +42,8 @@ type SyncPage struct {
 	RecoveryPending []RecoveryPending
 	// FamilyRecoveredAt は呼び出し元のアカウントが最後に家族リカバリーで復旧された時刻(無ければ nil)。
 	FamilyRecoveredAt *int64
+	// FamilyRecoveryUndoneAt は、その復旧が取り消された時刻(取り消されていなければ nil)。
+	FamilyRecoveryUndoneAt *int64
 }
 
 // ProtoSharing は共有の保管庫を扱える最小の規約バージョン(ADR-020 D-8)。これより小さい版の端末には個人の保管庫だけを見せる。
@@ -124,10 +126,8 @@ func (s *SyncService) pull(ctx context.Context, q *store.Queries, memberID strin
 	if page.RecoveryPending, _, err = pendingFamilyRecoveries(ctx, q, q.Now()); err != nil {
 		return SyncPage{}, err
 	}
-	if at, ok, err := q.LatestCompletedRecovery(ctx, memberID); err != nil {
+	if page.FamilyRecoveredAt, page.FamilyRecoveryUndoneAt, err = q.FamilyRecoveryMarks(ctx, memberID); err != nil {
 		return SyncPage{}, err
-	} else if ok {
-		page.FamilyRecoveredAt = &at
 	}
 	return page, nil
 }

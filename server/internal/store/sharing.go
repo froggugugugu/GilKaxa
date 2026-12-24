@@ -241,8 +241,10 @@ func (q *Queries) ListVaultRotations(ctx context.Context, vaultID string) ([]Vau
 }
 
 // ListOwnerlessSharedVaults は持ち主が居ない共有の保管庫の ID を返す(管理者が持ち主を指名するための一覧。内容は返さない)。
+// メンバーが 1 人も残っていない保管庫は返さない(持ち主に指名できる人が居ないので、一覧に出しても片付かない)。
 func (q *Queries) ListOwnerlessSharedVaults(ctx context.Context) ([]string, error) {
-	rows, err := q.x.QueryContext(ctx, `SELECT id FROM vault WHERE kind = 'shared' AND owner_member IS NULL ORDER BY created_at, id`)
+	rows, err := q.x.QueryContext(ctx, `SELECT id FROM vault WHERE kind = 'shared' AND owner_member IS NULL
+		AND EXISTS (SELECT 1 FROM membership WHERE membership.vault_id = vault.id) ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}

@@ -223,7 +223,15 @@ func (q *Queries) ExpireRecoveryRequestsForMember(ctx context.Context, memberID 
 }
 
 // ExpireAllRecoveryRequests は進行中の要求をすべて失効させ、件数を返す(サーバーの復元のとき。ADR-004 改訂 F-6)。at は失効の時刻。
+// 断片がすでに渡っていた(collected)要求の本人の設定と断片は消す(ほかの終わり方と同じ。同じ RS で次の要求を狙わせない。M-4)。
 func (q *Queries) ExpireAllRecoveryRequests(ctx context.Context, at int64) (int64, error) {
+	const collected = `SELECT member_id FROM recovery_request WHERE state = 'collected'`
+	if _, err := q.x.ExecContext(ctx, `DELETE FROM recovery_share WHERE member_id IN (`+collected+`)`); err != nil {
+		return 0, mapErr(err)
+	}
+	if _, err := q.x.ExecContext(ctx, `DELETE FROM recovery_config WHERE member_id IN (`+collected+`)`); err != nil {
+		return 0, mapErr(err)
+	}
 	res, err := q.x.ExecContext(ctx, `UPDATE recovery_request SET state = 'expired', updated_at = ?, updated_by_device = NULL,
 		ephemeral_pk = NULL, handoff_share = NULL WHERE state IN ('waiting', 'collected')`, at)
 	if err != nil {
@@ -232,14 +240,23 @@ func (q *Queries) ExpireAllRecoveryRequests(ctx context.Context, at int64) (int6
 	return res.RowsAffected()
 }
 
-// LatestCompletedRecovery は本人の、最後に完了した家族リカバリーの時刻を返す。無ければ ok=false。
-func (q *Queries) LatestCompletedRecovery(ctx context.Context, memberID string) (at int64, ok bool, err error) {
-	var v *int64
-	err = q.x.QueryRowContext(ctx, `SELECT MAX(updated_at) FROM recovery_request WHERE member_id = ? AND state = 'completed'`, memberID).Scan(&v)
-	if err != nil || v == nil {
-		return 0, false, err
-	}
-	return *v, true, nil
+// FamilyRecoveryMarks は本人が最後に家族リカバリーで復旧された時刻と、その復旧が取り消された時刻(どちらも無ければ nil)。
+// 要求の行(90 日で消える)ではなく member の列から読む。
+func (q *Queries) FamilyRecoveryMarks(ctx context.Context, memberID string) (recoveredAt, undoneAt *int64, err error) {
+	err = q.x.QueryRowContext(ctx, `SELECT family_recovered_at, family_recovery_undone_at FROM member WHERE id = ?`, memberID).Scan(&recoveredAt, &undoneAt)
+	return recoveredAt, undoneAt, notFound(err)
+}
+
+// MarkFamilyRecovered は完了の時刻を記録する(前の取り消しの印は消す)。
+func (q *Queries) MarkFamilyRecovered(ctx context.Context, memberID string) error {
+	_, err := q.x.ExecContext(ctx, `UPDATE member SET family_recovered_at = ?, family_recovery_undone_at = NULL WHERE id = ?`, q.clock.Now().Unix(), memberID)
+	return mapErr(err)
+}
+
+// MarkFamilyRecoveryUndone は取り消しの時刻を記録する(復旧された時刻は残す)。
+func (q *Queries) MarkFamilyRecoveryUndone(ctx context.Context, memberID string) error {
+	_, err := q.x.ExecContext(ctx, `UPDATE member SET family_recovery_undone_at = ? WHERE id = ?`, q.clock.Now().Unix(), memberID)
+	return mapErr(err)
 }
 
 // SweepRecoveryRequests は家族リカバリーの掃除(定期の削除ジョブと、要求の開始の直前に呼ぶ)。

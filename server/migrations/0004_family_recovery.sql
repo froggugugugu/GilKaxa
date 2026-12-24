@@ -86,3 +86,10 @@ CREATE TABLE recovery_undo (
   recovery_wrap      BLOB    NOT NULL,
   recovery_auth_pk   BLOB    NOT NULL
 ) STRICT;
+
+-- 家族リカバリーで復旧された時刻と、その復旧が取り消された時刻(レビューの指摘。どちらも無ければ NULL)。
+-- 本人のほかの端末への知らせ(同期の family_recovered_at / family_recovery_undone_at)の元。
+-- 要求の行(recovery_request)は 90 日で消すので、そこからは読まない。
+--  - 完了で family_recovered_at を入れ、family_recovery_undone_at を NULL に戻す。取り消しで family_recovery_undone_at を入れる。
+ALTER TABLE member ADD COLUMN family_recovered_at INTEGER;
+ALTER TABLE member ADD COLUMN family_recovery_undone_at INTEGER;

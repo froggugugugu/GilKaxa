@@ -123,6 +123,8 @@ func frNew(t *testing.T) *frEnv {
 	if e.ephemera, err = ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{92}, 32)); err != nil {
 		t.Fatal(err)
 	}
+	// 設定と要求の開始には、本人と承認者が名簿に active で載っていることが要る。4 人とも載せた名簿(版 1)を置く
+	t121Want(t, e.do("admin", "PUT", "/v1/admin/roster", t121RosterOf(t, st, 1, 7, frAdmin, frPrincipal, frApprover, frOther)), 200, "", "名簿の登録")
 	return e
 }
 
@@ -691,7 +693,7 @@ func TestFamilyRecoveryExpiry(t *testing.T) {
 	})
 	disable := func(e *frEnv, member string, remaining ...string) {
 		t.Helper()
-		body := fmt.Sprintf(`{"roster":%s}`, t121RosterOf(t, e.st, 1, 1, append(remaining, member+":disabled")...))
+		body := fmt.Sprintf(`{"roster":%s}`, t121RosterOf(t, e.st, 2, 1, append(remaining, member+":disabled")...))
 		t121Want(t, e.do("admin", "POST", "/v1/admin/members/"+member+"/disable", body), 200, "", "家族の削除")
 	}
 	t.Run("承認者が家族から外れる", func(t *testing.T) {

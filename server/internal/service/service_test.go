@@ -727,8 +727,8 @@ func TestSharedVaultAccess(t *testing.T) {
 	if removed != 1 || len(page.Changes) != 1 {
 		t.Fatalf("外された人の同期 = %+v", page.Changes)
 	}
-	if ws, _ := st.R.ListKeyWraps(ctx, thirdID, ""); len(ws) != 0 {
-		t.Fatalf("外された人宛ての包みが残っている: %d", len(ws))
+	if ws, err := st.R.ListKeyWraps(ctx, thirdID, ""); err != nil || len(ws) != 0 {
+		t.Fatalf("外された人宛ての包みが残っている: %d %v", len(ws), err)
 	}
 	if _, _, err := vaults.CurrentItems(ctx, third, sharedVaultID, "", 10); !errors.Is(err, ErrVaultNotMember) {
 		t.Fatalf("外された後の一覧: %v", err)
@@ -784,8 +784,8 @@ func TestDisableMemberService(t *testing.T) {
 	if v.OwnerMember != nil || !v.RotationPending {
 		t.Fatalf("持ち主だった保管庫 = %+v", v)
 	}
-	if ws, _ := st.R.ListKeyWraps(ctx, memID, ""); len(ws) != 0 {
-		t.Fatalf("削除した人宛ての包みが残っている: %d", len(ws))
+	if ws, err := st.R.ListKeyWraps(ctx, memID, ""); err != nil || len(ws) != 0 {
+		t.Fatalf("削除した人宛ての包みが残っている: %d %v", len(ws), err)
 	}
 	// 管理者は持ち主を指名できるが、自分が居ない保管庫の中身は取れない
 	ol, err := vaults.Ownerless(ctx, admin)
@@ -824,5 +824,67 @@ func TestCreateVaultRechecksStatusInTransaction(t *testing.T) {
 	}
 	if _, err := vaults.PutMember(ctx, mem, sharedVaultID, adminID, "viewer", nil); err == nil {
 		t.Fatal("削除済みの人の操作が通った")
+	}
+}
+
+// レビューの指摘 B5・B6: 家族リカバリーの設定は、取引の中で読み直した本人の状態と、名簿で確かめる。
+func TestReviewPutConfigRechecksInTransaction(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	_, mem := seed(t, st, "editor")
+	fr := NewFamilyRecoveryService(st, testClock())
+	in := FamilyConfigInput{Version: 1, ApproverID: adminID, ShareSrvEnc: []byte{1}, ApproverShare: []byte{2},
+		FamilyWrap: bytes.Repeat([]byte{3}, familyWrapMemberLen), FamilyAuthPK: bytes.Repeat([]byte{4}, 32)}
+	ok := func(store.Member) bool { return true }
+	// 名簿がまだ無い: 設定できない(新しい端末が名簿で確かめられない設定を作らせない)
+	if _, err := fr.PutConfig(ctx, mem, in, ok); !errors.Is(err, ErrNotInRoster) {
+		t.Fatalf("名簿なし: %v", err)
+	}
+	// 認証の後に家族から削除された(渡された actor は active のまま)
+	if err := st.Update(ctx, func(q *store.Queries) error { return q.SetMemberStatus(ctx, memID, "disabled") }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fr.PutConfig(ctx, mem, in, ok); !errors.Is(err, ErrMemberNotApproved) {
+		t.Fatalf("取引の中の状態を見ていない: %v", err)
+	}
+	if _, err := st.R.GetRecoveryConfig(ctx, memID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("削除された人の設定が残った: %v", err)
+	}
+}
+
+// レビューの指摘 B7: メンバーが 1 人も残っていない「持ち主なし」の保管庫は、指名できる人が居ないので一覧に出さない(データは残す)。
+func TestReviewOwnerlessSkipsVaultWithoutMembers(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	admin, mem := seed(t, st, "editor")
+	ms, vaults := NewMemberService(st, testClock()), NewVaultService(st, testClock())
+	before, err := vaults.Ownerless(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaults.Create(ctx, mem, sharedVaultID, []byte{1}, wrap109(1)); err != nil {
+		t.Fatal(err)
+	}
+	rosterMembers := []RosterMember{{MemberID: adminID, PersonalPK: "AQ==", DisplayName: "a", Status: "active"},
+		{MemberID: memID, PersonalPK: "AQ==", DisplayName: "m", Status: "disabled"}}
+	sort.Slice(rosterMembers, func(i, j int) bool { return rosterMembers[i].MemberID < rosterMembers[j].MemberID })
+	if _, err := ms.Disable(ctx, admin, memID, RosterInput{Version: 1, Sig: bytes.Repeat([]byte{1}, 64), Members: rosterMembers}, "dev-admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := st.R.GetVault(ctx, sharedVaultID)
+	if err != nil || v.OwnerMember != nil {
+		t.Fatalf("保管庫は持ち主なしで残る(消さない): %+v %v", v, err)
+	}
+	if ms, err := st.R.ListMemberships(ctx, sharedVaultID); err != nil || len(ms) != 0 {
+		t.Fatalf("前提: メンバーは 0 人 = %+v %v", ms, err)
+	}
+	after, err := vaults.Ownerless(ctx, admin)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("持ち主なしの一覧 = %+v %v(前は %d 件)", after, err, len(before))
+	}
+	for _, o := range after {
+		if o.VaultID == sharedVaultID || len(o.MemberIDs) == 0 {
+			t.Fatalf("メンバーの居ない保管庫が一覧に出た: %+v", o)
+		}
 	}
 }

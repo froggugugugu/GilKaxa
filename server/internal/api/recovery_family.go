@@ -569,6 +569,8 @@ func (h *familyHandler) fail(w http.ResponseWriter, what string, err error) {
 		WriteError(w, http.StatusNotFound, "not_found", "not found")
 	case errors.Is(err, service.ErrMemberNotActive):
 		WriteError(w, http.StatusConflict, "member_not_active", "member is not active")
+	case errors.Is(err, service.ErrNotInRoster):
+		WriteError(w, http.StatusConflict, "not_in_roster", "the member and the approver must be active in the roster")
 	case errors.Is(err, service.ErrRecoveryRequestExists):
 		WriteError(w, http.StatusConflict, "recovery_request_exists", "a recovery request already exists")
 	case errors.Is(err, service.ErrRecoveryRequestClosed):

@@ -41,8 +41,9 @@ func mkMember(id, role string) Member {
 
 // 付録 C どおりの列(主キー位置つき)。
 var wantTables = map[string][]string{
-	"meta":           {"id*1", "schema_version", "server_id", "proto_version", "age_recipient", "restore_id", "restore_epoch", "restore_base_id", "restore_head_seq", "restored_at"},
-	"member":         {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status"},
+	"meta": {"id*1", "schema_version", "server_id", "proto_version", "age_recipient", "restore_id", "restore_epoch", "restore_base_id", "restore_head_seq", "restored_at"},
+	"member": {"id*1", "display_name", "role", "personal_pk", "account_auth_pk", "kdf_salt", "kdf_params", "e_wrap_personal_sk", "approval_sig", "admin_sign_wrap", "recovery_wrap", "recovery_auth_pk", "created_at", "status",
+		"family_recovered_at", "family_recovery_undone_at"}, // 末尾の 2 つは 0004(家族リカバリー)
 	"device":         {"id*1", "member_id", "sign_pk", "name", "status", "last_seen", "created_at", "revoked_at"},
 	"invite":         {"token_hash*1", "role", "created_by", "expires_at", "used_at"},
 	"vault":          {"id*1", "kind", "meta_blob", "created_at", "owner_member", "key_generation", "rotation_pending"},

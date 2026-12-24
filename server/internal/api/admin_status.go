@@ -36,7 +36,8 @@ func AdminStatusModule(svc *service.DeviceService, a *auth.Authenticator) Module
 			}
 			var familyRecovery any
 			if st.LastFamilyRecovery != nil {
-				familyRecovery = map[string]any{"member_id": st.LastFamilyRecovery.MemberID, "device_id": st.LastFamilyRecovery.DeviceID, "ts": st.LastFamilyRecovery.TS}
+				familyRecovery = map[string]any{"member_id": st.LastFamilyRecovery.MemberID, "device_id": st.LastFamilyRecovery.DeviceID,
+					"ts": st.LastFamilyRecovery.TS, "undone_at": st.LastFamilyRecovery.UndoneAt}
 			}
 			requests := make([]recoveryRequestJSON, 0, len(st.RecoveryRequests))
 			for _, rr := range st.RecoveryRequests {

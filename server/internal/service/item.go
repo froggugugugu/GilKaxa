@@ -55,15 +55,16 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 		if err != nil {
 			return err
 		}
-		if role == "viewer" {
-			return ErrViewerCannotWrite
-		}
 		vault, err := q.GetVault(ctx, vaultID)
 		if err != nil {
 			return err
 		}
+		// 規約バージョン 1 の端末には共有の保管庫を見せない(役割より先に判定する。見るだけの人にも not_member)
 		if s.sharedHidden(vault) {
 			return ErrVaultNotMember
+		}
+		if role == "viewer" {
+			return ErrViewerCannotWrite
 		}
 		if m.Status != "active" {
 			return ErrMemberNotApproved
@@ -117,19 +118,25 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 
 // Versions はアイテムの全版を version 降順で返す。保管庫のメンバー(editor / viewer)なら読める。
 func (s *ItemService) Versions(ctx context.Context, m store.Member, vaultID, itemID string) ([]store.ItemVersion, error) {
-	if _, err := memberRole(ctx, s.st.R, vaultID, m.ID); err != nil {
-		return nil, err
-	}
-	if s.proto < ProtoSharing {
-		v, err := s.st.R.GetVault(ctx, vaultID)
-		if err != nil {
-			return nil, err
+	var vs []store.ItemVersion
+	// 権限と版を、1 つの読み取り取引で同じ時点から読む
+	err := s.st.View(ctx, func(q *store.Queries) error {
+		if _, err := memberRole(ctx, q, vaultID, m.ID); err != nil {
+			return err
 		}
-		if s.sharedHidden(v) {
-			return nil, ErrVaultNotMember
+		if s.proto < ProtoSharing {
+			v, err := q.GetVault(ctx, vaultID)
+			if err != nil {
+				return err
+			}
+			if s.sharedHidden(v) {
+				return ErrVaultNotMember
+			}
 		}
-	}
-	vs, err := s.st.R.ListItemVersions(ctx, vaultID, itemID)
+		var err error
+		vs, err = q.ListItemVersions(ctx, vaultID, itemID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
