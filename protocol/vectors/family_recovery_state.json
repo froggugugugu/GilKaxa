@@ -1,0 +1,594 @@
+{
+  "format_version": 1,
+  "kind": "family_recovery_state",
+  "description": "家族リカバリーの要求の状態(ADR-004 改訂 判断 4)。48 時間より前は断片を渡さない・停止の後は渡さない・7 日で失効・同じ本人への要求は同時に 1 件。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 時刻は Unix 秒(サーバーの時計)。保存する状態は `waiting` / `collected` / `cancelled` / `completed` / `expired`。表示・判定に使う状態 `effective_state` は、保存された状態と時刻から決める: 終わった状態(`cancelled` / `completed` / `expired`)はそのまま、`now >= requested_at + 172800 + 604800` なら `expired`、`collected` はそのまま、`now >= requested_at + 172800` なら `ready`、それ以外は `waiting`。`collect` と `complete` は `ready` / `collected` のときだけ通る(失敗は外から区別できない: collect は 404 `recovery_not_available`、complete は 401 `bad_signature`)。`cancel` は `waiting` / `ready` / `collected` / `cancelled`(冪等)で通り、それ以外は 409 `recovery_request_closed`。`start` は、同じ本人の既存の要求がこの状態のときに新しい要求を始められるか(`waiting` / `ready` / `collected` なら 409 `recovery_request_exists`)。",
+  "source": [
+    "docs/adr/ADR_004_family-recovery.md 改訂 判断 4",
+    "protocol/openapi.yaml /v1/recovery/requests"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "collect-just-started",
+      "mode": "transition",
+      "description": "承認の直後は渡さない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800000000,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-one-second-early",
+      "mode": "transition",
+      "description": "48 時間の 1 秒前は渡さない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172799,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-at-48h",
+      "mode": "transition",
+      "description": "ちょうど 48 時間で渡す",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172800,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "collected"
+      }
+    },
+    {
+      "id": "collect-after-48h",
+      "mode": "transition",
+      "description": "48 時間を過ぎたら渡す",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800176400,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "collected"
+      }
+    },
+    {
+      "id": "collect-again",
+      "mode": "transition",
+      "description": "受け取り済みでも、失効までは何度でも受け取れる(通信の失敗のやり直し)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800180000,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "collected",
+        "allowed": true,
+        "next_state": "collected"
+      }
+    },
+    {
+      "id": "collect-last-second",
+      "mode": "transition",
+      "description": "失効の 1 秒前",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800777599,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "collected"
+      }
+    },
+    {
+      "id": "collect-expired",
+      "mode": "transition",
+      "description": "待機が明けてから 7 日で失効する",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-expired-after-collected",
+      "mode": "transition",
+      "description": "受け取り済みでも 7 日で失効する(完了できなくなる)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": false,
+        "next_state": "collected",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-cancelled",
+      "mode": "transition",
+      "description": "停止した要求は、48 時間を過ぎても渡さない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "allowed": false,
+        "next_state": "cancelled",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-cancelled-early",
+      "mode": "transition",
+      "description": "停止した要求(48 時間より前)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800000100,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "allowed": false,
+        "next_state": "cancelled",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-completed",
+      "mode": "transition",
+      "description": "完了した要求は 2 度と渡さない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "completed",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "completed",
+        "allowed": false,
+        "next_state": "completed",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "collect-clock-backwards",
+      "mode": "transition",
+      "description": "時計が承認より前に戻っても渡さない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1799996400,
+        "action": "collect"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_not_available"
+      }
+    },
+    {
+      "id": "cancel-waiting",
+      "mode": "transition",
+      "description": "待機中に止める(本人か承認者)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800003600,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": true,
+        "next_state": "cancelled"
+      }
+    },
+    {
+      "id": "cancel-ready",
+      "mode": "transition",
+      "description": "48 時間を過ぎていても、受け取られる前なら止められる",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "cancelled"
+      }
+    },
+    {
+      "id": "cancel-collected",
+      "mode": "transition",
+      "description": "受け取られた後でも止められる(完了 = 資格情報の置き換えを止める。断片は渡ってしまっている)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "collected",
+        "allowed": true,
+        "next_state": "cancelled"
+      }
+    },
+    {
+      "id": "cancel-twice",
+      "mode": "transition",
+      "description": "停止済みをもう一度止めても成功(冪等)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800003600,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "allowed": true,
+        "next_state": "cancelled"
+      }
+    },
+    {
+      "id": "cancel-completed",
+      "mode": "transition",
+      "description": "完了した要求は止められない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "completed",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "completed",
+        "allowed": false,
+        "next_state": "completed",
+        "error": "recovery_request_closed"
+      }
+    },
+    {
+      "id": "cancel-expired",
+      "mode": "transition",
+      "description": "失効した要求は止められない(すでに使えない)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800777605,
+        "action": "cancel"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_request_closed"
+      }
+    },
+    {
+      "id": "complete-early",
+      "mode": "transition",
+      "description": "48 時間より前の完了は拒む(署名が正しくても)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172799,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "bad_signature"
+      }
+    },
+    {
+      "id": "complete-ready",
+      "mode": "transition",
+      "description": "48 時間を過ぎていれば完了できる",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172800,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "completed"
+      }
+    },
+    {
+      "id": "complete-collected",
+      "mode": "transition",
+      "description": "受け取り済みからの完了",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800172860,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "collected",
+        "allowed": true,
+        "next_state": "completed"
+      }
+    },
+    {
+      "id": "complete-cancelled",
+      "mode": "transition",
+      "description": "停止した要求は完了できない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800172860,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "allowed": false,
+        "next_state": "cancelled",
+        "error": "bad_signature"
+      }
+    },
+    {
+      "id": "complete-twice",
+      "mode": "transition",
+      "description": "完了は 1 度だけ",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "completed",
+        "requested_at": 1800000000,
+        "now": 1800172860,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "completed",
+        "allowed": false,
+        "next_state": "completed",
+        "error": "bad_signature"
+      }
+    },
+    {
+      "id": "complete-expired",
+      "mode": "transition",
+      "description": "失効した要求は完了できない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "complete"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": false,
+        "next_state": "collected",
+        "error": "bad_signature"
+      }
+    },
+    {
+      "id": "start-while-waiting",
+      "mode": "transition",
+      "description": "待機中の要求がある本人には、新しい要求を始められない(同時に 1 件)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800003600,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_request_exists"
+      }
+    },
+    {
+      "id": "start-while-ready",
+      "mode": "transition",
+      "description": "受け取り待ちのあいだも始められない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": false,
+        "next_state": "waiting",
+        "error": "recovery_request_exists"
+      }
+    },
+    {
+      "id": "start-while-collected",
+      "mode": "transition",
+      "description": "受け取り済み(完了前)のあいだも始められない",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "collected",
+        "requested_at": 1800000000,
+        "now": 1800172810,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "collected",
+        "allowed": false,
+        "next_state": "collected",
+        "error": "recovery_request_exists"
+      }
+    },
+    {
+      "id": "start-after-cancel",
+      "mode": "transition",
+      "description": "停止の後は始められる",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "cancelled",
+        "requested_at": 1800000000,
+        "now": 1800003600,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "cancelled",
+        "allowed": true,
+        "next_state": "cancelled"
+      }
+    },
+    {
+      "id": "start-after-expiry",
+      "mode": "transition",
+      "description": "失効の後は始められる",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": true,
+        "next_state": "waiting"
+      }
+    },
+    {
+      "id": "start-after-complete",
+      "mode": "transition",
+      "description": "完了の後は始められる(完了で設定が消えるので、設定し直してから)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "completed",
+        "requested_at": 1800000000,
+        "now": 1800172860,
+        "action": "start"
+      },
+      "expected": {
+        "effective_state": "completed",
+        "allowed": true,
+        "next_state": "completed"
+      }
+    },
+    {
+      "id": "view-waiting",
+      "mode": "transition",
+      "description": "表示: 待機中",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800003600,
+        "action": "view"
+      },
+      "expected": {
+        "effective_state": "waiting",
+        "allowed": true,
+        "next_state": "waiting"
+      }
+    },
+    {
+      "id": "view-ready",
+      "mode": "transition",
+      "description": "表示: 受け取れる(保存された状態は waiting のまま。時刻から決まる)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800172800,
+        "action": "view"
+      },
+      "expected": {
+        "effective_state": "ready",
+        "allowed": true,
+        "next_state": "waiting"
+      }
+    },
+    {
+      "id": "view-expired",
+      "mode": "transition",
+      "description": "表示: 失効(保存された状態は waiting のまま。時刻から決まる)",
+      "source": "ADR-004 改訂 判断 4(48 時間は承認の時刻から。サーバーの時計。待機が明けてから 7 日で失効)",
+      "input": {
+        "stored_state": "waiting",
+        "requested_at": 1800000000,
+        "now": 1800777600,
+        "action": "view"
+      },
+      "expected": {
+        "effective_state": "expired",
+        "allowed": true,
+        "next_state": "waiting"
+      }
+    }
+  ]
+}

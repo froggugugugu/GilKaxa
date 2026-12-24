@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "format_version": { "const": 1 },
-    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "approve_signature", "restore_declaration", "restore_acceptance", "totp", "passkey", "vault_key_wrap_v2", "member_roster", "key_rotation"] },
+    "kind": { "enum": ["request_signature", "enroll_signature", "e_wrap", "admin_sign_wrap", "recovery_wrap", "recover_signature", "credentials_change", "auth_challenge", "item_aead", "seal", "version_sequence", "rollback_detection", "proto_negotiation", "approve_signature", "restore_declaration", "restore_acceptance", "totp", "passkey", "vault_key_wrap_v2", "member_roster", "key_rotation", "family_recovery_wrap", "family_recovery_share", "family_recovery_complete", "family_recovery_state"] },
     "description": { "type": "string", "minLength": 1 },
     "encoding": { "type": "string", "minLength": 1 },
     "source": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
@@ -41,7 +41,11 @@
     { "if": { "properties": { "kind": { "const": "passkey" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/passkey" } } } } },
     { "if": { "properties": { "kind": { "const": "vault_key_wrap_v2" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/vault_key_wrap_v2" } } } } },
     { "if": { "properties": { "kind": { "const": "member_roster" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/member_roster" } } } } },
-    { "if": { "properties": { "kind": { "const": "key_rotation" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/key_rotation" } } } } }
+    { "if": { "properties": { "kind": { "const": "key_rotation" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/key_rotation" } } } } },
+    { "if": { "properties": { "kind": { "const": "family_recovery_wrap" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/family_recovery_wrap" } } } } },
+    { "if": { "properties": { "kind": { "const": "family_recovery_share" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/family_recovery_share" } } } } },
+    { "if": { "properties": { "kind": { "const": "family_recovery_complete" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/family_recovery_complete" } } } } },
+    { "if": { "properties": { "kind": { "const": "family_recovery_state" } } }, "then": { "properties": { "vectors": { "items": { "$ref": "#/$defs/family_recovery_state" } } } } }
   ],
   "$defs": {
     "hex": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
@@ -1480,6 +1484,960 @@
                 },
                 "padded_plaintext_hex": {
                   "$ref": "#/$defs/hex"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "family_recovery_wrap": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/vector_base"
+        }
+      ],
+      "required": [
+        "mode"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "derive_and_wrap"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rs_hex",
+                "account_id",
+                "personal_seed_hex",
+                "wrap_nonce_hex"
+              ],
+              "properties": {
+                "rs_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "account_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "personal_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "admin_sign_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "wrap_nonce_hex": {
+                  "$ref": "#/$defs/hex"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rs_master_hex",
+                "k_fr_wrap_hex",
+                "k_fr_auth_seed_hex",
+                "family_auth_pk_hex",
+                "personal_pk_hex",
+                "plaintext_hex",
+                "ad_hex",
+                "family_wrap_hex",
+                "family_wrap_b64",
+                "family_wrap_length"
+              ],
+              "properties": {
+                "rs_master_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "k_fr_wrap_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "k_fr_auth_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "family_auth_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "personal_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "plaintext_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "ad_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "family_wrap_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "family_wrap_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "family_wrap_length": {
+                  "enum": [
+                    72,
+                    104
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "open_fails"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rs_candidate_hex",
+                "key_account_id",
+                "envelope_hex",
+                "ad_account_id",
+                "open_with_ad"
+              ],
+              "properties": {
+                "rs_candidate_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "key_account_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "envelope_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "ad_account_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "open_with_ad": {
+                  "enum": [
+                    "family",
+                    "recovery",
+                    "ewrap",
+                    "admin_sign"
+                  ]
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "opens"
+              ],
+              "properties": {
+                "opens": {
+                  "const": false
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "family_recovery_share": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/vector_base"
+        }
+      ],
+      "required": [
+        "mode"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "split"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rs_hex",
+                "share_srv_hex"
+              ],
+              "properties": {
+                "rs_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "share_srv_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "share_appr_hex",
+                "combined_hex"
+              ],
+              "properties": {
+                "share_appr_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "combined_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "approver_wrap"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sender_seed_hex",
+                "recipient_seed_hex",
+                "member_id",
+                "config_version",
+                "share_appr_hex",
+                "nonce_hex"
+              ],
+              "properties": {
+                "sender_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "recipient_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "config_version": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "share_appr_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "nonce_hex": {
+                  "$ref": "#/$defs/hex"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sender_pk_hex",
+                "recipient_pk_hex",
+                "plaintext_hex",
+                "wrapped_hex",
+                "wrapped_b64",
+                "wrapped_length"
+              ],
+              "properties": {
+                "sender_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "recipient_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "plaintext_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "wrapped_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "wrapped_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "wrapped_length": {
+                  "const": 110
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "approver_wrap_fails"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wrapped_hex",
+                "sender_pk_hex",
+                "recipient_sk_hex",
+                "member_id",
+                "config_version"
+              ],
+              "properties": {
+                "wrapped_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "sender_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "recipient_sk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "config_version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "opens",
+                "reason"
+              ],
+              "properties": {
+                "opens": {
+                  "const": false
+                },
+                "reason": {
+                  "enum": [
+                    "box_open_failed",
+                    "context_mismatch"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "handoff"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sender_seed_hex",
+                "ephemeral_seed_hex",
+                "member_id",
+                "request_id",
+                "share_appr_hex",
+                "nonce_hex"
+              ],
+              "properties": {
+                "sender_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ephemeral_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "share_appr_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "nonce_hex": {
+                  "$ref": "#/$defs/hex"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sender_pk_hex",
+                "ephemeral_pk_hex",
+                "plaintext_hex",
+                "wrapped_hex",
+                "wrapped_b64",
+                "wrapped_length"
+              ],
+              "properties": {
+                "sender_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ephemeral_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "plaintext_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "wrapped_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "wrapped_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "wrapped_length": {
+                  "const": 117
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "handoff_fails"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wrapped_hex",
+                "sender_pk_hex",
+                "ephemeral_sk_hex",
+                "member_id",
+                "request_id"
+              ],
+              "properties": {
+                "wrapped_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "sender_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ephemeral_sk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "opens",
+                "reason"
+              ],
+              "properties": {
+                "opens": {
+                  "const": false
+                },
+                "reason": {
+                  "enum": [
+                    "box_open_failed",
+                    "context_mismatch"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "server_seal"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "share_srv_hex",
+                "ephemeral_seed_hex",
+                "server_ephemeral_sk_hex",
+                "nonce_hex",
+                "member_id",
+                "request_id"
+              ],
+              "properties": {
+                "share_srv_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ephemeral_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "server_ephemeral_sk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "nonce_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ephemeral_pk_hex",
+                "server_ephemeral_pk_hex",
+                "ad_hex",
+                "sealed_hex",
+                "sealed_b64",
+                "sealed_length"
+              ],
+              "properties": {
+                "ephemeral_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "server_ephemeral_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ad_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "sealed_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "sealed_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "sealed_length": {
+                  "const": 104
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "server_seal_fails"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sealed_hex",
+                "ephemeral_pk_hex",
+                "ephemeral_sk_hex",
+                "member_id",
+                "request_id"
+              ],
+              "properties": {
+                "sealed_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "ephemeral_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "ephemeral_sk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "opens"
+              ],
+              "properties": {
+                "opens": {
+                  "const": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "recover"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "ephemeral_seed_hex",
+                "approver_pk_hex",
+                "member_id",
+                "request_id",
+                "server_share_hex",
+                "handoff_share_hex",
+                "family_wrap_hex"
+              ],
+              "properties": {
+                "ephemeral_seed_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "approver_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "server_share_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "handoff_share_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "family_wrap_hex": {
+                  "$ref": "#/$defs/hex"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "share_srv_hex",
+                "share_appr_hex",
+                "rs_hex",
+                "personal_sk_hex"
+              ],
+              "properties": {
+                "share_srv_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "share_appr_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "rs_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "personal_sk_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "family_recovery_complete": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/vector_base"
+        }
+      ],
+      "required": [
+        "mode"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "sign"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "member_id",
+                "request_id",
+                "rs_hex",
+                "device_id",
+                "device_sign_pk_b64",
+                "credentials",
+                "recovery"
+              ],
+              "properties": {
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "rs_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "device_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "device_sign_pk_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "credentials": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kdf_salt_b64",
+                    "kdf_params",
+                    "account_auth_pk_b64",
+                    "e_wrap_personal_sk_b64",
+                    "admin_sign_wrap_b64"
+                  ],
+                  "properties": {
+                    "kdf_salt_b64": {
+                      "$ref": "#/$defs/b64"
+                    },
+                    "kdf_params": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "alg",
+                        "opslimit",
+                        "memlimit"
+                      ],
+                      "properties": {
+                        "alg": {
+                          "const": "argon2id13"
+                        },
+                        "opslimit": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "memlimit": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    "account_auth_pk_b64": {
+                      "$ref": "#/$defs/b64"
+                    },
+                    "e_wrap_personal_sk_b64": {
+                      "$ref": "#/$defs/b64"
+                    },
+                    "admin_sign_wrap_b64": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "recovery": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "recovery_wrap_b64",
+                    "recovery_auth_pk_b64"
+                  ],
+                  "properties": {
+                    "recovery_wrap_b64": {
+                      "$ref": "#/$defs/b64"
+                    },
+                    "recovery_auth_pk_b64": {
+                      "$ref": "#/$defs/b64"
+                    }
+                  }
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "credentials_canonical_utf8",
+                "recovery_canonical_utf8",
+                "credentials_sha256_hex",
+                "recovery_sha256_hex",
+                "message_utf8",
+                "message_hex",
+                "family_auth_pk_hex",
+                "signature_hex",
+                "signature_b64",
+                "signature_verifies"
+              ],
+              "properties": {
+                "credentials_canonical_utf8": {
+                  "type": "string"
+                },
+                "recovery_canonical_utf8": {
+                  "type": "string"
+                },
+                "credentials_sha256_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "recovery_sha256_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "message_utf8": {
+                  "type": "string",
+                  "pattern": "^GKX-FRCOMPLETE-v1\n"
+                },
+                "message_hex": {
+                  "$ref": "#/$defs/hex"
+                },
+                "family_auth_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "signature_hex": {
+                  "$ref": "#/$defs/hex64"
+                },
+                "signature_b64": {
+                  "$ref": "#/$defs/b64"
+                },
+                "signature_verifies": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "mode": {
+              "const": "verification_words"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "server_id",
+                "member_id",
+                "request_id",
+                "ephemeral_pk_hex"
+              ],
+              "properties": {
+                "server_id": {
+                  "$ref": "#/$defs/hex16"
+                },
+                "member_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "request_id": {
+                  "$ref": "#/$defs/uuid"
+                },
+                "ephemeral_pk_hex": {
+                  "$ref": "#/$defs/hex32"
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "digest_hex",
+                "words",
+                "display"
+              ],
+              "properties": {
+                "digest_hex": {
+                  "$ref": "#/$defs/hex32"
+                },
+                "words": {
+                  "type": "array",
+                  "minItems": 10,
+                  "maxItems": 10,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z]{3}$"
+                  }
+                },
+                "display": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "family_recovery_state": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/vector_base"
+        }
+      ],
+      "required": [
+        "mode"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "mode": {
+              "const": "transition"
+            },
+            "input": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "stored_state",
+                "requested_at",
+                "now",
+                "action"
+              ],
+              "properties": {
+                "stored_state": {
+                  "enum": [
+                    "waiting",
+                    "collected",
+                    "cancelled",
+                    "completed",
+                    "expired"
+                  ]
+                },
+                "requested_at": {
+                  "$ref": "#/$defs/uint"
+                },
+                "now": {
+                  "$ref": "#/$defs/uint"
+                },
+                "action": {
+                  "enum": [
+                    "view",
+                    "collect",
+                    "cancel",
+                    "complete",
+                    "start"
+                  ]
+                }
+              }
+            },
+            "expected": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "effective_state",
+                "allowed",
+                "next_state"
+              ],
+              "properties": {
+                "effective_state": {
+                  "enum": [
+                    "waiting",
+                    "ready",
+                    "collected",
+                    "cancelled",
+                    "completed",
+                    "expired"
+                  ]
+                },
+                "allowed": {
+                  "type": "boolean"
+                },
+                "next_state": {
+                  "enum": [
+                    "waiting",
+                    "collected",
+                    "cancelled",
+                    "completed",
+                    "expired"
+                  ]
+                },
+                "error": {
+                  "enum": [
+                    "recovery_not_available",
+                    "bad_signature",
+                    "recovery_request_closed",
+                    "recovery_request_exists"
+                  ]
                 }
               }
             }

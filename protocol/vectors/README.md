@@ -28,6 +28,10 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `vault_key_wrap_v2.json` | 共有の保管庫の鍵の包み(ADR-020)。送り主つき・文脈つきの `crypto_box`(正例 4 + 負例 10: 別の保管庫・別の世代・送り主の偽り・サーバーが作った包み・別の宛先・改ざん・別の接頭辞・文脈なし・M1 の匿名の包み) | Kotlin |
 | `member_roster.json` | メンバーの名簿(ADR-020)。管理者署名の署名対象(正例 5 + 負例 12: 表示名の入れ替え・状態・公開鍵・人数・版・server_id の改ざん、別の鍵、並べ方、別の接頭辞)と、端末の受け入れ判定(9 件) | Kotlin: 署名・検証 |
 | `key_rotation.json` | 保管庫の鍵の世代(ADR-020)。サーバーの書き込みの判定(15 件: 世代の食い違いは 409 `stale_key_generation`。版の食い違いが先)、端末の世代の受け入れ(6 件: 逆行を拒む)、封じ直しの版の扱い(8 件)、世代の違う鍵で開けないこと(正例 2 + 負例 3) | 両側(サーバーは `server_write`) |
+| `family_recovery_wrap.json` | 家族リカバリーの封筒(ADR-004 改訂)。RS からの鍵の導出と `family_wrap`(member 72 / admin 104 バイト。正例 2)、開けないこと(負例 11: 片方の断片だけ・0 の RS・別の RS・別のアカウント・`recovery_wrap` / `E_wrap` / `admin_sign_wrap` の AD の取り違え・改ざん) | Kotlin |
+| `family_recovery_share.json` | 家族リカバリーの断片。XOR の分割と合成(3)、承認者宛ての包み(正例 2 + 負例 7)、一時公開鍵宛ての包み直し(正例 1 + 負例 6)、サーバーの断片の封(正例 1 + 負例 4)、通しの復旧(1) | 両側(サーバーは `server_seal`) |
+| `family_recovery_complete.json` | 家族リカバリーの完了の署名対象(正例 2 + 負例 13: 要求・端末・資格情報・復旧コードのすり替え、片方の断片だけの鍵、別の接頭辞)と、照合の文字列(5 件) | 両側(サーバーは `sign`) |
+| `family_recovery_state.json` | 家族リカバリーの要求の状態(33 件: 48 時間より前は渡さない・停止の後は渡さない・7 日で失効・同時に 1 件) | 両側(サーバーは実際の API でたどる) |
 | `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
 
 ## 形式
@@ -64,6 +68,11 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 - **member_roster(`sign`)**: 署名対象は UTF-8 の行を LF でつないだもの(末尾改行なし): `GKX-ROSTER-v1`、`server_id`、`version`(10 進)、人数(10 進)、続けてメンバーごとに `member_id`、`personal_pk_b64`、`status`、表示名の UTF-8 の Base64 の 4 行。メンバーは `member_id` の昇順に並べ直す(`roster-unsorted-input` は並べ直した結果が同じ署名になることの確認)。`message_utf8` と一致し、`admin_sign_seed_hex` の Ed25519 鍵で署名して `signature_hex` と一致し(正例)、`signature_verifies` どおりに検証が通る / 失敗すること。`member_id` が重複する名簿は受け入れない。
 - **member_roster(`acceptance`)**: 検査の順は `server_id_mismatch`(端末が固定している値と違う)→ `bad_signature` → 版。版が受け入れ済み(`accepted_version`。無ければ 0)より小さければ `reject`(`roster_rollback`)、大きければ `accept`、同じなら署名が同じとき `unchanged`、違うとき `reject`(`roster_version_reused`)。
 - **key_rotation**: `server_write` は権限を通った後のサーバーの判定(存在 → `base_version` → 世代)。`device_generation` は同期で受けた保管庫の世代を端末が受け入れるか。`history` は版の並びから、表示に使う版(封じ直しでない最新の版)と、封じ直しが要るか(最新の版の世代 < 保管庫の世代、かつ削除済みでない)を求める。`open` は `vault_keys_hex[open_key_generation]` で `blob_hex` を開く(AD は item_aead と同じ)。
+- **family_recovery_wrap**: `derive_and_wrap` は `RSm = crypto_generichash(32, msg = "GKX-FR-v1" ‖ account_id, key = RS)`、`K_fr_wrap = crypto_kdf_derive_from_key(RSm, 1, "GKXfrwr1")`、`K_fr_auth = crypto_kdf_derive_from_key(RSm, 2, "GKXfrau1")`(Ed25519 の種。公開鍵が `family_auth_pk`)を求め、平文(個人秘密鍵 32 バイト。管理者は続けて管理者署名鍵の種 32 バイト)を `wrap_nonce_hex` と AD `"GKX-FAMILY-v1" ‖ account_id` で封じて `family_wrap_hex` と一致すること。`open_fails` は `rs_candidate_hex` と `key_account_id` から同じ導出で鍵を作り、`open_with_ad` の接頭辞 ‖ `ad_account_id` を AD にして開き、失敗すること。`neg-family-share-srv-only` / `neg-family-share-appr-only` は「片方の断片を RS とみなしても開かない」ことの確認。
+- **family_recovery_share**: `split` は `share_appr = RS XOR share_srv`。`approver_wrap` は平文 `"GKX-FRSHARE-v1" ‖ 本人のメンバー ID(16B) ‖ 設定の版(u64 ビッグエンディアン) ‖ share_appr`(70 バイト)を `crypto_box_easy(平文, nonce, 承認者の公開鍵, 本人の秘密鍵)` で封じ、`nonce ‖ 箱` が 110 バイト。`handoff` は平文 `"GKX-FRHAND-v1" ‖ 本人のメンバー ID(16B) ‖ 要求 ID(16B) ‖ share_appr`(77 バイト)を承認者の秘密鍵から一時公開鍵宛てに封じ、117 バイト。どちらも開く側は 長さ → `crypto_box_open_easy` → 文脈(接頭辞・ID・版)の順に確かめ、`*_fails` は `reason` どおりに失敗すること。`server_seal` は `epk = crypto_scalarmult_base(server_ephemeral_sk)`、`shared = crypto_scalarmult(server_ephemeral_sk, 一時公開鍵)`、`key = crypto_generichash(32, msg = "GKX-FRSRV-v1" ‖ epk ‖ 一時公開鍵, key = shared)`、`sealed = epk ‖ nonce ‖ XChaCha20-Poly1305(key, nonce, ad = "GKX-FRSRV-v1" ‖ 本人のメンバー ID(16B) ‖ 要求 ID(16B), share_srv)`(104 バイト)。端末は `crypto_scalarmult(一時秘密鍵, epk)` で同じ鍵を作って開く。`recover` は 2 つの包みを開き、XOR で RS を得て `family_wrap` を開く通し。
+- **family_recovery_complete(`sign`)**: 署名対象は UTF-8 の行を LF でつないだもの(末尾改行なし): `GKX-FRCOMPLETE-v1`、`member_id`、`request_id`、`device_id`、`device_sign_pk_b64`、資格情報の canonical の SHA-256(16 進)、復旧コードの canonical の SHA-256(16 進)。canonical は `recover_signature` / `credentials_change` と同じ。`rs_hex` と `member_id` から `K_fr_auth` を導き、`family_auth_pk_hex` と一致し、`signature_verifies` どおりに検証が通る / 失敗すること。
+- **family_recovery_complete(`verification_words`)**: `SHA-256("GKX-FRVERIFY-v1\n" ‖ server_id ‖ "\n" ‖ member_id ‖ "\n" ‖ request_id ‖ "\n" ‖ 一時公開鍵(32 バイトの生値))` の先頭 10 バイトを、公開鍵の指紋と同じ 256 語の表(子音 16 × 語尾 16。添字 = 子音 × 16 + 語尾)で引いた 10 語。
+- **family_recovery_state**: `effective_state` は保存された状態と時刻から決める(終わった状態はそのまま → `now >= requested_at + 172800 + 604800` なら `expired` → `collected` はそのまま → `now >= requested_at + 172800` なら `ready` → それ以外は `waiting`)。`collect` / `complete` は `ready` / `collected` のときだけ通る。`cancel` は進行中と `cancelled`(冪等)で通る。`start` は同じ本人の既存の要求が進行中なら拒む。
 - **proto_negotiation**: `x_gk_proto` がない・非整数・空は 426 `invalid_proto`、`[server_min_proto, server_proto]` 外は 426 `unsupported_proto`、内は 200。
 
 ## 設計に書かれていない形式(【仮定】。変えるときは設計とベクタを同時に更新)
@@ -86,6 +95,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 
 11. **共有の保管庫の鍵の包みと名簿**(ADR-020): 上の `vault_key_wrap_v2` と `member_roster`。包みの中の保管庫 ID は 16 バイトの生値、名簿の中の ID は文字列。名簿の表示名は Base64 にして連結する(改行を含んでも行の数が変わらない)。名簿に入れる状態は `active` / `disabled` で、承認待ちの人は入れない。
 12. **鍵の世代**(ADR-020): 上の `key_rotation`。アイテムの AD に世代は入れない(`item_aead.json` は変えていない。世代の違う鍵で開けない負例は `key_rotation.json` の `open` に置いた。既存のファイルの件数を固定で確かめているテストがあるため)。端末が受け入れた世代より小さい世代を拒む規則(`generation_rollback`)と、表示に使う版(`displayed_version`)は ADR-020 の決定からの具体化で、端末の実装(T122 / T125)で確かめる。
+13. **家族リカバリー**(ADR-004 改訂): 上の `family_recovery_*` の 4 ファイル。AD と鍵の導出に入れるアカウント ID は文字列(`recovery_wrap` と同じ)、包みと封の中の ID は 16 バイトの生値(`vault_key_wrap_v2` と同じ)。サーバーの断片の封は、サーバーが NaCl の box を持たないため(ARCH §3.3)、X25519・BLAKE2b・XChaCha20-Poly1305 から組む(`crypto_box` ではない)。要求 ID を新しい端末が作って QR に入れること、照合の文字列に要求 ID を入れること、包み直しの平文の形、状態の名前(`ready` / `collected`)は ADR-004 改訂の決定からの具体化(ADR の「T126 / T127 での具体化」)。
 
 ## crypto_box_seal を決定論的に作る方法
 

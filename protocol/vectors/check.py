@@ -707,5 +707,187 @@ for v in docs["key_rotation"]["vectors"]:
     if got != e:
         fail(f"{v['id']}: {got} != {e}")
 
+# family_recovery_*(家族リカバリー。ADR-004 改訂)。導出・封筒・包み・署名を libsodium 本体でたどり直す
+def fr_keys(rs, account_id):
+    rsm = gh(b"GKX-FR-v1" + account_id.encode(), 32, rs)
+    return rsm, kdf(rsm, 1, "GKXfrwr1", 32), kdf(rsm, 2, "GKXfrau1", 32)
+
+
+def x25519(sk, pk):
+    out = B(32)
+    return out.raw if S.crypto_scalarmult(out, sk, pk) == 0 else None
+
+
+def xor(a, b):
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def uid(u):
+    return H(u.replace("-", ""))
+
+
+FR_ADS = {"family": b"GKX-FAMILY-v1", "recovery": b"GKX-RECOVERY-v1", "ewrap": b"GKX-EWRAP-v1", "admin_sign": b"GKX-ADMINSIGN-v1"}
+share_only = 0
+for v in docs["family_recovery_wrap"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "derive_and_wrap":
+        rsm, kw, ka = fr_keys(H(i["rs_hex"]), i["account_id"])
+        ppk, psk = box_kp(H(i["personal_seed_hex"]))
+        pt = psk + H(i.get("admin_sign_seed_hex", ""))
+        env = H(e["family_wrap_hex"])
+        ad = FR_ADS["family"] + i["account_id"].encode()
+        if (rsm.hex(), kw.hex(), ka.hex(), ed_pk(ka).hex(), ppk.hex()) != (e["rs_master_hex"], e["k_fr_wrap_hex"], e["k_fr_auth_seed_hex"], e["family_auth_pk_hex"], e["personal_pk_hex"]):
+            fail(f"{v['id']}: 鍵の導出")
+        if aead_open(env[24:], ad, env[:24], kw) != pt or pt.hex() != e["plaintext_hex"] or ad.hex() != e["ad_hex"]:
+            fail(f"{v['id']}: family_wrap が開かない・平文が違う")
+        if env[:24].hex() != i["wrap_nonce_hex"] or len(env) != e["family_wrap_length"] or base64.b64encode(env).decode() != e["family_wrap_b64"]:
+            fail(f"{v['id']}: ノンス・長さ・Base64")
+        if len({kw, ka, rsm, H(i["rs_hex"])}) != 4:
+            fail(f"{v['id']}: 鍵が分かれていない")
+    else:
+        env = H(i["envelope_hex"])
+        kw = fr_keys(H(i["rs_candidate_hex"]), i["key_account_id"])[1]
+        if aead_open(env[24:], FR_ADS[i["open_with_ad"]] + i["ad_account_id"].encode(), env[:24], kw) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+        share_only += "share" in v["id"]
+if share_only < 2:
+    fail("family_recovery_wrap: 片方の断片だけでは開けない負例が足りない")
+
+
+def fr_box_open(w, n, spk, rsk, head):
+    pt = box_open(w[24:], w[:24], spk, rsk) if len(w) == n else None
+    if pt is None:
+        return None, "box_open_failed"
+    return (pt[len(head):], None) if pt.startswith(head) else (None, "context_mismatch")
+
+
+def fr_srv_open(sealed, epk, esk, member_id, request_id):
+    if len(sealed) != 104:
+        return None
+    shared = x25519(esk, sealed[:32])
+    if shared is None:
+        return None
+    key = gh(b"GKX-FRSRV-v1" + sealed[:32] + epk, 32, shared)
+    return aead_open(sealed[56:], b"GKX-FRSRV-v1" + uid(member_id) + uid(request_id), sealed[32:56], key)
+
+
+for v in docs["family_recovery_share"]["vectors"]:
+    i, e, m = v["input"], v["expected"], v["mode"]
+    if m == "split":
+        appr = xor(H(i["rs_hex"]), H(i["share_srv_hex"]))
+        if appr.hex() != e["share_appr_hex"] or xor(appr, H(i["share_srv_hex"])).hex() != e["combined_hex"] or e["combined_hex"] != i["rs_hex"]:
+            fail(f"{v['id']}: XOR の分割・合成")
+    elif m == "approver_wrap":
+        spk, _ = box_kp(H(i["sender_seed_hex"]))
+        rpk, rsk = box_kp(H(i["recipient_seed_hex"]))
+        w = H(e["wrapped_hex"])
+        head = b"GKX-FRSHARE-v1" + uid(i["member_id"]) + i["config_version"].to_bytes(8, "big")
+        got, why = fr_box_open(w, 110, spk, rsk, head)
+        if got is None or got.hex() != i["share_appr_hex"] or (spk.hex(), rpk.hex()) != (e["sender_pk_hex"], e["recipient_pk_hex"]):
+            fail(f"{v['id']}: 承認者宛ての包みが開かない({why})")
+        if w[:24].hex() != i["nonce_hex"] or len(w) != e["wrapped_length"] or base64.b64encode(w).decode() != e["wrapped_b64"] or (head + got).hex() != e["plaintext_hex"]:
+            fail(f"{v['id']}: ノンス・長さ・Base64・平文")
+    elif m == "approver_wrap_fails":
+        head = b"GKX-FRSHARE-v1" + uid(i["member_id"]) + i["config_version"].to_bytes(8, "big")
+        got, why = fr_box_open(H(i["wrapped_hex"]), 110, H(i["sender_pk_hex"]), H(i["recipient_sk_hex"]), head)
+        if got is not None or why != e["reason"]:
+            fail(f"{v['id']}: 開けてはいけない包みの結果が期待と違う({why})")
+    elif m == "handoff":
+        spk, _ = box_kp(H(i["sender_seed_hex"]))
+        epk, esk = box_kp(H(i["ephemeral_seed_hex"]))
+        w = H(e["wrapped_hex"])
+        head = b"GKX-FRHAND-v1" + uid(i["member_id"]) + uid(i["request_id"])
+        got, why = fr_box_open(w, 117, spk, esk, head)
+        if got is None or got.hex() != i["share_appr_hex"] or (spk.hex(), epk.hex()) != (e["sender_pk_hex"], e["ephemeral_pk_hex"]):
+            fail(f"{v['id']}: 包み直しが開かない({why})")
+        if w[:24].hex() != i["nonce_hex"] or len(w) != e["wrapped_length"] or base64.b64encode(w).decode() != e["wrapped_b64"] or (head + got).hex() != e["plaintext_hex"]:
+            fail(f"{v['id']}: ノンス・長さ・Base64・平文")
+    elif m == "handoff_fails":
+        head = b"GKX-FRHAND-v1" + uid(i["member_id"]) + uid(i["request_id"])
+        got, why = fr_box_open(H(i["wrapped_hex"]), 117, H(i["sender_pk_hex"]), H(i["ephemeral_sk_hex"]), head)
+        if got is not None or why != e["reason"]:
+            fail(f"{v['id']}: 開けてはいけない包み直しの結果が期待と違う({why})")
+    elif m == "server_seal":
+        epk, esk = box_kp(H(i["ephemeral_seed_hex"]))
+        sealed = H(e["sealed_hex"])
+        base_pk = B(32)
+        S.crypto_scalarmult_base(base_pk, H(i["server_ephemeral_sk_hex"]))
+        if fr_srv_open(sealed, epk, esk, i["member_id"], i["request_id"]) != H(i["share_srv_hex"]):
+            fail(f"{v['id']}: サーバーの封が開かない")
+        if (epk.hex(), base_pk.raw.hex(), sealed[:32].hex()) != (e["ephemeral_pk_hex"], e["server_ephemeral_pk_hex"], e["server_ephemeral_pk_hex"]):
+            fail(f"{v['id']}: 公開鍵")
+        if sealed[32:56].hex() != i["nonce_hex"] or len(sealed) != e["sealed_length"] or base64.b64encode(sealed).decode() != e["sealed_b64"]:
+            fail(f"{v['id']}: ノンス・長さ・Base64")
+        if (b"GKX-FRSRV-v1" + uid(i["member_id"]) + uid(i["request_id"])).hex() != e["ad_hex"]:
+            fail(f"{v['id']}: AD")
+    elif m == "server_seal_fails":
+        if fr_srv_open(H(i["sealed_hex"]), H(i["ephemeral_pk_hex"]), H(i["ephemeral_sk_hex"]), i["member_id"], i["request_id"]) is not None:
+            fail(f"{v['id']}: 負例が開いてしまった")
+    else:
+        epk, esk = box_kp(H(i["ephemeral_seed_hex"]))
+        srv = fr_srv_open(H(i["server_share_hex"]), epk, esk, i["member_id"], i["request_id"])
+        appr, why = fr_box_open(H(i["handoff_share_hex"]), 117, H(i["approver_pk_hex"]), esk, b"GKX-FRHAND-v1" + uid(i["member_id"]) + uid(i["request_id"]))
+        if srv is None or appr is None:
+            fail(f"{v['id']}: 断片が開かない({why})")
+            continue
+        rs = xor(srv, appr)
+        env = H(i["family_wrap_hex"])
+        ad = FR_ADS["family"] + i["member_id"].encode()
+        psk = aead_open(env[24:], ad, env[:24], fr_keys(rs, i["member_id"])[1])
+        if (srv.hex(), appr.hex(), rs.hex()) != (e["share_srv_hex"], e["share_appr_hex"], e["rs_hex"]) or psk is None or psk.hex() != e["personal_sk_hex"]:
+            fail(f"{v['id']}: 通しの復旧")
+        for one in (srv, appr):  # 片方の断片だけでは開けない
+            if aead_open(env[24:], ad, env[:24], fr_keys(one, i["member_id"])[1]) is not None:
+                fail(f"{v['id']}: 片方の断片だけで開いてしまった")
+
+FP_WORDS = [o + r for o in "b d f g h k l m n p r s t v w z".split() for r in "an el in ob um ar ek il or us ay ow ep ib ot ak".split()]
+for v in docs["family_recovery_complete"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "sign":
+        c, r = i["credentials"], i["recovery"]
+        p = c["kdf_params"]
+        cc = "\n".join([c["kdf_salt_b64"], f"{p['alg']}:{p['opslimit']}:{p['memlimit']}", c["account_auth_pk_b64"], c["e_wrap_personal_sk_b64"], c["admin_sign_wrap_b64"] or ""])
+        rc = r["recovery_wrap_b64"] + "\n" + r["recovery_auth_pk_b64"]
+        msg = "\n".join(["GKX-FRCOMPLETE-v1", i["member_id"], i["request_id"], i["device_id"], i["device_sign_pk_b64"],
+                         hashlib.sha256(cc.encode()).hexdigest(), hashlib.sha256(rc.encode()).hexdigest()])
+        pk = ed_pk(fr_keys(H(i["rs_hex"]), i["member_id"])[2])
+        if (cc, rc, msg, msg.encode().hex(), pk.hex()) != (e["credentials_canonical_utf8"], e["recovery_canonical_utf8"], e["message_utf8"], e["message_hex"], e["family_auth_pk_hex"]):
+            fail(f"{v['id']}: 署名対象または公開鍵の不一致")
+        if sign_verify(H(e["signature_hex"]), msg.encode(), pk) != e["signature_verifies"]:
+            fail(f"{v['id']}: 署名検証の結果が期待と違う")
+        if base64.b64encode(H(e["signature_hex"])).decode() != e["signature_b64"]:
+            fail(f"{v['id']}: signature_b64")
+    else:
+        d = hashlib.sha256(f"GKX-FRVERIFY-v1\n{i['server_id']}\n{i['member_id']}\n{i['request_id']}\n".encode() + H(i["ephemeral_pk_hex"])).digest()
+        words = [FP_WORDS[b] for b in d[:10]]
+        if d.hex() != e["digest_hex"] or words != e["words"] or " ".join(words) != e["display"]:
+            fail(f"{v['id']}: 照合の文字列")
+if len(set(FP_WORDS)) != 256:
+    fail("照合の文字列の単語表が 256 語でない")
+
+for v in docs["family_recovery_state"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    st, age = i["stored_state"], i["now"] - i["requested_at"]
+    eff = st
+    if st in ("waiting", "collected"):
+        if age >= 172800 + 604800:
+            eff = "expired"
+        elif st == "waiting" and age >= 172800:
+            eff = "ready"
+    live = eff in ("waiting", "ready", "collected")
+    table = {
+        "view": (True, st, None),
+        "collect": (eff in ("ready", "collected"), "collected", "recovery_not_available"),
+        "complete": (eff in ("ready", "collected"), "completed", "bad_signature"),
+        "cancel": (live or eff == "cancelled", "cancelled", "recovery_request_closed"),
+        "start": (not live, st, "recovery_request_exists"),
+    }
+    ok, nxt, err = table[i["action"]]
+    got = {"effective_state": eff, "allowed": ok, "next_state": nxt if ok else st}
+    if not ok:
+        got["error"] = err
+    if got != e:
+        fail(f"{v['id']}: {got} != {e}")
+
 print("FAILED" if errors else "ALL OK", len(errors))
 sys.exit(1 if errors else 0)
