@@ -150,7 +150,15 @@ var known = map[string]bool{
 
 // Load は environ("KEY=VALUE" の一覧。os.Environ() の形式)から設定を作る。
 // 検出した問題はすべてまとめて返す。エラー文に値は含めない(秘密の混入を避ける)。
-func Load(environ []string) (Config, error) {
+func Load(environ []string) (Config, error) { return LoadAllowing(environ) }
+
+// LoadAllowing は Load と同じだが、extra に挙げた名前の変数を「未知の環境変数」として扱わない(値は読まない)。
+// テスト用ビルド(ビルドタグ gkxtest)が、自分の口を有効にする変数を通すためだけに使う。配布するビルドは extra を渡さない。
+func LoadAllowing(environ []string, extra ...string) (Config, error) {
+	allowed := map[string]bool{}
+	for _, k := range extra {
+		allowed[k] = true
+	}
 	env := map[string]string{}
 	for _, kv := range environ {
 		k, v, ok := strings.Cut(kv, "=")
@@ -162,7 +170,7 @@ func Load(environ []string) (Config, error) {
 	var errs []error
 	var unknown []string
 	for k := range env {
-		if strings.HasPrefix(k, prefix) && !known[k] {
+		if strings.HasPrefix(k, prefix) && !known[k] && !allowed[k] {
 			unknown = append(unknown, k)
 		}
 	}

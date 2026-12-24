@@ -91,13 +91,14 @@ func runWithOptions(ctx context.Context, environ []string, logw, stdout io.Write
 		clock = store.SystemClock
 	}
 	// 1. 設定の読み込み
-	cfg, err := config.Load(environ)
+	// testHookEnvKeys は通常のビルドでは空(テスト用の変数は「未知の環境変数」として起動を拒む)
+	cfg, err := config.LoadAllowing(environ, testHookEnvKeys...)
 	if err != nil {
 		return fmt.Errorf("設定エラー:\n%w", err)
 	}
 	log := ops.NewLogger(logw, cfg.LogLevel)
 	// テスト用ビルド(ビルドタグ gkxtest)だけ、時計を進める口が付く。通常のビルドでは何も変えない(testhooks.go)。
-	clock, testModules := testHooks(clock, log)
+	clock, testModules := testHooks(clock, log, environ)
 	log.Info("設定を読み込みました", "config", cfg)
 
 	// 2. SQLite を開きマイグレーション適用(T11)、meta(server_id)の用意

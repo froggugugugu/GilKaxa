@@ -21,9 +21,17 @@ func (*fixedClock) Now() time.Time { return time.Unix(1_800_000_000, 0) }
 func TestNoTestHooksInDefaultBuild(t *testing.T) {
 	t.Setenv("GILKAXA_TEST_CLOCK", "1")
 	base := &fixedClock{}
-	clock, mods := testHooks(base, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if clock != store.Clock(base) || len(mods) != 0 {
+	clock, mods := testHooks(base, slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"GILKAXA_TEST_CLOCK=1"})
+	if clock != store.Clock(base) || len(mods) != 0 || len(testHookEnvKeys) != 0 {
 		t.Fatalf("通常のビルドにテスト用の口が入っている: modules = %d", len(mods))
+	}
+}
+
+// 通常のビルドは、GILKAXA_TEST_CLOCK を未知の環境変数として起動を拒む(実際の入口 run を通して確かめる)。
+func TestDefaultBuildRefusesTestClockEnv(t *testing.T) {
+	err := runMustFail(t, "未知の環境変数 GILKAXA_TEST_CLOCK", "GILKAXA_TEST_CLOCK=1")
+	if err == nil {
+		t.Fatal("起動してしまった")
 	}
 }
 

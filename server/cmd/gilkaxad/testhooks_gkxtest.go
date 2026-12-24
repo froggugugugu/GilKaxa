@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -39,8 +39,12 @@ func (c *offsetClock) Now() time.Time {
 	return c.base.Now().Add(time.Duration(c.offset.Load()) * time.Second)
 }
 
-func testHooks(clock store.Clock, log *slog.Logger) (store.Clock, []api.Module) {
-	if os.Getenv(testClockEnv) != "1" {
+// testHookEnvKeys は、設定の読み込み(config.LoadAllowing)で通す変数。テスト用ビルドだけが持つ。
+var testHookEnvKeys = []string{testClockEnv}
+
+// testHooks は environ(run に渡された環境変数。プロセスの環境を直接は見ない)に GILKAXA_TEST_CLOCK=1 があるときだけ口を付ける。
+func testHooks(clock store.Clock, log *slog.Logger, environ []string) (store.Clock, []api.Module) {
+	if !slices.Contains(environ, testClockEnv+"=1") {
 		return clock, nil
 	}
 	log.Warn("テスト用ビルド: 時計を進める口が有効です(本番で使ってはいけません)", "path", testClockPath)
