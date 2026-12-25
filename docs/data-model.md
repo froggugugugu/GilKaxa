@@ -1,6 +1,6 @@
 # データモデル
 
-列の詳細は各定義を正とする。サーバーは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`)、ローカル DB は `shared/storage/src/commonMain/sqldelight/gkx/storage/db/Storage.sq`。ここには表の一覧、主キー、制約の要点だけを書く。
+列の詳細は各定義を正とする。サーバーは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`、`0005_retention_undo_stack.sql`)、ローカル DB は `shared/storage/src/commonMain/sqldelight/gkx/storage/db/Storage.sq`。ここには表の一覧、主キー、制約の要点だけを書く。
 
 ## サーバー(SQLite、`server/migrations/`)
 
@@ -16,14 +16,14 @@
 | `vault` | `id` | 保管庫。`0003` で `owner_member`(持ち主。NULL = 持ち主が家族から外れ、管理者がまだ指名していない)・`key_generation`(鍵の今の世代の正)・`rotation_pending`(メンバーが外れた後、まだ鍵を作り直していない)を追加 |
 | `membership` | `(vault_id, member_id)` | 保管庫のメンバーと権限 |
 | `vault_key_wrap` | `(vault_id, member_id, key_generation)` | 世代ごとの保管庫鍵の包み。`0003` の `wrapped_by` が NULL = M1 の匿名の包み(個人の保管庫)、値あり = 送り主つきの包み(共有。サーバーは中身も送り主も検証しない) |
-| `item_version` | `(vault_id, item_id, version)` | 全版を保持(履歴)。`seq` は一意インデックス `item_version_seq`。`0003` で `key_generation`(封じた鍵の世代)と `resealed`(内容を変えず新しい世代で封じ直しただけの版)を追加。どちらも平文の番号で AD には入れない |
+| `item_version` | `(vault_id, item_id, version)` | 版の履歴。`seq` は一意インデックス `item_version_seq`。`0003` で `key_generation`(封じた鍵の世代)と `resealed`(内容を変えず新しい世代で封じ直しただけの版)を追加。どちらも平文の番号で AD には入れない。`0005` で `orig_author_member` / `orig_created_at`(封じ直しの版の元の更新者・更新日時。サーバーが前の版から写す。封じ直しでない版と `0005` より前の封じ直しの版は NULL)を追加。定期の削除ジョブが、上書きから 30 日を過ぎた版のうち、(1) 現行値でも直前版でもない版、(2) 鍵の世代が保管庫の今の世代より小さい版、(3) 現行値が tombstone のアイテムの tombstone より前の版、を消す(現行値は消さない。`change_log` の同じ `seq` の行も消す) |
 | `member_roster` | `id`(常に 1) | 管理者が署名した名簿(`0003`)。最新の 1 件だけ。`members` は署名した内容の JSON(member_id の昇順。削除した人は `disabled` で残す。承認待ちの人は入れない)。署名は検証せず保存し、検証は端末 |
 | `membership_removed` | `(vault_id, member_id)` | 保管庫から外れた記録(`0003`)。同期で「外れた」を本人(この 1 件だけ)と残りのメンバーへ届ける。入れ直したら消す |
 | `vault_rotation` | `(vault_id, key_generation)` | 鍵の作り直しの記録(`0003`)。運用の確認用で、読む API は無い |
 | `recovery_config` | `member_id` | 家族リカバリーの本人ごとの設定(`0004`)。`family_wrap`(RS 由来の鍵で個人秘密鍵を包んだ封筒。72 / 104 バイト。サーバーは開けない)と `family_auth_pk`(完了の署名の検証鍵) |
 | `recovery_share` | `(member_id, approver_member)` | 承認者ごとの断片(`0004`。M2 は 1 人につき 1 行)。`share_srv_enc` はサーバーの断片を `server_secret` 由来の鍵で AEAD したもの(DB のファイルだけでは出ない。`server_secret` を失うと設定し直しになるが、保管データは壊れない)。`approver_share` は承認者宛ての包み(110 バイト) |
 | `recovery_request` | `id`(新しい端末が作る UUID) | 復旧の要求(`0004`)。保存する状態は `waiting` / `collected` / `cancelled` / `completed` / `expired` の 5 つ。「受け取れる」(48 時間後)と時間による失効(7 日)は `requested_at` と時刻から決め、行は書き換えない。`ephemeral_pk` / `handoff_share` は要求が終わったら NULL にする。`started_by_device`(無効化されたら要求を失効させる)と `collected_at`(断片を渡した事実。終わっても残す)。終わった行は 90 日後に削除ジョブが消す |
-| `recovery_undo` | `member_id` | 家族リカバリーの取り消しのための退避(`0004`)。完了と同じ取引で、置き換える前の資格情報と復旧コード(公開鍵と包んだ暗号文だけ)を残す。期限内は上書きしない。取り消したとき・30 日を過ぎたときに消す |
+| `recovery_undo` | `id`(積んだ順。`(member_id, request_id)` は一意) | 家族リカバリーの取り消しのための退避(`0004`。`0005` で 1 人 1 行から、完了ごとに 1 行へ作り直した)。完了と同じ取引で、その完了が置き換える前の資格情報と復旧コード(公開鍵と包んだ暗号文だけ)を積む。前の行は上書きしない。取り消したときは、その完了の行と、それより後に積んだ行を消す。30 日を過ぎた行は定期の削除ジョブが消す |
 | `change_log` | `seq`(AUTOINCREMENT) | 同期の変更列。`(vault_id, seq)` で索引 |
 | `request_nonce` | `(device_id, nonce)` | リプレイ防止。`ts` で索引し、古い行は削除ジョブが消す |
 | `auth_challenge` | `(purpose, challenge)` | 認証チャレンジ。`expires_at` で索引 |
@@ -68,7 +68,7 @@
 | `wrap_acceptance` | `(vault_id, key_generation)` | 受け入れた包みの送り主(世代ごと。版 3)。一度受け入れた世代は、同じ送り主の包みだけを使い続ける(ADR-020) |
 | `roster_state` | `id`(常に 1) | 検証できた名簿の版と署名(版 3。`version = 0` は未受領) |
 | `roster_member` | `member_id` | 検証できた名簿の人(版 3)。`personal_pk`・`display_name`・`status`(active / disabled)。**表示名は平文**(サーバーも平文で持つ家族の表示名。アイテムの内容ではない) |
-| `item_version` | `(vault_id, item_id, version)` | 全版を保持。`seq` は未送信の間 NULL。`key_generation`(封じた鍵の世代)と `resealed`(封じ直しの版)は版 3(`outbox` と `restore_orphan` にも同じ 2 列) |
+| `item_version` | `(vault_id, item_id, version)` | 全版を保持。`seq` は未送信の間 NULL。`key_generation`(封じた鍵の世代)と `resealed`(封じ直しの版)は版 3(`outbox` と `restore_orphan` にも同じ 2 列)。`original_author_member` / `original_created_at`(版 4。`3.sqm`)は、封じ直しの版の元の更新者・日時(サーバーの申告。表示用。申告の無い行は NULL で、手元の前の版から求める) |
 | `sync_state` | `id`(常に 1) | `cursor` は最後に適用した `change_log.seq`。`proto`(版 3)は最後に同期した規約バージョン(1 で始まり、規約バージョン 2 のアプリが最初の同期で 1 度だけ最初から取り直す) |
 | `outbox` | `id`(AUTOINCREMENT) | 未送信の変更。`id` 昇順が送信順。`kind` は item_put / item_delete |
 | `restore_state` | `id`(常に 1) | 受け入れ済みの `restore_id`・宣言の `head_seq` と `declared_at`(下限)・再同期の `phase`(none / pulling / replan)。スキーマ版 2 で追加 |

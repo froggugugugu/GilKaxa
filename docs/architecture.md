@@ -30,7 +30,7 @@ server/
 │   ├── store/             # SQLite 接続、マイグレーション、クエリ
 │   ├── ops/               # バックアップ・復元、削除ジョブ、証明書、QR、初回招待、ログの許可リスト
 │   └── config/            # 環境変数の読み込み
-├── migrations/            # 0001_init.sql 〜 0004_family_recovery.sql(前進のみ)
+├── migrations/            # 0001_init.sql 〜 0005_retention_undo_stack.sql(前進のみ)
 ├── scripts/               # check-testhooks.sh(テスト用の口が配布物に無いことの確認)
 ├── compose.yaml           # gilkaxad と Tailscale サイドカー
 └── Dockerfile

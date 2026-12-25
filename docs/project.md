@@ -73,7 +73,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`)。署名の Team ID は手元だけの `apps/ios/Config/Local.xcconfig`(Git 管理外。雛形は `Local.xcconfig.example`)に置き、pbxproj には書かない |
 | macOS | SwiftUI、arm64、最小 macOS 14。ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj` の中。Bundle ID は iOS と同じ `app.gilkaxa.ios`)。Keychain は data protection keychain に固定(ADR-022) |
 | Chrome 拡張 | Manifest V3(`apps/extensions/chrome`)。ビルドの道具なし(node のテストと zip だけ)。電文の契約は `protocol/native-messaging/messages.schema.json` |
-| CI | `.github/workflows/ci.yml`。必須チェックは `server` / `shared-ios`(`make ios-check` と `make mac-test` も回す)/ `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
+| CI | `.github/workflows/ci.yml`。必須チェックは `server`(結合 3 つ `interop-test` / `restore-interop-test` / `family-recovery-interop-test` も回す)/ `shared-ios`(`make ios-check` と `make mac-test` も回す)/ `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 
@@ -114,11 +114,11 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | PUT | `/v1/recovery/config` | 端末署名 + `current_auth_sig` | 家族リカバリーの設定・設定し直し(承認者は 1 人。本人と承認者が名簿に `active` で載っていなければ 409 `not_in_roster`) |
 | DELETE | `/v1/recovery/config` | 端末署名 | 家族リカバリーの設定をやめる |
 | POST | `/v1/recovery/requests` | 端末署名(承認者) | 復旧の要求を始める(48 時間の待機が始まる。名簿の条件は設定と同じ) |
-| GET | `/v1/recovery/status` | 端末署名(無効化された本人の端末も条件つきで可) | 要求の状態と、取り消せる完了(`undo`) |
+| GET | `/v1/recovery/status` | 端末署名(無効化された本人の端末も条件つきで可) | 要求の状態と、その端末が取り消せる完了(`undos`。`undo` はいちばん新しい 1 件) |
 | POST | `/v1/recovery/requests/{request_id}/cancel` | 端末署名(本人・承認者・管理者。無効化された本人の端末も条件つきで可) | 要求を止める |
 | POST | `/v1/recovery/requests/{request_id}/collect` | なし(封は要求の一時公開鍵宛て) | 48 時間後に断片・封筒・名簿を受け取る |
 | POST | `/v1/recovery/requests/{request_id}/complete` | 本文の署名(RS 由来) | 完了。新しい端末・資格情報・復旧コードを登録する |
-| POST | `/v1/recovery/undo` | 端末署名(復旧の前から有った端末)+ `old_auth_sig` | 完了の取り消し(30 日以内。旧い資格情報に戻す) |
+| POST | `/v1/recovery/undo` | 端末署名(その完了の前から有った端末。完了の後に無効化された本人の端末も可)+ `old_auth_sig` | 完了の取り消し(完了ごとに 30 日以内。`request_id` で選んだ完了の前の資格情報に戻す。それより後の完了も無かったことになる) |
 | POST | `/v1/admin/invites` | 端末署名(管理者) | 招待の発行 |
 | POST | `/v1/admin/members/{member_id}/approve` | 端末署名(管理者) | メンバーの承認 |
 | POST | `/v1/admin/members/{member_id}/disable` | 端末署名(管理者) | 家族の削除(取り消せない。管理者は対象にできない) |
@@ -133,18 +133,18 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 
 | ストア | 責務 |
 | ------ | ---- |
-| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`) |
-| 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq`(版 3。版 2 → 3 の移行は `2.sqm`: 保管庫の持ち主・鍵の世代・印、受け入れた包みの送り主 `wrap_acceptance`、検証済みの名簿 `roster_state` / `roster_member`、`sync_state.proto`。ADR-020) |
+| サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`、`0005_retention_undo_stack.sql`) |
+| 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq`(版 4。版 2 → 3 の移行は `2.sqm`: 保管庫の持ち主・鍵の世代・印、受け入れた包みの送り主 `wrap_acceptance`、検証済みの名簿 `roster_state` / `roster_member`、`sync_state.proto`。ADR-020。版 3 → 4 の移行は `3.sqm`: `item_version` に封じ直しの版の元の更新者・日時 `original_author_member` / `original_created_at`) |
 | 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーと、拡張で保存したログイン(新規と、パスワードの更新。`version` 2 以上 = 更新。FR-047)の受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。共有の判断(誰に包むか・誰の包みを開くか)には、検証できた名簿(ローカル DB に保存)を使う。同期の応答の `members`(サーバーの申告。表示の補助)はメモリのみ(再起動で消え、次の同期で取り直す) |
 | 共通部 `shared/app`(始めた家族リカバリー) | 新しい端末が始めた復旧の内容(要求 ID と一時秘密鍵)。`Wiring.secretKeys` の `family-recovery-pending`(`AppRuntime.PENDING_RECOVERY_KEY`)に置く(iOS は Keychain。自動入力拡張とは共有しない)。完了・やめたときに消す |
 
-無効化された端末は、どの口でも 401 `device_revoked`。例外は `GET /v1/recovery/status` と `cancel` の 2 つだけ(自分への要求が進行中で、無効化が要求の開始の 30 日前より後の端末)。
+無効化された端末は、どの口でも 401 `device_revoked`。例外は 2 種類だけ: (1) `GET /v1/recovery/status` と `cancel`(自分への要求が進行中で、無効化が要求の開始の 30 日前より後の端末)、(2) `GET /v1/recovery/status` と `POST /v1/recovery/undo`(30 日以内の取り消せる完了が有り、端末の登録が完了より前で、無効化が完了の時か後の端末)。
 
-サーバーの SQLite は 20 テーブル(`0001` の 12 + `0002` の `restore_declaration` + `0003` の `member_roster` / `membership_removed` / `vault_rotation` + `0004` の `recovery_config` / `recovery_share` / `recovery_request` / `recovery_undo`)。
+サーバーの SQLite は 20 テーブル(`0001` の 12 + `0002` の `restore_declaration` + `0003` の `member_roster` / `membership_removed` / `vault_rotation` + `0004` の `recovery_config` / `recovery_share` / `recovery_request` / `recovery_undo`。`0005` は表を増やさない: `item_version` に 2 列、`recovery_undo` を完了ごとに 1 行へ作り直し)。
 
 ## 制約事項
 
 - パスエイリアス: 該当なし(Go は `gilkaxa/server` モジュール、Kotlin は `gkx.*` パッケージ)
-- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test` / `make family-recovery-interop-test`。CI では回していない。手元で回す)。待機の 48 時間のような時刻に依る結合は、ビルドタグ `gkxtest` のバイナリの「時計を進める口」で行う(配布物には入らない。`make server-check-testhooks`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
+- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test` / `make family-recovery-interop-test`。CI では `server` のジョブで回す)。待機の 48 時間のような時刻に依る結合は、ビルドタグ `gkxtest` のバイナリの「時計を進める口」で行う(配布物には入らない。`make server-check-testhooks`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
 - Git Hooks: `project-config.md` §9 を参照
