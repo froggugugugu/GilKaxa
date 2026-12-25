@@ -19,14 +19,20 @@ env:
   CI: "true" # check-layers は Docker が無いと失敗する設計(CI=true)
 
 jobs:
-  # 目安: 8〜15 分(ubuntu。Docker イメージの pull が支配的)
+  # 目安: 20〜35 分(ubuntu。Docker イメージの pull と、結合の Gradle のビルドが支配的)
   server:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 結合(下の 3 つ)が Kotlin の JVM のテストを回すのに使う
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
       - run: make server-test
       - run: make server-vet # go vet + govulncheck
       - run: make check-layers
@@ -39,6 +45,14 @@ jobs:
       # 拡張は版を指定していない。node:test と ES module が使える 20 以上で動く)。必須チェックの名前を増やさないため、このジョブに置く
       - run: node --version
       - run: make ext-test
+      # 結合(Kotlin ↔ Docker の実 gilkaxad)。Docker と JDK の両方が要るので、Docker の有るこのジョブに置く
+      # (macOS のランナーには Docker が無い。必須チェックの名前を増やさない)。JVM が読む libsodium の .so は Docker でビルドする
+      # (tarball の sha256 固定と minisign の検証はスクリプト側)。Docker が有るのに結合が Skip されたら、make が失敗にする
+      - name: libsodium をビルド(linux。JVM のテスト用)
+        run: shared/crypto/native/build-libsodium.sh linux
+      - run: make interop-test
+      - run: make restore-interop-test
+      - run: make family-recovery-interop-test
 
   # 目安: 3〜6 分(ubuntu)。G3(FR-001 受け入れ基準 2): 本物の x86_64 でイメージをビルドし、起動して /v1/hello に
   # HTTPS で到達できることを確かめる(tailscale なし。一時ボリューム・一時ポート)。
