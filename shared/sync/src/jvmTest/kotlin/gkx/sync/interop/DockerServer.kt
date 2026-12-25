@@ -160,6 +160,18 @@ class DockerServer private constructor(
             "[os.remove('/data/gilkaxa.db'+s) for s in ('-wal','-shm') if os.path.exists('/data/gilkaxa.db'+s)]",
     )
 
+    /**
+     * 保存してある版をすべて [seconds] だけ古くして起動し直し、起動の直後に走る削除ジョブが済むまで待つ(30 日の削除の結合検証)。
+     * 削除ジョブは「起動の直後と、以後 1 時間ごと」にしか走らず、テスト用の時計は起動のたびに戻るので、時計を進める代わりに
+     * データの側を古くする(サーバーは変えない。招待トークンの差し替えと同じやり方)。ジョブはサーバーの本物の判定のまま走る。
+     */
+    fun restartWithAgedItemVersions(seconds: Long): String {
+        stopServer()
+        py("import sqlite3;c=sqlite3.connect('/data/gilkaxa.db');c.execute('UPDATE item_version SET created_at = created_at - $seconds');c.commit();c.close()")
+        startServer()
+        return waitForLogs { it.contains("削除ジョブを実行しました") }
+    }
+
     private fun py(code: String) {
         sh(60, "docker", "run", "--rm", "--user", "65532:65532", "-v", "$volume:/data", PY_IMAGE, "python", "-c", code)
     }
