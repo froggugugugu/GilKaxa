@@ -8,23 +8,34 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var container: AppContainer
+    #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        // Mac は背面に回っても覆わず、ロックもしない(ほかのアプリと並べて使う。ADR-022 (d))。
+        // ロックのきっかけ(画面のロック・スリープ・ユーザーの切り替え・無操作)は MacLockMonitor が受ける
+        screen.onAppear { container.startMacLockMonitor() }
+        #else
         screen
             // 非アクティブになった時点(App Switcher のスナップショットより前)で中身を覆う
             .privacyCover(isCovered: scenePhase != .active)
             .onChange(of: scenePhase) { _, new in container.sceneDidChange(new) }
-            #if os(iOS)
             .modifier(CredentialExchangeReceiver())
-            #endif
+        #endif
     }
 
     @ViewBuilder private var screen: some View {
         switch router.phase {
         case .onboarding: OnboardingView()
         case .locked: UnlockView()
-        case .unlocked: MainView()
+        case .unlocked:
+            #if os(macOS)
+            ThreePaneView() // Mac は 3 ペイン(apps/ios/Mac/ThreePaneView.swift)
+            #else
+            MainView()
+            #endif
         case .deviceKeyMissing: DeviceKeyMissingView()
         }
     }

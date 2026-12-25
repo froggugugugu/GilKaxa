@@ -170,3 +170,16 @@ final class MacClipboardTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "別の文字列")
     }
 }
+
+/// Mac の文言は Touch ID(ADR-022 (c))。
+@MainActor
+final class MacBiometryWordingTests: XCTestCase {
+    func testUnlockMessagesSayTouchID() {
+        XCTAssertEqual(BiometryWording.name, "Touch ID")
+        XCTAssertEqual(BiometryWording.symbol, "touchid")
+        for failure in [UnlockFailure.biometricCancelled, .biometricUnavailable, .biometricKeyMismatch] {
+            XCTAssertTrue(failure.message.contains("Touch ID"), failure.message)
+            XCTAssertFalse(failure.message.contains("Face ID"), failure.message)
+        }
+    }
+}

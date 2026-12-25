@@ -187,7 +187,7 @@ struct InviteScanStep: View {
 
     var body: some View {
         StepHeading(title: "招待 QR を読み取る",
-                    detail: "管理者の端末に表示された招待 QR にカメラを向けてください。サーバーの URL は入力しません(QR から自動で設定されます)。")
+                    detail: "管理者の端末に表示された招待 QR \(QRScanWording.howTo)サーバーの URL は入力しません(QR から自動で設定されます)。")
         Section {
             scanner
                 .frame(height: 280)

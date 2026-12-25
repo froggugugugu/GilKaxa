@@ -255,9 +255,9 @@ struct KitAccessContent: View {
     private var scanHint: String {
         switch model.mode {
         case .newDevice:
-            return "マスターパスワードを覚えている場合の手順です。印刷したリカバリーキットのサーバー接続 QR にカメラを向けてください。サーバーの URL は入力しません。"
+            return "マスターパスワードを覚えている場合の手順です。印刷したリカバリーキットのサーバー接続 QR \(QRScanWording.howTo)サーバーの URL は入力しません。"
         case .recover:
-            return "印刷したリカバリーキットのサーバー接続 QR にカメラを向けてください。復旧には、キットのシークレットキーと復旧コードが要ります。管理者の承認は要りませんが、復旧したことは管理者の画面に記録されます。"
+            return "印刷したリカバリーキットのサーバー接続 QR \(QRScanWording.howTo)復旧には、キットのシークレットキーと復旧コードが要ります。管理者の承認は要りませんが、復旧したことは管理者の画面に記録されます。"
         }
     }
 

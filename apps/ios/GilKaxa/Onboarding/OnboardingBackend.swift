@@ -86,6 +86,7 @@ enum OnboardingMapper {
         case is OnboardingErrorWrongCredentials: return .wrongCredentials
         case is OnboardingErrorRecoveryFailed: return .recoveryFailed
         case is OnboardingErrorMemberDisabled: return .memberDisabled
+        case is OnboardingErrorDeviceKeyUnavailable: return .deviceKeyUnavailable
         case let i as OnboardingErrorInvalidInput:
             switch i.field {
             case "state": return .invalidState

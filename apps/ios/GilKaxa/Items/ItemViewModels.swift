@@ -40,6 +40,12 @@ final class ItemListViewModel: ObservableObject {
     /// 検索の絞り込み。空白で区切った語がすべて、タイトル・URL・ユーザー名のどれかに含まれる(大文字小文字・全半角を区別しない)。
     var filtered: [ItemSummary] { items.filter { Self.matches($0, query: query) } }
 
+    /// 種類でも絞る(Mac の 3 ペインの左の選択。nil は種類で絞らない)。
+    func filtered(kind: ItemKind?) -> [ItemSummary] {
+        guard let kind else { return filtered }
+        return filtered.filter { $0.kind == kind }
+    }
+
     static func matches(_ item: ItemSummary, query: String) -> Bool {
         let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
         if tokens.isEmpty { return true }

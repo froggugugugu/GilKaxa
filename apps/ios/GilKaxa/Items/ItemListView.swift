@@ -3,9 +3,16 @@ import SwiftUI
 /// T53: 一覧と検索欄(タイトル・URL・ユーザー名)。
 struct ItemListView: View {
     @EnvironmentObject private var container: AppContainer
+    /// 種類での絞り込み(Mac の 3 ペインの左の選択。nil はすべて)。
+    var kindFilter: ItemKind?
+    /// 行の選択(Mac の 3 ペイン。nil なら iOS と同じく、行を押すと詳細へ進む)。
+    var selection: Binding<String?>?
 
     var body: some View {
-        ItemListContent(model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)))
+        ItemListContent(
+            model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
+            kindFilter: kindFilter, selection: selection
+        )
     }
 }
 
@@ -15,11 +22,21 @@ struct ItemListContent: View {
     @State private var showRestore = false
     @State private var showNewItem = false
 
-    init(model: ItemListViewModel) { _model = StateObject(wrappedValue: model) }
+    private let kindFilter: ItemKind?
+    private let selection: Binding<String?>?
+
+    init(model: ItemListViewModel, kindFilter: ItemKind? = nil, selection: Binding<String?>? = nil) {
+        _model = StateObject(wrappedValue: model)
+        self.kindFilter = kindFilter
+        self.selection = selection
+    }
 
     var body: some View {
-        let rows = model.filtered
-        List {
+        let rows = model.filtered(kind: kindFilter)
+        list(rows: rows)
+    }
+
+    @ViewBuilder private func sections(rows: [ItemSummary]) -> some View {
             if model.awaitingApproval {
                 // T51 の案内を再利用する(導入後に解錠中へ移っても、承認されるまで出し続ける)
                 Section { AwaitingApprovalView() }
@@ -36,19 +53,41 @@ struct ItemListContent: View {
             }
             if model.showsPasswordReviewEntry {
                 Section {
-                    NavigationLink(value: MainRoute.passwordReview) { PasswordReviewEntry(count: model.passwordReviewCount) }
-                        .accessibilityIdentifier("items.passwordReview")
+                    if selection != nil {
+                        // 選択で詳細を出す並び(Mac)では、右のペインへ進める
+                        Button { router.push(.passwordReview) } label: { PasswordReviewEntry(count: model.passwordReviewCount) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("items.passwordReview")
+                    } else {
+                        NavigationLink(value: MainRoute.passwordReview) { PasswordReviewEntry(count: model.passwordReviewCount) }
+                            .accessibilityIdentifier("items.passwordReview")
+                    }
                 }
             }
             Section {
                 ForEach(rows) { item in
-                    NavigationLink(value: MainRoute.itemDetail(id: item.itemId)) { ItemRow(item: item) }
-                        .accessibilityIdentifier("items.row.\(item.itemId)")
+                    if selection != nil {
+                        ItemRow(item: item)
+                            .tag(item.itemId as String?)
+                            .accessibilityIdentifier("items.row.\(item.itemId)")
+                    } else {
+                        NavigationLink(value: MainRoute.itemDetail(id: item.itemId)) { ItemRow(item: item) }
+                            .accessibilityIdentifier("items.row.\(item.itemId)")
+                    }
                 }
             }
             if let notice = model.visiblePasskeyImportNotice {
                 // 一覧の下に 1 行。知らせるだけで、残ったファイルを消す操作は置かない(消すと、サイトに登録済みの鍵を失う)
                 Section { PasskeyImportNoticeRow(notice: notice) }
+            }
+    }
+
+    private func list(rows: [ItemSummary]) -> some View {
+        Group {
+            if let selection {
+                List(selection: selection) { sections(rows: rows) }
+            } else {
+                List { sections(rows: rows) }
             }
         }
         .overlay {
@@ -69,7 +108,7 @@ struct ItemListContent: View {
             }
         }
         .accessibilityIdentifier("items.list")
-        .navigationTitle("アイテム")
+        .navigationTitle(kindFilter?.title ?? "アイテム")
         // 検索欄はタイトルの下に常に出す。iOS 26 の既定(画面下に浮かぶ検索)だと、下端の同期の帯(RootView)と重なって押せない
         .searchable(text: $model.query, placement: .itemListSearch, prompt: "タイトル・URL・ユーザー名")
         .toolbar {
@@ -77,14 +116,16 @@ struct ItemListContent: View {
                 Button("追加", systemImage: "plus") { showNewItem = true }
                     .accessibilityIdentifier("items.add")
             }
-            // 管理者のみに表示する(一般メンバーには何も出ない)。T54 の入口。
-            ToolbarItem(placement: .topBarLeading) { AdminEntryButton() }
+            // 管理者のみに表示する(一般メンバーには何も出ない)。T54 の入口。Mac の 3 ペインでは左のペインに管理の区分がある
+            if selection == nil {
+                ToolbarItem(placement: .topBarLeading) { AdminEntryButton() }
+            }
         }
         .sheet(isPresented: $showNewItem, onDismiss: { model.reload() }) {
-            NavigationStack { ItemEditView(itemId: nil) }
+            NavigationStack { ItemEditView(itemId: nil) }.macSheetSize()
         }
         .sheet(isPresented: $showRestore, onDismiss: { model.reload() }) {
-            NavigationStack { RestoreMarkedListContent(model: model.makeRestoreModel()) }
+            NavigationStack { RestoreMarkedListContent(model: model.makeRestoreModel()) }.macSheetSize()
         }
         .onAppear { model.start() }
         .onDisappear { model.stop() }

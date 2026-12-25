@@ -35,7 +35,7 @@ final class FaceIDBiometricUnlock: NSObject, BiometricUnlock {
         authenticator: BiometricAuthenticating = LAContextAuthenticator(),
         store: BiometricSecretStore = KeychainSecretStore(),
         defaults: UserDefaults = .standard,
-        reason: String = "保管庫を解錠します"
+        reason: String = BiometryWording.unlockReason
     ) {
         self.authenticator = authenticator
         self.store = store

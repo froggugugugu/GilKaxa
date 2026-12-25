@@ -98,3 +98,14 @@ extension SearchFieldPlacement {
         #endif
     }
 }
+
+extension View {
+    /// シートの大きさ。macOS のシートは中身の大きさになり、Form や List だけだと小さすぎるので下限を付ける。iOS では何もしない。
+    @ViewBuilder func macSheetSize() -> some View {
+        #if os(macOS)
+        frame(minWidth: 480, idealWidth: 520, minHeight: 480, idealHeight: 560)
+        #else
+        self
+        #endif
+    }
+}

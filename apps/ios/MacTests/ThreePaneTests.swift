@@ -1,0 +1,119 @@
+import XCTest
+@testable import GilKaxa
+
+@MainActor
+private final class NoCopy: SecretCopying {
+    func copy(_ value: String, isSecret: Bool) {}
+}
+
+/// Mac の 3 ペインの決まり(T208)。値はすべて合成。
+@MainActor
+final class ThreePaneTests: XCTestCase {
+    private var gateway: InMemoryItemsGateway!
+    private var loginId = ""
+    private var noteId = ""
+    private var cardId = ""
+
+    override func setUp() {
+        super.setUp()
+        gateway = InMemoryItemsGateway(memberId: "me")
+        loginId = gateway.seed(.login(name: "Example", username: "taro", password: "demo-password", url: "https://example.com"))
+        noteId = gateway.seed(.secureNote(name: "Wi-Fi", body: "合成のメモ"))
+        cardId = gateway.seed(.creditCard(name: "カード", number: "4111111111111111"))
+    }
+
+    // MARK: 左の選択で中央が絞られ、中央の選択が右に出る
+
+    func testSidebarSelectionNarrowsTheList() {
+        let all = gateway.list()
+        XCTAssertEqual(Set(ThreePane.items(all, for: .all).map(\.itemId)), [loginId, noteId, cardId])
+        XCTAssertEqual(ThreePane.items(all, for: .kind(.login)).map(\.itemId), [loginId])
+        XCTAssertEqual(ThreePane.items(all, for: .kind(.secureNote)).map(\.itemId), [noteId])
+        XCTAssertEqual(ThreePane.items(all, for: .kind(.creditCard)).map(\.itemId), [cardId])
+        XCTAssertTrue(ThreePane.items(all, for: .kind(.passkey)).isEmpty)
+        XCTAssertTrue(ThreePane.items(all, for: .admin(.family)).isEmpty)
+    }
+
+    /// 一覧の画面が実際に使う絞り込み(検索と種類を重ねる)。
+    func testListViewModelAppliesTheKindFilterOnTopOfTheSearch() {
+        let model = ItemListViewModel(gateway: gateway)
+        model.reload()
+        XCTAssertEqual(model.filtered(kind: nil).count, 3)
+        XCTAssertEqual(model.filtered(kind: ThreePane.kindFilter(for: .kind(.login))).map(\.itemId), [loginId])
+        XCTAssertNil(ThreePane.kindFilter(for: .all))
+        model.query = "wi"
+        XCTAssertEqual(model.filtered(kind: nil).map(\.itemId), [noteId])
+        XCTAssertTrue(model.filtered(kind: .login).isEmpty, "検索に合っても、種類が違えば出さない")
+    }
+
+    func testSelectedItemAppearsInTheDetailPane() {
+        let all = gateway.list()
+        XCTAssertEqual(ThreePane.detail(sidebar: .all, selectedItemId: nil, visible: all), .placeholder)
+        XCTAssertEqual(ThreePane.detail(sidebar: .all, selectedItemId: noteId, visible: all), .item(id: noteId))
+        let logins = ThreePane.items(all, for: .kind(.login))
+        XCTAssertEqual(ThreePane.detail(sidebar: .kind(.login), selectedItemId: loginId, visible: logins), .item(id: loginId))
+        XCTAssertEqual(ThreePane.detail(sidebar: .kind(.login), selectedItemId: noteId, visible: logins), .placeholder, "絞り込みから外れたアイテムは右に出さない")
+        XCTAssertEqual(ThreePane.detail(sidebar: .admin(.server), selectedItemId: loginId, visible: []), .none)
+    }
+
+    func testChangingTheSidebarKeepsTheSelectionOnlyIfStillListed() {
+        let all = gateway.list()
+        XCTAssertEqual(ThreePane.selectionAfterChangingSidebar(to: .kind(.login), selectedItemId: loginId, all: all), loginId)
+        XCTAssertNil(ThreePane.selectionAfterChangingSidebar(to: .kind(.secureNote), selectedItemId: loginId, all: all))
+        XCTAssertNil(ThreePane.selectionAfterChangingSidebar(to: .admin(.family), selectedItemId: loginId, all: all))
+    }
+
+    /// 右の詳細は、選んだアイテムの中身を読む(一覧と同じ口)。
+    func testDetailViewModelLoadsTheSelectedItem() {
+        let detail = ItemDetailViewModel(itemId: noteId, gateway: gateway, copier: NoCopy())
+        detail.reload()
+        XCTAssertEqual(detail.detail?.summary.name, "Wi-Fi")
+    }
+
+    // MARK: 管理者でないと「家族と端末」「サーバーの状態」が出ない
+
+    func testAdminEntriesAreShownOnlyToAdmins() {
+        let member = ThreePane.sidebar(isAdmin: false).flatMap(\.items)
+        XCTAssertFalse(member.contains { $0.isAdmin })
+        XCTAssertFalse(member.map(\.title).contains("家族と端末"))
+        XCTAssertFalse(member.map(\.title).contains("サーバーの状態"))
+        XCTAssertEqual(member, [.all, .kind(.login), .kind(.secureNote), .kind(.creditCard), .kind(.passkey)])
+
+        let admin = ThreePane.sidebar(isAdmin: true)
+        XCTAssertEqual(admin.map(\.title), ["アイテム", "管理"])
+        XCTAssertEqual(admin.last?.items.map(\.title), ["家族と端末", "サーバーの状態"])
+    }
+
+    func testAdminSelectionFallsBackWhenNoLongerAdmin() {
+        XCTAssertEqual(ThreePane.validSidebar(.admin(.family), isAdmin: false), .all)
+        XCTAssertEqual(ThreePane.validSidebar(.admin(.family), isAdmin: true), .admin(.family))
+        XCTAssertEqual(ThreePane.validSidebar(.kind(.login), isAdmin: false), .kind(.login))
+    }
+
+    // MARK: 右のペインの閉じ方(削除のあと)
+
+    func testClosingTheRootDetailClearsTheSelection() {
+        let router = AppRouter(phase: .unlocked)
+        router.rootDetailItemId = loginId
+        router.closeDetail()
+        XCTAssertNil(router.rootDetailItemId, "根の詳細を閉じたら選択を外す(空の遷移から取り除こうとして落ちない)")
+
+        router.rootDetailItemId = loginId
+        router.push(.itemEdit(id: loginId))
+        router.closeDetail()
+        XCTAssertEqual(router.rootDetailItemId, loginId, "積んだ画面があれば 1 つ戻るだけ")
+        XCTAssertTrue(router.path.isEmpty)
+
+        router.push(.itemEdit(id: loginId))
+        router.closeAfterDelete()
+        XCTAssertNil(router.rootDetailItemId)
+        XCTAssertTrue(router.path.isEmpty)
+    }
+
+    func testLockClearsTheSelection() {
+        let router = AppRouter(phase: .unlocked)
+        router.rootDetailItemId = loginId
+        router.lock()
+        XCTAssertNil(router.rootDetailItemId, "ロックで復号済みの画面を残さない")
+    }
+}

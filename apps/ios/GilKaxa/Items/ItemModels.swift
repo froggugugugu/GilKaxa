@@ -218,6 +218,8 @@ struct RejectedChangeModel: Identifiable, Equatable {
         case "viewer_cannot_write": return "閲覧のみの権限のため送れませんでした"
         case "not_member": return "この保管庫のメンバーではないため送れませんでした"
         case "not_found": return "送り先が見つかりませんでした"
+        case "deleted_on_server": return "サーバーで削除済みのアイテムです。再送すると復活します"
+        case "edited_on_server": return "別の端末で編集されたため、削除しませんでした。再送すると削除します"
         default: return "サーバーに拒否されました(\(reason))"
         }
     }

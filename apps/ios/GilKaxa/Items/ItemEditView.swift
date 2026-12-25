@@ -129,7 +129,7 @@ struct ItemEditContent: View {
             Button("編集を続ける", role: .cancel) {}
         } message: { Text("保存していない変更は失われます。") }
         .confirmationDialog("このアイテムを削除しますか?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("削除", role: .destructive) { if model.delete() { router.popToRoot() } }
+            Button("削除", role: .destructive) { if model.delete() { router.closeAfterDelete() } }
                 .accessibilityIdentifier("edit.delete.confirm")
             Button("キャンセル", role: .cancel) {}
         } message: { Text("削除しても履歴には残ります。") }

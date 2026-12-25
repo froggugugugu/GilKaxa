@@ -170,14 +170,23 @@ final class AppContainer: ObservableObject, SessionLocker {
         switch phase {
         case .background: autoLock.didEnterBackground()
         case .active:
-            if !autoLock.didBecomeActive() {
-                applyAutoLockSetting()
-                // 解錠中なら同期する(ロック中・自動ロックの期限切れなら Kotlin 側が何もしない)
-                app?.runtime?.onForeground()
-            }
+            if !autoLock.didBecomeActive() { didComeToForeground() }
         default: break
         }
     }
+
+    /// 前面に来た(ロックしなかったとき)。設定を渡し直し、解錠中なら同期する(ロック中・自動ロックの期限切れなら Kotlin 側が何もしない)。
+    func didComeToForeground() {
+        applyAutoLockSetting()
+        app?.runtime?.onForeground()
+    }
+
+    #if os(macOS)
+    /// Mac のロックのきっかけ(ADR-022 (d))。画面が出たときに 1 度だけ始める。背面化(`sceneDidChange`)は Mac では使わない。
+    private(set) lazy var macLock = MacLockMonitor(locker: self, onForeground: { [weak self] in self?.didComeToForeground() })
+
+    func startMacLockMonitor() { macLock.start() }
+    #endif
 
     /// 設定の自動ロックの時間を Kotlin(解錠中のセッション・次の解錠)に渡す。
     func applyAutoLockSetting(_ settings: SecuritySettings = SecuritySettings()) {

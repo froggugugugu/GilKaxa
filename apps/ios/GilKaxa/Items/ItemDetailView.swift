@@ -47,7 +47,7 @@ struct ItemDetailContent: View {
         } message: { Text(model.errorMessage ?? "") }
         .confirmationDialog("このアイテムを削除しますか?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("削除", role: .destructive) {
-                if model.delete() { router.path.removeLast() }
+                if model.delete() { router.closeDetail() }
             }
             .accessibilityIdentifier("detail.delete.confirm")
             Button("キャンセル", role: .cancel) {}
@@ -57,10 +57,10 @@ struct ItemDetailContent: View {
                 : "削除しても履歴には残ります。")
         }
         .sheet(isPresented: $showHistory) {
-            NavigationStack { ItemHistoryView(model: model) }
+            NavigationStack { ItemHistoryView(model: model) }.macSheetSize()
         }
         .sheet(isPresented: $showRestore, onDismiss: { model.reload() }) {
-            NavigationStack { RestoreMarkedListContent(model: RestoreResolveViewModel(gateway: model.gatewayForRestore)) }
+            NavigationStack { RestoreMarkedListContent(model: RestoreResolveViewModel(gateway: model.gatewayForRestore)) }.macSheetSize()
         }
         .onAppear { model.reload() }
     }

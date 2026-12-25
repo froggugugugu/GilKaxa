@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Mac アプリのエンタイトルメント(ADR-022 / ADR-025)。App Sandbox、同期の通信(network.client)、
+  導入の QR の読み取り(カメラ、利用者が選んだファイル)とキットの保存・印刷(files.user-selected / print)、
   置き場の App Group、Keychain のアクセスグループ、自動入力のプロバイダ。
   署名なしのビルド(make mac-build / mac-test)では付かない。App Group・Keychain・自動入力は、プロビジョニングの認可が要る(H32 / S-8)。
   Team ID は書かない($(AppIdentifierPrefix) は署名のときに Xcode が埋める)。
@@ -11,6 +12,12 @@
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
 	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.print</key>
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>

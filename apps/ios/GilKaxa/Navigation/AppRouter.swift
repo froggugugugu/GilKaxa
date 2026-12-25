@@ -23,6 +23,8 @@ enum MainRoute: Hashable {
 final class AppRouter: ObservableObject {
     @Published var phase: AppPhase
     @Published var path: [MainRoute] = []
+    /// 遷移の根に出しているアイテム(Mac の 3 ペインで、中央の一覧で選んだもの)。iOS では使わない(常に nil)。
+    @Published var rootDetailItemId: String?
 
     init(phase: AppPhase? = nil) {
         self.phase = phase ?? AppRouter.initialPhase()
@@ -31,9 +33,21 @@ final class AppRouter: ObservableObject {
     func push(_ route: MainRoute) { path.append(route) }
     func popToRoot() { path.removeAll() }
 
+    /// いま出している詳細を閉じる(アイテムを削除したあと)。積んだ画面があれば 1 つ戻り、根の詳細(Mac)なら選択を外す。
+    func closeDetail() {
+        if path.isEmpty { rootDetailItemId = nil } else { path.removeLast() }
+    }
+
+    /// 編集の画面からアイテムを削除したあと: 根まで戻り、根の詳細(Mac)の選択も外す。
+    func closeAfterDelete() {
+        path.removeAll()
+        rootDetailItemId = nil
+    }
+
     /// ロック時は遷移履歴も捨てる(復号済みの画面を残さない)。
     func lock() {
         path.removeAll()
+        rootDetailItemId = nil
         phase = .locked
     }
 
@@ -52,7 +66,7 @@ final class AppRouter: ObservableObject {
     /// ロック・未導入・鍵なしへ移るときは遷移履歴も捨てる(復号済みの画面を残さない)。
     func apply(_ state: AppState) {
         guard !AppRouter.isPhaseForcedByLaunchArgument, let next = AppRouter.phase(for: state) else { return }
-        if next != .unlocked { path.removeAll() }
+        if next != .unlocked { path.removeAll(); rootDetailItemId = nil }
         if phase != next { phase = next }
     }
 

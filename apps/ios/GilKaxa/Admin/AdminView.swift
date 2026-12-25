@@ -3,10 +3,12 @@ import SwiftUI
 /// T54: 家族と端末 / 招待 / 承認 / 無効化 / 復元の宣言。管理者のみに表示する(`vault.admin` が null でないとき)。
 struct AdminView: View {
     @EnvironmentObject private var container: AppContainer
+    /// 出す区分(Mac の 3 ペインの左の選択。nil はすべて = iOS の管理の画面)。
+    var pane: AdminPane?
 
     var body: some View {
         if let gateway = AdminAccess.gateway(for: container) {
-            AdminHomeView(gateway: gateway)
+            AdminHomeView(gateway: gateway, pane: pane)
         } else {
             ContentUnavailableView(
                 "管理者だけが使えます",
@@ -19,13 +21,38 @@ struct AdminView: View {
     }
 }
 
+/// 管理の画面の区分(Mac の 3 ペインの左に並べる)。
+enum AdminPane: String, CaseIterable, Hashable {
+    /// 承認待ち・家族と端末・直近の復旧・招待。
+    case family
+    /// セルフチェックの結果・復元の宣言。
+    case server
+
+    var title: String {
+        switch self {
+        case .family: return "家族と端末"
+        case .server: return "サーバーの状態"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .family: return "person.2"
+        case .server: return "server.rack"
+        }
+    }
+}
+
 /// 管理者向けのホーム。承認待ちを先頭に強調し、端末の一覧・招待・復元の宣言へ進める。
 struct AdminHomeView: View {
     let gateway: AdminGateway
     @StateObject private var model: AdminViewModel
 
-    init(gateway: AdminGateway) {
+    private let pane: AdminPane?
+
+    init(gateway: AdminGateway, pane: AdminPane? = nil) {
         self.gateway = gateway
+        self.pane = pane
         _model = StateObject(wrappedValue: AdminViewModel(gateway: gateway))
     }
 
@@ -40,7 +67,8 @@ struct AdminHomeView: View {
                     Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload() } }
                 }
             }
-            healthWarningSection
+            if shows(.server) { healthWarningSection }
+            if shows(.family) {
             pendingSection
             devicesSection
             recoverySection
@@ -52,6 +80,8 @@ struct AdminHomeView: View {
                 }
                 .accessibilityIdentifier(AdminID.inviteLink)
             }
+            }
+            if shows(.server) {
             Section {
                 NavigationLink {
                     RestoreDeclarationView(gateway: gateway)
@@ -65,8 +95,9 @@ struct AdminHomeView: View {
                 Text("サーバーをバックアップから復元したあとに、管理者が 1 回だけ行います。")
             }
             healthOkSection
+            }
         }
-        .navigationTitle("管理")
+        .navigationTitle(pane?.title ?? "管理")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier(AdminID.root)
         .toolbar {
@@ -109,6 +140,9 @@ struct AdminHomeView: View {
     private var revokeTitle: String {
         model.revokeCandidate.map { "「\($0.name)」を無効化しますか?" } ?? "端末を無効化しますか?"
     }
+
+    /// この区分を出すか(区分の指定が無ければすべて出す)。
+    private func shows(_ target: AdminPane) -> Bool { pane == nil || pane == target }
 
     @ViewBuilder private var pendingSection: some View {
         if !model.pending.isEmpty {

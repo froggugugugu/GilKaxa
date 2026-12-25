@@ -7,6 +7,16 @@ enum CameraStatus: Equatable {
     case checking, running, denied, unavailable
 }
 
+/// QR の読み取り方の案内(iOS はカメラ、Mac は画像 / PDF のファイルかカメラ)。
+enum QRScanWording {
+    #if os(macOS)
+    /// 「〜の QR」に続ける文。
+    static let howTo = "の画像か PDF のファイルを選ぶか、カメラで読み取ってください。"
+    #else
+    static let howTo = "にカメラを向けてください。"
+    #endif
+}
+
 #if os(iOS)
 /// 招待 QR の読み取り(AVFoundation)。シミュレータなどカメラが無いときは `unavailable` を返す。
 struct QRScannerView: UIViewControllerRepresentable {
@@ -93,15 +103,5 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         onCode(code)
     }
 }
-#else
-/// macOS: カメラでの読み取りはまだ無い(常に `unavailable` を知らせる)。接続 QR の読み取り(カメラ・画像・PDF)は Mac の導入の作業で入れる。
-struct QRScannerView: View {
-    var isPaused: Bool
-    var onStatus: (CameraStatus) -> Void
-    var onCode: (String) -> Void
-
-    var body: some View {
-        Color.clear.onAppear { onStatus(.unavailable) }
-    }
-}
 #endif
+// macOS の `QRScannerView` は `apps/ios/Mac/MacQRScannerView.swift`(画像 / PDF のファイル、またはカメラ)。

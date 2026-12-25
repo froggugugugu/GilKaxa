@@ -105,6 +105,8 @@ enum OnboardingFailure: Equatable {
     /// 復旧コード・シークレットキーの誤りなど(理由は区別しない。FR-009)。
     case recoveryFailed
     case memberDisabled
+    /// 端末鍵の保管先(Keychain)が使えない。サーバーへは何も登録していない。
+    case deviceKeyUnavailable
     case other
 
     /// キットの画面(新しい端末の登録・復旧)で出す文言。招待 QR を前提にした文言だけを差し替え、残りは [message] と同じ。
@@ -133,6 +135,7 @@ enum OnboardingFailure: Equatable {
         case .wrongCredentials: return "登録できません"
         case .recoveryFailed: return "復旧できません"
         case .memberDisabled: return "このメンバーは無効です"
+        case .deviceKeyUnavailable: return "鍵を保存できません"
         default: return "うまくいきませんでした"
         }
     }
@@ -164,6 +167,7 @@ enum OnboardingFailure: Equatable {
         case .recoveryFailed:
             return "復旧コード・シークレットキー・サーバー接続 QR のどれかが違います。3 つとも同じキット(自分のキット)のものか確かめて、もう一度入力してください。"
         case .memberDisabled: return "このメンバーは管理者によって無効にされています。管理者に連絡してください。"
+        case .deviceKeyUnavailable: return "この端末に鍵を保存できません。登録は行われていません。もう一度お試しください。"
         case .other: return "予期しないエラーが発生しました。もう一度お試しください。"
         }
     }

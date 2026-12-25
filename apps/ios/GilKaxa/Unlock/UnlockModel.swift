@@ -14,6 +14,8 @@ enum UnlockFailure: Equatable {
     case rateLimited
     case serverUpdateRequired
     case appUpdateRequired
+    /// 端末鍵の保管先(Keychain)が使えない。
+    case deviceKeyUnavailable
     case biometricCancelled
     case biometricUnavailable
     case biometricKeyMismatch
@@ -32,9 +34,10 @@ enum UnlockFailure: Equatable {
         case .rateLimited: return "試行が多すぎます。しばらくしてからもう一度お試しください。"
         case .serverUpdateRequired: return "サーバーの更新が必要です。管理者に連絡してください。"
         case .appUpdateRequired: return "アプリの更新が必要です。"
-        case .biometricCancelled: return "Face ID で解錠できませんでした。もう一度試すか、パスワードで解錠してください。"
-        case .biometricUnavailable: return "Face ID は使えません。パスワードで解錠してください。"
-        case .biometricKeyMismatch: return "Face ID の鍵を確認できませんでした。パスワードで解錠してください。"
+        case .deviceKeyUnavailable: return "この端末の鍵を使えません。もう一度お試しください。"
+        case .biometricCancelled: return "\(BiometryWording.name) で解錠できませんでした。もう一度試すか、パスワードで解錠してください。"
+        case .biometricUnavailable: return "\(BiometryWording.name) は使えません。パスワードで解錠してください。"
+        case .biometricKeyMismatch: return "\(BiometryWording.name) の鍵を確認できませんでした。パスワードで解錠してください。"
         case .notLocked: return "いまは解錠できない状態です。"
         case .other: return "解錠できませんでした。もう一度お試しください。"
         }
@@ -109,6 +112,7 @@ struct GateUnlockActions: UnlockActions {
         case is OnboardingErrorRateLimited: return .rateLimited
         case is OnboardingErrorServerUpdateRequired: return .serverUpdateRequired
         case is OnboardingErrorAppUpdateRequired: return .appUpdateRequired
+        case is OnboardingErrorDeviceKeyUnavailable: return .deviceKeyUnavailable
         default: return .other
         }
     }

@@ -22,6 +22,9 @@ struct GilKaxaApp: App {
             root
             #endif
         }
+        #if os(macOS)
+        .defaultSize(width: 1040, height: 680)
+        #endif
     }
 
     private var root: some View {

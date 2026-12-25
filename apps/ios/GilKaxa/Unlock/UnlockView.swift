@@ -74,10 +74,10 @@ struct UnlockForm: View {
 
     private var reenrollNotice: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            Label("Face ID の登録が変わりました", systemImage: Theme.Symbol.failure)
+            Label("\(BiometryWording.name) の登録が変わりました", systemImage: Theme.Symbol.failure)
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.Palette.primaryText)
-            Text("安全のため、保存していた Face ID の鍵を消しました。マスターパスワードとシークレットキーで解錠すると、Face ID を設定し直せます。")
+            Text("安全のため、保存していた \(BiometryWording.name) の鍵を消しました。マスターパスワードとシークレットキーで解錠すると、\(BiometryWording.name) を設定し直せます。")
                 .font(.footnote)
                 .foregroundStyle(Theme.Palette.secondaryText)
         }
@@ -89,7 +89,7 @@ struct UnlockForm: View {
         Button {
             Task { await model.unlockWithBiometrics() }
         } label: {
-            Label("Face ID で解錠", systemImage: "faceid")
+            Label("\(BiometryWording.name) で解錠", systemImage: BiometryWording.symbol)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
@@ -117,7 +117,7 @@ struct UnlockForm: View {
                 .onSubmit { Task { await model.unlockWithPassword() } }
                 .accessibilityIdentifier("unlock.password")
             if model.offersBiometricEnrollment {
-                Toggle("次回から Face ID で解錠", isOn: $model.enableBiometrics)
+                Toggle("次回から \(BiometryWording.name) で解錠", isOn: $model.enableBiometrics)
                     .accessibilityIdentifier("unlock.enableBiometrics")
             }
         }

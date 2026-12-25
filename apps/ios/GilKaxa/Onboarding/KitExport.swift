@@ -137,22 +137,5 @@ struct KitPDFExporter: UIViewControllerRepresentable {
         }
     }
 }
-#else
-// macOS: 印刷と PDF の保存はまだ無い(どちらも「できなかった」を返す)。AppKit での印刷と保存は Mac の導入の作業で入れる。
-enum KitPrinter {
-    @MainActor
-    static func present(_ kit: KitSnapshot, completion: @escaping (Bool) -> Void) { completion(false) }
-}
-
-struct KitPDFExporter: View {
-    let url: URL
-    let onFinish: (Bool) -> Void
-
-    var body: some View {
-        Color.clear.onAppear {
-            try? FileManager.default.removeItem(at: url)
-            onFinish(false)
-        }
-    }
-}
 #endif
+// macOS の `KitPrinter` / `KitPDFExporter` は `apps/ios/Mac/MacKitExport.swift`(AppKit)。
