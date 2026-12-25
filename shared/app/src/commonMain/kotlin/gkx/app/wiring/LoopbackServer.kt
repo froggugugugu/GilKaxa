@@ -215,8 +215,25 @@ class LoopbackServer(
     private fun query(r: HttpRequestData, name: String): String? =
         r.pathAndQuery.substringAfter('?', "").split('&').firstOrNull { it.startsWith("$name=") }?.substringAfter('=')
 
+    /**
+     * テスト用: 要求を処理した**後**に応答を失わせる(true を返した要求は、サーバーには届いたが端末は通信失敗を受け取る)。
+     * 引数はメソッドとパス。
+     */
+    internal var loseResponse: ((String, String) -> Boolean)? = null
+
+    /** テスト用: 成功の応答の本文を書き換える(材料をすり替えるサーバーの役)。引数はパスと本文。 */
+    internal var rewriteBody: ((String, String) -> String)? = null
+
     private fun handle(r: HttpRequestData): HttpResponseData {
         if (!online) throw RuntimeException("loopback offline")
+        val res = handleOnline(r)
+        val path = r.pathAndQuery.substringBefore('?')
+        if (loseResponse?.invoke(r.method, path) == true) throw RuntimeException("loopback: response lost")
+        val rewrite = rewriteBody
+        return if (rewrite != null && res.status in 200..299) HttpResponseData(res.status, res.headers, rewrite(path, res.body.decodeToString()).encodeToByteArray()) else res
+    }
+
+    private fun handleOnline(r: HttpRequestData): HttpResponseData {
         requestCount++
         val path = r.pathAndQuery.substringBefore('?')
         if (path == "/v1/hello") {

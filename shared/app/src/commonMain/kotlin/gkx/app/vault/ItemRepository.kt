@@ -12,6 +12,7 @@ import gkx.domain.Permissions
 import gkx.domain.VaultAction
 import gkx.domain.VaultRole
 import gkx.domain.isCanonicalUuid
+import gkx.domain.withConflictOf
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
 import gkx.storage.LocalDb
@@ -74,6 +75,9 @@ class ItemView(
      */
     val resealed: Boolean = false,
 ) {
+    /** 衝突の写しなら、元のアイテムの ID(FR-024。[ItemRepository.conflicts])。ふつうのアイテム・開けない版は null。 */
+    val conflictOf: String? get() = content?.conflictOf
+
     override fun toString(): String = "ItemView($vaultId/$itemId v$version deleted=$deleted pending=$isPending marked=$restoreMarked)"
 }
 
@@ -91,6 +95,25 @@ class RestoreMarkedItem(val vaultId: String, val itemId: String, val current: It
 
 /** 印の付いた復元前の版が無い(処理済み・別のアイテム)。 */
 class PreRestoreVersionNotFoundException(id: Long) : NoSuchElementException("印の付いた復元前の版が無い: $id")
+
+/**
+ * 衝突(FR-024。ADR-008 改訂): 同じ版からの別々の編集がぶつかり、あとから届いた側の編集が「写し」として残っている。
+ * [original] は元のアイテムの現在の版(削除済み・端末に無いなら null)、[copies] は写し(ふつうは 1 つ。古い順)。
+ * 利用者が写しごとに [ItemRepository.resolveConflict] で選ぶ。どの端末(書き込めるメンバー)からでも選べ、結果は同期で全端末に届く。
+ */
+class ItemConflict(val vaultId: String, val originalItemId: String, val original: ItemView?, val copies: List<ItemView>)
+
+/** 衝突の選び方。 */
+enum class ConflictChoice {
+    /** 元のアイテム(先に届いた編集)を残す。写しは削除する(写しの履歴には残る)。 */
+    KEEP_ORIGINAL,
+
+    /** 写し(あとから届いた編集)を残す。写しの内容を元のアイテムの新しい版にし、写しは削除する(上書きされた版は元の履歴に残る)。 */
+    KEEP_COPY,
+
+    /** 両方を別々のアイテムとして残す(写しの印を外す)。 */
+    KEEP_BOTH,
+}
 
 /**
  * 恒久的に拒否されて(`viewer_cannot_write` / `not_member` / `not_found` など)キューに残っている「送信できなかった変更」。UI は T53。
@@ -149,7 +172,50 @@ class ItemRepository(
         requireWritable(vaultId, VaultAction.WRITE)
         val latest = effectiveVersions(vaultId, itemId).lastOrNull()
         if (latest == null || latest.deleted) throw ItemNotFoundException(vaultId, itemId)
-        append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, content)
+        // 衝突の写しを編集しても、印は外さない(外すのは resolveConflict だけ。画面の入力欄は印を運ばない)
+        val carried = if (content.conflictOf == null) view(latest).content?.conflictOf?.let { content.withConflictOf(it) } ?: content else content
+        append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, carried)
+    }
+
+    // ---- 衝突の両方保持(FR-024。写しを作るのは同期の ItemConflictCopier) ----
+
+    /**
+     * 選択を待っている衝突(保管庫 ID・元のアイテム ID の順)。同期のたびに読み直されるので、自動ロックの期限は延ばさない。
+     * 開けない写しは含めない(印が読めない)。
+     */
+    fun conflicts(): List<ItemConflict> {
+        session.ensureUnlocked()
+        return list().filter { it.conflictOf != null }
+            .groupBy { it.vaultId to it.conflictOf!! }
+            .map { (k, copies) -> ItemConflict(k.first, k.second, latest(k.first, k.second), copies.sortedWith(compareBy({ it.updatedAt }, { it.itemId }))) }
+            .sortedWith(compareBy({ it.vaultId }, { it.originalItemId }))
+    }
+
+    /**
+     * 衝突の写し [copyItemId] について、どちらを残すかを決める(利用者が明示的に選んだときだけ呼ぶ)。変更は送信待ちに積まれ、
+     * 同期で全端末に届く。写しでない・無いアイテムは [ItemNotFoundException]、書けない保管庫は [VaultPermissionException]。
+     * [ConflictChoice.KEEP_COPY] で元のアイテムが削除済みなら、削除の次の版として戻す。元のアイテムが端末に無ければ、写しの印だけを外す。
+     */
+    fun resolveConflict(vaultId: String, copyItemId: String, choice: ConflictChoice) {
+        requireWritable(vaultId, if (choice == ConflictChoice.KEEP_BOTH) VaultAction.WRITE else VaultAction.DELETE)
+        if (choice == ConflictChoice.KEEP_COPY) requireWritable(vaultId, VaultAction.WRITE, touch = false)
+        val copy = effectiveVersions(vaultId, copyItemId).lastOrNull()?.takeIf { !it.deleted } ?: throw ItemNotFoundException(vaultId, copyItemId)
+        val content = view(copy).content ?: throw IllegalStateException("衝突の写しを開けない")
+        val originalId = content.conflictOf ?: throw ItemNotFoundException(vaultId, copyItemId)
+        val original = effectiveVersions(vaultId, originalId).lastOrNull()
+        db.transaction {
+            when {
+                choice == ConflictChoice.KEEP_ORIGINAL -> append(vaultId, copyItemId, copy.version + 1, copy.version, OutboxKind.ItemDelete, null)
+                choice == ConflictChoice.KEEP_BOTH || original == null ->
+                    append(vaultId, copyItemId, copy.version + 1, copy.version, OutboxKind.ItemPut, content.withConflictOf(null))
+                else -> {
+                    // 元のアイテム自身が別の衝突の写しなら、その印は保つ
+                    val keep = if (original.deleted) null else view(original).content?.conflictOf
+                    append(vaultId, originalId, original.version + 1, original.version, OutboxKind.ItemPut, content.withConflictOf(keep))
+                    append(vaultId, copyItemId, copy.version + 1, copy.version, OutboxKind.ItemDelete, null)
+                }
+            }
+        }
     }
 
     /** 削除する(tombstone の版を積む。履歴は残る)。 */
@@ -325,10 +391,16 @@ class ItemRepository(
      *
      * 理由が [RejectReason.DELETED_ON_SERVER](削除済みのアイテムへの新規作成。T142)のときは、削除の次の版として作り直して積む
      * (解錠中で、書き込める保管庫であること。そうでなければ [SessionLockedException] / [VaultPermissionException])。
+     * [RejectReason.EDITED_ON_SERVER](別の端末の編集に当たった削除。FR-024)のときは、最新版の次の版として削除を積む
+     * (利用者が、相手の編集ごと削除すると選んだ。相手の版は履歴に残る)。
      */
     fun retryRejected(id: Long): Boolean {
         val rejected = db.outbox.all().firstOrNull { it.id == id && it.lastError != null } ?: return false
-        return if (rejected.lastError == RejectReason.DELETED_ON_SERVER) reviveOnDeleted(rejected) else requeueRejected(id)
+        return when (rejected.lastError) {
+            // どちらも、土台を確定済みの最新版に付け替えてから送る(元の土台のまま戻すと同じ 409 で止まり続ける)
+            RejectReason.DELETED_ON_SERVER, RejectReason.EDITED_ON_SERVER -> reviveOnDeleted(rejected)
+            else -> requeueRejected(id)
+        }
     }
 
     /**
@@ -337,12 +409,12 @@ class ItemRepository(
      * 同じ理由で一緒に退避された後続の変更も、順序を保って作り直す。開けない暗号文があれば [IllegalStateException](何も書かない)。
      */
     private fun reviveOnDeleted(target: OutboxEntry): Boolean {
-        requireWritable(target.vaultId, VaultAction.WRITE)
+        requireWritable(target.vaultId, if (target.kind == OutboxKind.ItemDelete) VaultAction.DELETE else VaultAction.WRITE)
         val vault = db.getVault(target.vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
         val vk = session.vaultKeyFor(db, target.vaultId, vault.keyGeneration) ?: throw VaultPermissionException("保管庫の鍵が開けない: ${target.vaultId}")
         val chain = db.outbox.all().filter {
             it.id >= target.id && it.vaultId == target.vaultId && it.itemId == target.itemId &&
-                it.lastError == RejectReason.DELETED_ON_SERVER
+                it.lastError == target.lastError
         }
         var base = db.itemHistory(target.vaultId, target.itemId).filter { it.seq != null }.maxOfOrNull { it.version } ?: 0L
         class Planned(val old: OutboxEntry, val base: Long, val payload: ByteArray)

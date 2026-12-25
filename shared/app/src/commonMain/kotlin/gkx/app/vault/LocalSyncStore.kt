@@ -131,6 +131,22 @@ class LocalSyncStore(
     }
 
     /**
+     * 衝突の写しへ付け替える(FR-024): 写しへの変更をキューの末尾に積み、写しの未送信のローカル版を作り、元の変更を外す。
+     * 元のアイテムの未送信のローカル版は、対応する変更が無くなるので見えなくなる(同じ版番号の確定版が届けば置き換わる)。
+     */
+    override fun moveToConflictCopy(id: Long, newItemId: String, newBaseVersion: Long, newPayload: ByteArray, keyGeneration: Long): PendingChange? {
+        val e = db.outbox.all().firstOrNull { it.id == id } ?: return null
+        if (e.kind != OutboxKind.ItemPut) return null
+        val now = clock.nowEpochMillis() / 1000
+        db.putItemVersion(
+            ItemVersionRecord(e.vaultId, newItemId, newBaseVersion + 1, null, newPayload, deleted = false, authorMember = selfMemberId, createdAt = now, keyGeneration = keyGeneration),
+        )
+        val newId = db.outbox.enqueue(OutboxKind.ItemPut, e.vaultId, newItemId, newBaseVersion, newPayload, e.createdAt, keyGeneration)
+        db.outbox.ack(id)
+        return PendingChange(newId, PendingKind.PUT, e.vaultId, newItemId, newBaseVersion, newPayload, 0, keyGeneration)
+    }
+
+    /**
      * 保管庫を保存する。初めて見る共有の保管庫には「現行の版の取り直しが要る」印を付ける(途中から入った保管庫のアイテムは
      * 過去の seq にあり、通常の pull では届かない)。すでに知っている共有の保管庫の持ち主が変わったら、利用者に知らせる印を付ける
      * (R-10。持ち主は包みの送り主として信頼する相手なので、黙って変えない)。

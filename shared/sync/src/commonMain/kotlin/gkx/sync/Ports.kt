@@ -115,6 +115,31 @@ fun interface PayloadRebaser {
     fun rebase(change: PendingChange, newVersion: Long): RebaseResult
 }
 
+/** [ConflictCopier.copy] の結果。 */
+sealed interface ConflictCopy {
+    /**
+     * 写しを作った。[itemId] は写しの新しいアイテム ID、[payloads] は渡された変更と同じ順の暗号文(写しの版 1, 2, … 用)、
+     * [keyGeneration] は封じた鍵の世代。
+     */
+    class Copied(val itemId: String, val payloads: List<ByteArray>, val keyGeneration: Long) : ConflictCopy
+
+    /** 自分の最後の編集の内容が、サーバーの最新版と同じ(衝突ではない。写しを作らず、自分の変更を外す)。 */
+    data object SameAsLatest : ConflictCopy
+
+    /** ロック中(鍵を借りられない)。変更はキューに残す。 */
+    data object Locked : ConflictCopy
+    class Failed(val reason: String) : ConflictCopy
+}
+
+/**
+ * 衝突の両方保持(FR-024。ADR-008 改訂)の差し込み口。409 で、同じアイテムへの未送信の編集([chain]。送信順。PUT だけ)を
+ * 「衝突の写し」(別のアイテム。暗号文の中に元のアイテムの ID を持つ)に作り替える。復号が要るので実体は app 層。例外は投げない。
+ * [latest] はサーバーの最新版(削除でない)。
+ */
+fun interface ConflictCopier {
+    fun copy(chain: List<PendingChange>, latest: gkx.domain.ItemVersion): ConflictCopy
+}
+
 /** [SyncStore.putItemVersion] の結果。 */
 sealed interface PutVersionResult {
     data object Stored : PutVersionResult
@@ -132,6 +157,12 @@ object RejectReason {
      * 利用者が再送を選んだら、app 層が削除の次の版として作り直してから送る(土台 0 のまま戻すと同じ理由で止まり続ける)。
      */
     const val DELETED_ON_SERVER = "deleted_on_server"
+
+    /**
+     * 削除が、別の端末の編集に当たった(FR-024)。相手の編集を黙って消さずに退避した。利用者が再送を選んだら、
+     * app 層が最新版の次の版として削除を作り直してから送る。破棄すれば、アイテムは相手の編集のまま残る。
+     */
+    const val EDITED_ON_SERVER = "edited_on_server"
 
     /**
      * 自分が保管庫から外れた(ADR-020 D-7)。端末はその保管庫の鍵と暗号文を消し、未送信の変更はここに残す
@@ -235,6 +266,13 @@ interface SyncStore {
      * [keyGeneration] は [newPayload] を封じた鍵の世代。
      */
     fun rebasePending(id: Long, newBaseVersion: Long, newPayload: ByteArray, keyGeneration: Long)
+
+    /**
+     * 未送信の変更 [id] を、衝突の写し [newItemId] への変更(土台 [newBaseVersion]。PUT)に付け替える(FR-024)。
+     * 元のアイテムの未送信のローカル版は見えなくなり、写しのローカル版(版 = 土台 + 1)ができる。送信順は写しの中で保つ。
+     * 付け替えた変更を返す(id は変わってよい)。扱えない保存先は null(既定)。
+     */
+    fun moveToConflictCopy(id: Long, newItemId: String, newBaseVersion: Long, newPayload: ByteArray, keyGeneration: Long): PendingChange? = null
 
     fun putVault(v: VaultInfo)
 

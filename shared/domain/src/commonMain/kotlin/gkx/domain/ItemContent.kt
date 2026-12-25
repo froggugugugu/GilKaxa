@@ -15,6 +15,20 @@ enum class ItemType(val wire: String) {
 sealed interface ItemContent {
     val type: ItemType
     val name: String
+
+    /**
+     * 衝突の写しの印(FR-024。ADR-008): このアイテムが「別の端末の編集とぶつかった、手元の編集の写し」なら、元のアイテムの ID。
+     * ふつうのアイテムは null。暗号文の中にだけ置く(サーバーには見えない)。利用者がどちらを残すか選ぶと、写しは消えるか、印が外れる。
+     */
+    val conflictOf: String?
+}
+
+/** 衝突の印だけを替えた写し(ほかの保存値は変えない)。 */
+fun ItemContent.withConflictOf(itemId: String?): ItemContent = when (this) {
+    is LoginItem -> copy(conflictOf = itemId)
+    is SecureNoteItem -> copy(conflictOf = itemId)
+    is CreditCardItem -> copy(conflictOf = itemId)
+    is PasskeyItem -> PasskeyItem(name, relyingParty, username, displayName, userHandle, credentialId, privateKey, createdAt, itemId)
 }
 
 data class LoginItem(
@@ -25,6 +39,7 @@ data class LoginItem(
     val notes: String? = null,
     /** ワンタイムコードの設定(`otpauth://totp/...` の URI。[TotpUri] で読む)。無ければ null。 */
     val totp: String? = null,
+    override val conflictOf: String? = null,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.LOGIN
     override fun toString(): String = "LoginItem(<redacted>)"
@@ -33,6 +48,7 @@ data class LoginItem(
 data class SecureNoteItem(
     override val name: String,
     val body: String,
+    override val conflictOf: String? = null,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.SECURE_NOTE
     override fun toString(): String = "SecureNoteItem(<redacted>)"
@@ -50,6 +66,7 @@ data class CreditCardItem(
     /** セキュリティコード(数字 3〜4 桁)。 */
     val code: String? = null,
     val notes: String? = null,
+    override val conflictOf: String? = null,
 ) : ItemContent {
     override val type: ItemType get() = ItemType.CREDIT_CARD
     override fun toString(): String = "CreditCardItem(<redacted>)"
@@ -82,6 +99,7 @@ enum class OpenFailure {
  *               "private_key":B64(PKCS#8 の DER。ADR-019),"created_at":N?}
  * credit_card: {"type":"credit_card","name":S,"number":S(数字のみ),"expiry":"YYYY-MM"?,"holder":S?,"code":S?,"notes":S?}
  * ```
+ * どの種類にも任意の `"conflict_of":UUID`(衝突の写しの印。元のアイテムの ID。FR-024)が最後に付く。
  * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
  */
 object ItemSchema {
@@ -106,6 +124,7 @@ object ItemSchema {
         }
         if (content.name.isBlank()) errors += "name が空"
         limit("name", content.name, MAX_NAME)
+        if (content.conflictOf?.let { isCanonicalUuid(it) } == false) errors += "conflict_of が UUID でない"
         when (content) {
             is LoginItem -> {
                 limit("username", content.username, MAX_FIELD)
@@ -170,6 +189,7 @@ object ItemSchema {
                 content.createdAt?.let { fields["created_at"] = JsonNumber(it.toString()) }
             }
         }
+        content.conflictOf?.let { fields["conflict_of"] = JsonString(it) }
         return Json.stringify(JsonObject(fields)).encodeToByteArray()
     }
 
@@ -201,6 +221,8 @@ object ItemSchema {
         }
 
         val name = str("name") ?: return bad
+        val (conflictOf, conflictOk) = optStr("conflict_of")
+        if (!conflictOk) return bad
         val content: ItemContent = when (str("type")) {
             ItemType.LOGIN.wire -> {
                 val (url, urlOk) = optStr("url")
@@ -214,16 +236,17 @@ object ItemSchema {
                     url = url,
                     notes = notes,
                     totp = totp,
+                    conflictOf = conflictOf,
                 )
             }
-            ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad)
+            ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad, conflictOf = conflictOf)
             ItemType.CREDIT_CARD.wire -> {
                 val (expiry, expiryOk) = optStr("expiry")
                 val (holder, holderOk) = optStr("holder")
                 val (code, codeOk) = optStr("code")
                 val (notes, notesOk) = optStr("notes")
                 if (!expiryOk || !holderOk || !codeOk || !notesOk) return bad
-                CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes)
+                CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes, conflictOf = conflictOf)
             }
             ItemType.PASSKEY.wire -> {
                 val (displayName, displayOk) = optStr("display_name")
@@ -242,6 +265,7 @@ object ItemSchema {
                     credentialId = ItemBytes.decode(str("credential_id") ?: return bad) ?: return bad,
                     privateKey = ItemBytes.decode(str("private_key") ?: return bad) ?: return bad,
                     createdAt = createdAt,
+                    conflictOf = conflictOf,
                 )
             }
             else -> return bad

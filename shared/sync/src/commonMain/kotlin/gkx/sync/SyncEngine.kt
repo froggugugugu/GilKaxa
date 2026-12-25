@@ -82,7 +82,7 @@ class SyncReport(
     /** 適用した変更(版)の数。 */
     val pulled: Int = 0,
     val pushed: Int = 0,
-    /** 409 を LWW で解決して再投稿した回数。 */
+    /** 409 を解決した回数(LWW の再投稿、または衝突の写しへの付け替え)。 */
     val conflictsResolved: Int = 0,
     /** 今回、恒久的に拒否され(403 など)キューに残した変更の数。 */
     val rejected: Int = 0,
@@ -111,6 +111,8 @@ class SyncReport(
     val rosterRejected: String? = null,
     /** 今回、封じ直しの計画で Outbox に積んだ変更の数(ADR-020 判断 5)。 */
     val resealPlanned: Int = 0,
+    /** 今回作った「衝突の写し」の数(FR-024。利用者がどちらを残すか選ぶ)。 */
+    val conflictCopies: Int = 0,
 )
 
 /**
@@ -126,6 +128,12 @@ class SyncReport(
  * - 恒久的(`viewer_cannot_write` / `not_member` / 404 / 4xx): 「送れなかった変更」に退避する(再送・破棄は L4 の API)。
  * - 新規作成(土台 0)の変更が、最新が削除のアイテムに 409 で当たったとき: 削除の上に封じ直さず、同じく退避する
  *   ([RejectReason.DELETED_ON_SERVER]。削除したアイテムを黙って復活させない。利用者が再送を選べば削除の次の版として送る)。
+ *
+ * 衝突の両方保持(FR-024。ADR-008 改訂。[policy] が `KeepBothOnConflict` で [conflictCopier] があるとき):
+ * - 409 のとき、自分の編集で相手の版を上書きしない。同じアイテムへの未送信の編集を「衝突の写し」(別のアイテム)に付け替えて送る。
+ *   内容が最新版と同じなら写しを作らず外す。衝突になるのは同じ土台からの別々の編集だけ(時刻は見ない)。
+ * - 自分の削除が相手の編集に当たったら、削除を通さず退避する([RejectReason.EDITED_ON_SERVER])。
+ * - 自分の編集が相手の削除に当たったら、土台が 0 でなくても復活させず退避する([RejectReason.DELETED_ON_SERVER])。
  *
  * 共有の保管庫と鍵の世代(ADR-020。規約バージョン 2):
  * - 保存先のカーソルが古い規約バージョンで作られていたら、1 度だけ `since=0` から取り直す(版 1 の応答には共有の変更が無いため)。
@@ -156,6 +164,11 @@ class SyncEngine(
     private val rosterVerifier: RosterVerifier? = null,
     /** 封じ直しの計画(ADR-020 判断 5。app 層の実体)。pull の後・push の前に呼ぶ。null なら呼ばない。 */
     private val resealPlanner: ResealPlanner? = null,
+    /**
+     * 衝突の写しを作る口(FR-024。app 層の実体)。[policy] が両方保持(`KeepBothOnConflict`)を選び、これが非 null のときだけ使う。
+     * null なら LWW の再投稿に倒す。
+     */
+    private val conflictCopier: ConflictCopier? = null,
 ) {
     private val rosterSync: RosterSync? = rosterVerifier?.let { RosterSync(api, store, restore.serverId, it) }
 
@@ -206,11 +219,12 @@ class SyncEngine(
         var marked = 0
         var rosterRejected: String? = null
         var resealPlanned = 0
+        var conflictCopies = 0
         var lastRosterVersion = 0L
         val warnings = ArrayList<String>()
         fun report(status: SyncStatus, rejectedTotal: Int, orphans: Int, phase: ResyncPhase) = SyncReport(
             status, pulled, pushed, conflicts, rejected, warnings.toList(), deferred, rejectedTotal, rewound, reclaimed, orphans, phase, resent, marked,
-            rosterRejected, resealPlanned,
+            rosterRejected, resealPlanned, conflictCopies,
         )
     }
 
@@ -705,13 +719,20 @@ class SyncEngine(
             }
             return null
         }
+        val resolution = policy.onConflict(latest)
+        val copier = conflictCopier
+        if (resolution is ConflictResolution.KeepBoth && copier != null) {
+            keepBoth(change, latest, copier, pending, nextIdx, deferredItems, dropped, c)
+            return null
+        }
         if (retriesExceeded) {
             deferredItems += key(change)
             c.deferred++
             return null
         }
-        val newBase = when (val res = policy.onConflict(latest)) {
-            is ConflictResolution.RebaseOnLatest -> res.newBaseVersion
+        val newBase = when (resolution) {
+            is ConflictResolution.RebaseOnLatest -> resolution.newBaseVersion
+            is ConflictResolution.KeepBoth -> resolution.fallback.newBaseVersion
         }
         // 先に全部作り直してから書く(途中でロックに当たっても、キューを半端に書き換えない)。
         class Planned(val index: Int, val change: PendingChange, val newBase: Long, val payload: ByteArray, val keyGeneration: Long)
@@ -761,6 +782,73 @@ class SyncEngine(
         }
         c.conflicts++
         return rebased
+    }
+
+    /**
+     * 衝突の両方保持(FR-024)。最新版は取り込み済み。同じアイテムへの未送信の変更(この変更と後続)をまとめて扱う:
+     * - 封じ直しだけの後続は捨てる。
+     * - 削除を含む(自分の最後の意図は削除): 相手も削除済みなら外す。相手が編集していたら、削除より前の自分の編集は外し
+     *   (自分で消した内容)、削除を [RejectReason.EDITED_ON_SERVER] で退避する。
+     * - 編集だけで、相手が削除済み: 復活させず [RejectReason.DELETED_ON_SERVER] で退避する。
+     * - 編集だけ: 写しに付け替えて、この同期の中で送る。内容が最新版と同じなら外す。ロック中なら次回に回す。
+     */
+    private fun keepBoth(
+        change: PendingChange,
+        latest: gkx.domain.ItemVersion,
+        copier: ConflictCopier,
+        pending: MutableList<PendingChange>,
+        nextIdx: Int,
+        deferredItems: MutableSet<String>,
+        dropped: MutableSet<Long>,
+        c: Counters,
+    ) {
+        val chain = ArrayList<PendingChange>()
+        chain += change
+        for (i in nextIdx until pending.size) {
+            val n = pending[i]
+            if (n.id in dropped || n.vaultId != change.vaultId || n.itemId != change.itemId) continue
+            if (n.kind == PendingKind.PUT && n.resealed) {
+                store.ack(n.id)
+                dropped += n.id
+            } else chain += n
+        }
+        fun ackAll(list: List<PendingChange>) = list.forEach {
+            store.ack(it.id)
+            dropped += it.id
+        }
+        fun rejectAll(list: List<PendingChange>, reason: String) = list.forEach {
+            store.markFailed(it.id, reason)
+            dropped += it.id
+            c.rejected++
+        }
+        val deleteAt = chain.indexOfFirst { it.kind == PendingKind.DELETE }
+        if (deleteAt >= 0) {
+            if (latest.deleted) return ackAll(chain)
+            ackAll(chain.subList(0, deleteAt))
+            return rejectAll(chain.subList(deleteAt, chain.size), RejectReason.EDITED_ON_SERVER)
+        }
+        if (latest.deleted) return rejectAll(chain, RejectReason.DELETED_ON_SERVER)
+        when (val r = copier.copy(chain, latest)) {
+            ConflictCopy.Locked -> {
+                deferredItems += key(change)
+                c.deferred++
+            }
+            ConflictCopy.SameAsLatest -> ackAll(chain)
+            is ConflictCopy.Failed -> rejectAll(chain, "conflict_copy_failed:${r.reason}")
+            is ConflictCopy.Copied -> {
+                if (r.payloads.size != chain.size) return rejectAll(chain, "conflict_copy_failed:size")
+                for ((i, n) in chain.withIndex()) {
+                    val moved = store.moveToConflictCopy(n.id, r.itemId, i.toLong(), r.payloads[i], r.keyGeneration)
+                    dropped += n.id
+                    if (moved == null) {
+                        store.markFailed(n.id, "conflict_copy_failed:store")
+                        c.rejected++
+                    } else pending += moved
+                }
+                c.conflicts++
+                c.conflictCopies++
+            }
+        }
     }
 
     private fun statusFor(e: ApiError): SyncStatus = when (e) {

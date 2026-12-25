@@ -7,9 +7,15 @@ sealed interface ConflictResolution {
      * 上書きされた版は履歴に残る(FR-008)。
      */
     data class RebaseOnLatest(val latest: ItemVersion, val newBaseVersion: Long) : ConflictResolution
+
+    /**
+     * 両方を残す(FR-024。ADR-008 改訂): 最新版を取り込み、自分の編集は上書きに使わず「衝突の写し」(別のアイテム。暗号文の中に
+     * 元のアイテムの ID を持つ)として送る。どちらを残すかは利用者が選ぶ。写しを作れない組み立てでは [fallback] に倒す。
+     */
+    data class KeepBoth(val latest: ItemVersion, val fallback: RebaseOnLatest) : ConflictResolution
 }
 
-/** 競合ルール。M1 は LWW([LastWriterWins])。M2 では別アイテムとして保存して選ばせる(FR-024)実装を足す。 */
+/** 競合ルール。M1 は LWW([LastWriterWins])。M2 は別アイテムとして保存して選ばせる([KeepBothOnConflict]。FR-024)。 */
 interface ConflictPolicy {
     fun onConflict(latest: ItemVersion): ConflictResolution
 
@@ -32,4 +38,15 @@ object LastWriterWins : ConflictPolicy {
 
     /** 版を新旧順(古い → 新しい)に並べる。 */
     fun ordered(versions: List<ItemVersion>): List<ItemVersion> = versions.sortedWith { x, y -> compare(x.stamp, y.stamp) }
+}
+
+/**
+ * 衝突の両方保持(FR-024)。衝突になるのは「同じ土台の版からの別々の編集」だけ(サーバーの 409 = `base_version` の不一致)で、
+ * 時刻の近さでは衝突にしない。新旧の順序は [LastWriterWins] と同じ(サーバーの seq が決める)。
+ */
+object KeepBothOnConflict : ConflictPolicy {
+    override fun onConflict(latest: ItemVersion): ConflictResolution =
+        ConflictResolution.KeepBoth(latest, ConflictResolution.RebaseOnLatest(latest, newBaseVersion = latest.version))
+
+    override fun compare(a: VersionStamp, b: VersionStamp): Int = LastWriterWins.compare(a, b)
 }

@@ -45,6 +45,9 @@ import gkx.app.vault.SharingError
 import gkx.app.vault.SharingResult
 import gkx.app.vault.VaultSharing
 import gkx.app.vault.VaultSummary
+import gkx.app.vault.ConflictChoice
+import gkx.app.vault.ItemConflict
+import gkx.app.vault.ItemConflictCopier
 import gkx.app.vault.ItemNotFoundException
 import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
@@ -71,6 +74,7 @@ import gkx.crypto.Wipe
 import gkx.domain.LoginItem
 import gkx.domain.PasskeyItem
 import gkx.domain.UrlMatch
+import gkx.domain.KeepBothOnConflict
 import gkx.domain.KeyHierarchy
 import gkx.domain.MemberRole
 import gkx.domain.PersonalKeys
@@ -277,6 +281,9 @@ class AppRuntime internal constructor(
             planner = RestoreResyncPlanner(db, session, w.clock, keys),
             rosterVerifier = rosterVerifier,
             resealPlanner = ResealPlanner { items.planReseals() },
+            // 衝突は両方を残す(FR-024。ADR-008 改訂): 409 で相手の版を上書きせず、自分の編集を写しとして送る
+            policy = KeepBothOnConflict,
+            conflictCopier = ItemConflictCopier(db, session, keys),
         )
         val rosterSync = RosterSync(api, store, record.serverId, rosterVerifier)
         val sharing = VaultSharing(db, session, api, rosterSync, keys, w.random)
@@ -879,6 +886,19 @@ class UnlockedVault internal constructor(
         }
         written
     }.also { if (it is AppResult.Ok && it.value > 0) autoSync?.requestSoon() }
+
+    /**
+     * 選択を待っている衝突(FR-024): 同じ版からの別々の編集がぶつかり、あとから届いた側の編集が「写し」として残っているもの。
+     * 写しは一覧にもふつうのアイテムとして出る(`ItemView.conflictOf` が元のアイテムの ID)。同期の状態が変わるたびに読み直す。ロック中は空。
+     */
+    fun conflicts(): List<ItemConflict> = readOr(emptyList()) { items.conflicts() }
+
+    /**
+     * 衝突の写し [copyItemId] について、どちらを残すかを決める(利用者が選んだときだけ呼ぶ)。選ばれなかった側は履歴に残る。
+     * 結果は同期で全端末に届く。写しでない・もう無いなら `NotFound`、見るだけの保管庫なら `ReadOnly`。
+     */
+    fun resolveConflict(vaultId: String, copyItemId: String, choice: ConflictChoice): AppResult<Unit> =
+        guarded { items.resolveConflict(vaultId, copyItemId, choice) }.afterWrite()
 
     /** 恒久的に拒否されて送れなかった変更(古い順)。ロック中は空。 */
     fun rejectedChanges(): List<RejectedChange> = readOr(emptyList()) { items.rejectedChanges() }

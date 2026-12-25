@@ -6,6 +6,10 @@ import gkx.app.admin.MemberInvite
 import gkx.app.admin.PendingMember
 import gkx.app.common.Percent
 import gkx.app.common.b64
+import gkx.app.common.unb64
+import gkx.crypto.FamilyShares
+import gkx.crypto.SealedBox
+import gkx.crypto.SystemRandom
 import gkx.app.onboarding.KitSaveMethod
 import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.OnboardingState
@@ -237,6 +241,106 @@ class FamilyRecoveryFlowTest {
         assertTrue(f.rtB.status().incoming.single().configLost)
         assertFalse(runSync { f.b.familyRecoveryOverview() }.ok().configured)
         f.close()
+    }
+
+    @Test
+    fun lostCompletionResponseKeepsTheNewKeysAndIsConfirmedOnRetry() {
+        val f = family()
+        val (n, _) = f.startRecoveryOfB()
+        f.server.advanceClock(wait)
+        // 完了はサーバーに届いたが、応答と、その後の確認(/v1/me)の応答を失う
+        f.server.loseResponse = { _, path -> path.endsWith("/complete") || path == "/v1/me" }
+        assertEquals(RecoveryError.CompletionUnconfirmed, n.finish().err())
+        assertIs<AppState.NotEnrolled>(n.currentState)
+        assertNotNull(f.rtB.status().undo, "サーバーでは完了している")
+        // まだ確かめられないあいだは、同じ答えのまま(鍵を捨てない・新しい資格情報を作り直さない)
+        assertEquals(RecoveryError.CompletionUnconfirmed, n.finish().err())
+        // 通信が戻ったら、確認だけをやり直して解錠中になる(パスワードは最初に入れたもの)
+        f.server.loseResponse = null
+        val done = n.finish("ignored on retry").ok()
+        assertIs<AppState.Unlocked>(n.currentState)
+        done.vault.sync()
+        val gate = run { done.vault.lock(); assertIs<AppState.Locked>(n.currentState).gate }
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword(done.kit.secretKeyDisplay, newPassword, enableBiometrics = false) })
+        assertNull(assertIs<AppState.NotEnrolled>(AppFactory(TestDirs.newTempDir(), f.server).launch().also { f.extra += it }.currentState).setup.pendingFamilyRecovery())
+        f.close()
+    }
+
+    @Test
+    fun cancellingBetweenCollectAndCompleteRejectsTheCompletion() {
+        val f = family()
+        val (n, _) = f.startRecoveryOfB()
+        f.server.advanceClock(wait)
+        f.b.lock()
+        val alert = assertNotNull(f.rtB.status().alert)
+        // 受け取りの後で本人が止める → 完了は 401(理由は区別されない)
+        f.server.rewriteBody = { path, body -> if (path.endsWith("/collect")) body.also { runSync { f.rtB.cancelFamilyRecovery(alert.requestId) } } else body }
+        assertEquals(RecoveryError.CompletionRejected, n.finish().err())
+        f.server.rewriteBody = null
+        assertIs<AppState.NotEnrolled>(n.currentState)
+        assertNull(f.rtB.status().undo)
+        assertTrue(f.rtB.status().incoming.single().configLost, "渡した後の停止なので設定は消える")
+        f.close()
+    }
+
+    /** 受け取りの応答をすり替えるサーバー。どれも完了せず、資格情報は変わらない。 */
+    private fun rejectedWith(tamper: (Family, String, String) -> String): RecoveryError {
+        val f = family()
+        val (n, requestId) = f.startRecoveryOfB()
+        f.server.advanceClock(wait)
+        f.server.rewriteBody = { path, body -> if (path.endsWith("/collect")) tamper(f, requestId, body) else body }
+        val e = n.finish().err()
+        f.server.rewriteBody = null
+        assertIs<AppState.NotEnrolled>(n.currentState)
+        assertNull(f.rtB.status().undo, "完了していない")
+        val gate = run { f.b.lock(); assertIs<AppState.Locked>(f.rtB.currentState).gate }
+        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword("", password, enableBiometrics = false) }, "前のパスワードのまま")
+        f.close()
+        return e
+    }
+
+    private fun field(body: String, key: String): String = Regex("\"$key\":\"([^\"]*)\"").find(body)!!.groupValues[1]
+    private fun setField(body: String, key: String, value: String): String = body.replace("\"$key\":\"${field(body, key)}\"", "\"$key\":\"$value\"")
+
+    @Test
+    fun handoffWrappedByAKeyThatIsNotTheRostersApproverIsRejected() {
+        // サーバーが、承認者の包みを攻撃者の鍵で作ったものにすり替え、承認者の公開鍵も攻撃者のものと申告する
+        val attacker = SealedBox.generate()
+        val e = rejectedWith { f, requestId, body ->
+            val forged = FamilyShares.wrapHandoff(ByteArray(32) { 7 }, f.b.memberId, requestId, unb64(field(body, "ephemeral_pk"))!!, attacker.secretKey, SystemRandom)!!
+            setField(setField(body, "handoff_share", b64(forged)), "approver_personal_pk", b64(attacker.publicKey))
+        }
+        assertEquals(RecoveryError.MaterialRejected(CollectAbortReason.HANDOFF_SENDER_MISMATCH), e)
+    }
+
+    @Test
+    fun approverThatIsNotInTheRosterIsRejected() {
+        val e = rejectedWith { _, _, body -> setField(body, "approver_member_id", "99999999-9999-4999-8999-999999999999") }
+        assertEquals(RecoveryError.MaterialRejected(CollectAbortReason.APPROVER_NOT_IN_ROSTER), e)
+    }
+
+    @Test
+    fun responseWithoutARosterIsRejected() {
+        val e = rejectedWith { _, _, body -> body.substringBefore(",\"roster\":") + ",\"roster\":null}" }
+        assertEquals(RecoveryError.MaterialRejected(CollectAbortReason.ROSTER_MISSING), e)
+    }
+
+    @Test
+    fun rosterWithAChangedMemberIsRejectedBecauseTheAdminSignatureNoLongerVerifies() {
+        // 名簿の中の承認者の公開鍵を攻撃者のものに書き換える(署名は元のまま)
+        val attacker = SealedBox.generate()
+        val e = rejectedWith { _, _, body -> body.replace(field(body, "approver_personal_pk"), b64(attacker.publicKey)) }
+        assertEquals(RecoveryError.MaterialRejected(CollectAbortReason.ROSTER_BAD_SIGNATURE), e)
+    }
+
+    @Test
+    fun serverShareForAnotherRequestIsUnreadableAndNothingIsCompleted() {
+        // サーバーの封を、別の要求 ID の文脈で作ったものにすり替える(名簿の確かめは通るが、断片を使わない)
+        val e = rejectedWith { f, _, body ->
+            val other = FamilyShares.sealServerShare(ByteArray(32) { 1 }, f.b.memberId, "88888888-8888-4888-8888-888888888888", unb64(field(body, "ephemeral_pk"))!!)
+            setField(body, "server_share", b64(other))
+        }
+        assertEquals(RecoveryError.MaterialUnreadable, e)
     }
 
     @Test
