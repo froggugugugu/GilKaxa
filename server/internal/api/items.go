@@ -29,11 +29,14 @@ type itemJSON struct {
 	// 封じた鍵の世代と、封じ直しだけの版の印(ADR-020 判断 4 / 5)。
 	KeyGeneration int64 `json:"key_generation"`
 	Resealed      bool  `json:"resealed"`
+	// 封じ直しの版の元の更新者・更新日時(0005。封じ直しの版にだけ入る。それ以外はキーごと省く)。
+	OriginalAuthorMember *string `json:"original_author_member,omitempty"`
+	OriginalCreatedAt    *int64  `json:"original_created_at,omitempty"`
 }
 
 func toItemJSON(v store.ItemVersion) itemJSON {
 	return itemJSON{v.VaultID, v.ItemID, v.Version, v.Seq, base64.StdEncoding.EncodeToString(v.Blob), v.Deleted, v.AuthorMember, v.CreatedAt,
-		v.KeyGeneration, v.Resealed}
+		v.KeyGeneration, v.Resealed, v.OrigAuthorMember, v.OrigCreatedAt}
 }
 
 // staleKeyGenerationResponse は OpenAPI の StaleKeyGenerationError(409)。key_generation は保管庫の今の世代。

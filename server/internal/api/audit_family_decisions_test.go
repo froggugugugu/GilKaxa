@@ -136,8 +136,8 @@ func TestDecisionFamilyUndo(t *testing.T) {
 	}
 }
 
-// H-1: 退避は 30 日で使えなくなり、削除ジョブが消す。期限内は、次の完了が有っても上書きしない。
-func TestDecisionFamilyUndoWindowAndKeepFirst(t *testing.T) {
+// H-1: 退避は 30 日で使えなくなり、削除ジョブが消す。
+func TestDecisionFamilyUndoWindow(t *testing.T) {
 	ctx := context.Background()
 	t.Run("30 日", func(t *testing.T) {
 		e := frNew(t)
@@ -153,22 +153,119 @@ func TestDecisionFamilyUndoWindowAndKeepFirst(t *testing.T) {
 			t.Fatalf("期限の後の削除 = %+v %v", res, err)
 		}
 	})
-	t.Run("上書きしない", func(t *testing.T) {
+}
+
+// frSecondCompletion は、1 回めの完了(frComplete)の 1 時間後に、2 回めの完了が有った状態を作る(完了の取引がすることを、ストアで再現する。
+// 完了の口は、設定・承認・48 時間をもう一巡させないと通らないため)。1 回めの完了が置いた資格情報の鍵を mid(テストが秘密鍵を持つ鍵)に
+// 差し替えてから、それを退避に積み(要求 ID は frRequest2)、資格情報を乗っ取った相手の値に置き換える。2 回めの完了の時刻を返す。
+func frSecondCompletion(t *testing.T, e *frEnv, mid ed25519.PrivateKey) int64 {
+	t.Helper()
+	ctx := context.Background()
+	e.clock.advance(time.Hour)
+	if err := e.st.Update(ctx, func(q *store.Queries) error {
+		if err := q.UpdateCredentials(ctx, frPrincipal, []byte("MID-SALT"), "{}", mid.Public().(ed25519.PublicKey), []byte("MID-EWRAP"), nil); err != nil {
+			return err
+		}
+		m, err := q.GetMember(ctx, frPrincipal)
+		if err != nil {
+			return err
+		}
+		if err := q.StashRecoveryUndo(ctx, store.RecoveryUndo{MemberID: frPrincipal, RequestID: frRequest2, NewDeviceID: "cccccccc-0000-4000-8000-0000000000fd",
+			KDFSalt: m.KDFSalt, KDFParams: m.KDFParams, AccountAuthPK: m.AccountAuthPK, EWrapPersonalSK: m.EWrapPersonalSK,
+			AdminSignWrap: m.AdminSignWrap, RecoveryWrap: m.RecoveryWrap, RecoveryAuthPK: m.RecoveryAuthPK}); err != nil {
+			return err
+		}
+		return q.UpdateCredentials(ctx, frPrincipal, []byte("EVIL-SALT"), "{}", bytes.Repeat([]byte{0xEE}, 32), []byte("EVIL-EWRAP"), nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return e.clock.now.Load()
+}
+
+// 2026-12-25 人間の決定: 退避は完了ごとに積む。30 日以内に 2 回めの復旧が有っても、どちらの完了も取り消せる。
+// 取り消すのは要求 ID で選んだ完了と、それより後の完了。それより前の完了の退避は残る。
+func TestDecisionFamilyUndoStack(t *testing.T) {
+	ctx := context.Background()
+	mid := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{95}, 32))
+	prepare := func(t *testing.T) (*frEnv, store.Member, int64, int64) {
 		e := frNew(t)
 		before := e.member(frPrincipal)
-		frComplete(t, e)
-		// 乗っ取った相手が、置き換えた資格情報でもう一度復旧をやり直しても、退避は最初の「復旧の前」のまま
-		if err := e.st.Update(ctx, func(q *store.Queries) error {
-			return q.StashRecoveryUndo(ctx, store.RecoveryUndo{MemberID: frPrincipal, RequestID: frRequest2, NewDeviceID: "x",
-				KDFSalt: []byte("EVIL"), KDFParams: "{}", AccountAuthPK: []byte("EVIL"), EWrapPersonalSK: []byte("EVIL"),
-				RecoveryWrap: []byte("EVIL"), RecoveryAuthPK: []byte("EVIL")})
-		}); err != nil {
-			t.Fatal(err)
+		first := frComplete(t, e)
+		// 1 回めの完了で登録された端末(2 回めの完了より前から有る)
+		e.actors["new"] = &t17Actor{member: frPrincipal, device: frNewDevice, priv: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{93}, 32))}
+		second := frSecondCompletion(t, e, mid)
+		return e, before, first, second
+	}
+	t.Run("状態は端末ごとに取り消せる完了を新しい順で返す", func(t *testing.T) {
+		e, before, first, second := prepare(t)
+		st := e.status("principal")
+		if st.undoIDs() != frRequest2+","+frRequest || st.Undo == nil || st.Undo.RequestID != frRequest2 {
+			t.Fatalf("前から有った端末の undos = %q undo = %+v", st.undoIDs(), st.Undo)
 		}
-		u, err := e.st.R.GetRecoveryUndo(ctx, frPrincipal)
-		if err != nil || u.RequestID != frRequest || !bytes.Equal(u.AccountAuthPK, before.AccountAuthPK) {
-			t.Fatalf("退避が上書きされた: %+v %v", u, err)
+		if st.Undos[0].CompletedAt != second || st.Undos[0].KDFSalt != b64([]byte("MID-SALT")) ||
+			st.Undos[1].CompletedAt != first || st.Undos[1].KDFSalt != b64(before.KDFSalt) {
+			t.Fatalf("undos の中身 = %+v", st.Undos)
 		}
+		// 1 回めの完了で登録された端末が取り消せるのは、2 回めの完了だけ
+		if st := e.status("new"); st.undoIDs() != frRequest2 || st.Undo == nil || st.Undo.RequestID != frRequest2 {
+			t.Fatalf("1 回めの完了で登録された端末の undos = %q", st.undoIDs())
+		}
+		// 取り消せる完了の無い人
+		if st := e.status("other"); st.Undo != nil || st.Undos == nil || len(st.Undos) != 0 {
+			t.Fatalf("ほかの人の undo = %+v undos = %+v", st.Undo, st.Undos)
+		}
+	})
+	t.Run("2 回めだけを取り消す", func(t *testing.T) {
+		e, before, _, _ := prepare(t)
+		// 2 回めの完了の退避の鍵は mid。1 回めの前の鍵では取り消せない(逆も同じ)
+		t121Want(t, e.do("new", "POST", "/v1/recovery/undo", e.undoBody("new", frRequest2, e.acct["principal"])), 403, "current_auth_invalid", "別の完了の鍵")
+		t121Want(t, e.do("new", "POST", "/v1/recovery/undo", e.undoBody("new", frRequest, e.acct["principal"])), 404, "recovery_undo_not_available", "自分が登録された完了")
+		t121Want(t, e.do("new", "POST", "/v1/recovery/undo", e.undoBody("new", frRequest2, mid)), 200, "", "2 回めの完了の取り消し")
+		m := e.member(frPrincipal)
+		if !bytes.Equal(m.AccountAuthPK, mid.Public().(ed25519.PublicKey)) || string(m.KDFSalt) != "MID-SALT" {
+			t.Fatalf("2 回めの完了の前の値に戻っていない: %q", m.KDFSalt)
+		}
+		// 1 回めの完了の退避は残り、前から有った端末は、まだ 1 回めも取り消せる
+		if st := e.status("principal"); st.undoIDs() != frRequest {
+			t.Fatalf("残った undos = %q", st.undoIDs())
+		}
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), 200, "", "1 回めの完了の取り消し")
+		m = e.member(frPrincipal)
+		if !bytes.Equal(m.AccountAuthPK, before.AccountAuthPK) || !bytes.Equal(m.KDFSalt, before.KDFSalt) || !bytes.Equal(m.RecoveryAuthPK, before.RecoveryAuthPK) {
+			t.Fatal("最初の値に戻っていない")
+		}
+		if us, err := e.st.R.ListRecoveryUndo(ctx, frPrincipal); err != nil || len(us) != 0 {
+			t.Fatalf("退避が残っている: %+v %v", us, err)
+		}
+	})
+	t.Run("1 回めを取り消すと 2 回めも無かったことになる", func(t *testing.T) {
+		e, before, _, _ := prepare(t)
+		rec := e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"]))
+		t121Want(t, rec, 200, "", "1 回めの完了の取り消し")
+		if m := e.member(frPrincipal); !bytes.Equal(m.AccountAuthPK, before.AccountAuthPK) || !bytes.Equal(m.KDFSalt, before.KDFSalt) {
+			t.Fatal("最初の値に戻っていない")
+		}
+		// 1 回めの完了で登録された端末は無効になる(それ以後に登録された端末)
+		if d, _ := e.st.R.GetDevice(ctx, frNewDevice); d.Status != "revoked" {
+			t.Fatalf("1 回めの完了で登録された端末 = %s", d.Status)
+		}
+		if us, err := e.st.R.ListRecoveryUndo(ctx, frPrincipal); err != nil || len(us) != 0 {
+			t.Fatalf("後の完了の退避が残っている: %+v %v", us, err)
+		}
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest2, mid)), 404, "recovery_undo_not_available", "消えた 2 回めの取り消し")
+	})
+	t.Run("期限は完了ごと", func(t *testing.T) {
+		e, _, _, _ := prepare(t)
+		// 1 回めの完了から 30 日(2 回めはその 1 時間後なので、まだ期限内)
+		e.clock.advance(store.RecoveryUndoWindow - time.Hour)
+		if st := e.status("principal"); st.undoIDs() != frRequest2 {
+			t.Fatalf("1 回めの期限の後の undos = %q", st.undoIDs())
+		}
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), 404, "recovery_undo_not_available", "期限を過ぎた 1 回め")
+		if res, err := ops.RunPurge(ctx, e.st, e.clock, ops.PurgeConfig{}); err != nil || res.RecoveryUndoPurged != 1 {
+			t.Fatalf("削除 = %+v %v", res, err)
+		}
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest2, mid)), 200, "", "期限内の 2 回め")
 	})
 }
 
@@ -252,7 +349,7 @@ func TestDecisionRevokedDeviceMayWatchAndCancelOnly(t *testing.T) {
 		if len(st.IncomingRaw) != 1 || st.IncomingRaw[0].ID != frRequest || len(st.Approved) != 0 || len(st.Family) != 0 {
 			t.Fatalf("無効化された端末の状態 = %+v", st)
 		}
-		// 例外は 2 つの口だけ: 同期・アイテム・設定・要求の開始・取り消し・管理・名簿は通らない
+		// 例外は 2 つの口だけ: 同期・アイテム・設定・要求の開始・取り消し(取り消せる完了が無い)・管理・名簿は通らない
 		for name, rec := range map[string]*recT{
 			"同期":     e.do("principal", "GET", "/v1/sync?since=0", ""),
 			"名簿":     e.do("principal", "GET", "/v1/members", ""),
@@ -296,6 +393,73 @@ func TestDecisionRevokedDeviceMayWatchAndCancelOnly(t *testing.T) {
 		t121Want(t, e.do("approver", "POST", "/v1/recovery/requests", e.startBody(frRequest, frPrincipal)), 201, "", "要求の開始")
 		revoked(t, e.do("principal", "GET", "/v1/recovery/status", ""), "30 日より前に無効化された端末の状態")
 		revoked(t, e.do("principal", "POST", frCancelPath(frRequest), ""), "30 日より前に無効化された端末の停止")
+	})
+	// 2026-12-25 人間の決定: 乗っ取った相手が(管理者として)本人の端末を無効にしても、本人は完了を取り消せる。
+	// 通すのは、取り消せる完了が有り、端末の登録がその完了より前で、無効化がその完了の時か後のときだけ。口は status と undo の 2 つ。
+	t.Run("完了の後に無効化された端末は取り消せる", func(t *testing.T) {
+		e := frNew(t)
+		before := e.member(frPrincipal)
+		frComplete(t, e)
+		e.clock.advance(time.Hour)
+		revoke(t, e, "principal")
+		// 見えるのは、取り消せる完了だけ(進行中の要求は無い)
+		st := e.status("principal")
+		if st.undoIDs() != frRequest || st.Undo == nil || len(st.IncomingRaw) != 0 || len(st.Approved) != 0 || len(st.Family) != 0 {
+			t.Fatalf("無効化された端末の状態 = %+v", st)
+		}
+		// 例外は status と undo だけ: 停止(進行中の要求が無い)・同期・設定・要求の開始・管理は通らない
+		for name, rec := range map[string]*recT{
+			"停止":     e.do("principal", "POST", frCancelPath(frRequest), ""),
+			"同期":     e.do("principal", "GET", "/v1/sync?since=0", ""),
+			"名簿":     e.do("principal", "GET", "/v1/members", ""),
+			"設定の取得":  e.do("principal", "GET", "/v1/recovery/config", ""),
+			"設定の変更":  e.do("principal", "PUT", "/v1/recovery/config", e.configBody(2, frOther, 72)),
+			"設定をやめる": e.do("principal", "DELETE", "/v1/recovery/config", ""),
+			"要求の開始":  e.do("principal", "POST", "/v1/recovery/requests", e.startBody(frRequest2, frOther)),
+			"管理の状態":  e.do("principal", "GET", "/v1/admin/status", ""),
+		} {
+			revoked(t, rec, name)
+		}
+		// 前の鍵の署名は、無効化された端末でも要る
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["other"])), 403, "current_auth_invalid", "前の鍵ではない署名")
+		t121Want(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), 200, "", "無効化された端末からの取り消し")
+		if m := e.member(frPrincipal); !bytes.Equal(m.AccountAuthPK, before.AccountAuthPK) {
+			t.Fatal("資格情報が戻っていない")
+		}
+		// 取り消しても、その端末の無効化は解かない。取り消せる完了が無くなったら、例外も無くなる
+		if d, _ := e.st.R.GetDevice(context.Background(), e.actors["principal"].device); d.Status != "revoked" {
+			t.Fatalf("取り消した端末 = %s(無効のままのはず)", d.Status)
+		}
+		revoked(t, e.do("principal", "GET", "/v1/recovery/status", ""), "取り消しの後の状態")
+		revoked(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), "取り消しの後の取り消し")
+	})
+	t.Run("完了の前に無効化された端末は取り消せない", func(t *testing.T) {
+		e := frNew(t)
+		e.setup()
+		e.clock.advance(time.Hour)
+		revoke(t, e, "principal") // 待機中に無効化(本人が手放した・盗まれた端末)
+		e.clock.advance(frWait)
+		t121Want(t, e.anon(frCollectPath(frRequest), ""), 200, "", "受け取り")
+		t121Want(t, e.anon(frCompletePath(frRequest), e.completeBody(frRequest, frPrincipal, e.authPriv, false)), 200, "", "完了")
+		revoked(t, e.do("principal", "GET", "/v1/recovery/status", ""), "完了の前に無効化された端末の状態")
+		revoked(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), "完了の前に無効化された端末の取り消し")
+	})
+	t.Run("期限を過ぎた完了・ほかの人の完了・復旧で登録された端末", func(t *testing.T) {
+		e := frNew(t)
+		frComplete(t, e)
+		e.actors["new"] = &t17Actor{member: frPrincipal, device: frNewDevice, priv: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{93}, 32))}
+		e.clock.advance(time.Hour)
+		// 復旧で登録された端末(乗っ取った相手の端末)と、ほかの人の端末は、無効化されたら何もできない
+		for _, who := range []string{"new", "other", "approver"} {
+			revoke(t, e, who)
+			revoked(t, e.do(who, "GET", "/v1/recovery/status", ""), who+" の状態")
+			revoked(t, e.do(who, "POST", "/v1/recovery/undo", e.undoBody(who, frRequest, e.acct["principal"])), who+" の取り消し")
+		}
+		// 30 日を過ぎたら、本人の端末の例外も無くなる
+		revoke(t, e, "principal")
+		e.clock.advance(store.RecoveryUndoWindow)
+		revoked(t, e.do("principal", "GET", "/v1/recovery/status", ""), "期限の後の状態")
+		revoked(t, e.do("principal", "POST", "/v1/recovery/undo", e.undoBody("principal", frRequest, e.acct["principal"])), "期限の後の取り消し")
 	})
 	t.Run("ほかの人への要求", func(t *testing.T) {
 		e := frNew(t)

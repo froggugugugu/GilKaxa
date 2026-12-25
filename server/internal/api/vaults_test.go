@@ -645,7 +645,21 @@ func TestT124RotateRemovesMemberAndAdvancesGeneration(t *testing.T) {
 		t.Fatalf("今の世代 = %d", stale.KeyGeneration)
 	}
 	t121Want(t, e.do("editor", "PUT", item, `{"base_version":1,"blob":"QUJD"}`), 409, "stale_key_generation", "世代の省略(M1 の形)")
-	t121Want(t, e.do("editor", "PUT", item, `{"base_version":1,"blob":"REVG","key_generation":2,"resealed":true}`), 200, "", "封じ直し")
+	// 封じ直しの版には、サーバーが元の更新者・更新日時(前の版の値)を入れる。封じ直しでない版にはキーが無い
+	v1, err := e.st.R.GetItemVersion(context.Background(), t121Vault, t17ItemID(1), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = e.do("editor", "PUT", item, `{"base_version":1,"blob":"REVG","key_generation":2,"resealed":true}`)
+	t121Want(t, rec, 200, "", "封じ直し")
+	hist := e.do("editor", "GET", item+"/versions", "")
+	if n := strings.Count(hist.Body.String(), `"original_author_member"`); hist.Code != 200 || n != 1 {
+		t.Fatalf("履歴の original_author_member = %d 個(封じ直しの版の 1 個だけのはず): %s", n, hist.Body.String())
+	}
+	want := fmt.Sprintf(`"resealed":true,"original_author_member":%q,"original_created_at":%d`, v1.AuthorMember, v1.CreatedAt)
+	if !strings.Contains(hist.Body.String(), want) {
+		t.Fatalf("封じ直しの版の元の値が版 1 の値(%s)でない: %s", want, hist.Body.String())
+	}
 	// 削除は世代を問わない(版には今の世代が入る)
 	t121Want(t, e.del("editor", t121Vault, t17ItemID(1), 2), 200, "", "削除")
 	recItems := e.do("editor", "GET", "/v1/vaults/"+t121Vault+"/items", "")

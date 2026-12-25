@@ -63,7 +63,8 @@ type familyHandler struct {
 }
 
 // FamilyRecoveryModule は /v1/recovery/* を登録する。collect と complete は署名ヘッダなし(認証は断片の封と本文の署名)。
-// status と cancel だけは、無効化された本人の端末にも条件つきで許す(auth.RequireRecoveryWatch)。
+// status と cancel は、無効化された本人の端末にも条件つきで許す(auth.RequireRecoveryWatch)。
+// status と undo は、完了の後に無効化された本人の端末にも条件つきで許す(auth.RequireRecoveryUndo)。
 func FamilyRecoveryModule(fd FamilyRecoveryDeps) Module {
 	return func(mux *http.ServeMux, d Deps) {
 		if fd.Clock == nil {
@@ -91,17 +92,23 @@ func FamilyRecoveryModule(fd FamilyRecoveryDeps) Module {
 		signed := func(f func(http.ResponseWriter, *http.Request, auth.Principal)) http.Handler {
 			return with(fd.Auth.Require(), f)
 		}
-		// 無効化された本人の端末にも許す口(M-3)。この 2 つだけ。
+		// 無効化された本人の端末にも許す口(M-3 と、2026-12-25 人間の決定の「取り消し」)。status・cancel・undo の 3 つだけ。
 		watch := func(f func(http.ResponseWriter, *http.Request, auth.Principal)) http.Handler {
 			return with(fd.Auth.RequireRecoveryWatch(), f)
+		}
+		watchOrUndo := func(f func(http.ResponseWriter, *http.Request, auth.Principal)) http.Handler {
+			return with(fd.Auth.RequireRecoveryWatchOrUndo(), f)
+		}
+		undoable := func(f func(http.ResponseWriter, *http.Request, auth.Principal)) http.Handler {
+			return with(fd.Auth.RequireRecoveryUndo(), f)
 		}
 		mux.Handle("GET /v1/recovery/config", signed(h.getConfig))
 		mux.Handle("PUT /v1/recovery/config", signed(h.putConfig))
 		mux.Handle("DELETE /v1/recovery/config", signed(h.deleteConfig))
 		mux.Handle("POST /v1/recovery/requests", signed(h.start))
-		mux.Handle("GET /v1/recovery/status", watch(h.status))
+		mux.Handle("GET /v1/recovery/status", watchOrUndo(h.status))
 		mux.Handle("POST /v1/recovery/requests/{request_id}/cancel", watch(h.cancel))
-		mux.Handle("POST /v1/recovery/undo", signed(h.undo))
+		mux.Handle("POST /v1/recovery/undo", undoable(h.undo))
 		mux.HandleFunc("POST /v1/recovery/requests/{request_id}/collect", h.collect)
 		mux.HandleFunc("POST /v1/recovery/requests/{request_id}/complete", h.complete)
 	}
@@ -310,8 +317,8 @@ func (h *familyHandler) start(w http.ResponseWriter, r *http.Request, p auth.Pri
 }
 
 func (h *familyHandler) status(w http.ResponseWriter, r *http.Request, p auth.Principal) {
-	// 無効化された端末(M-3 の例外で通った)には、自分への進行中の要求だけを見せる
-	st, err := h.Svc.Status(r.Context(), p.Member.ID, p.Device.Status != "active")
+	// 無効化された端末(例外で通った)には、自分への進行中の要求と、その端末が取り消せる完了だけを見せる
+	st, err := h.Svc.Status(r.Context(), p.Member.ID, p.Device, p.Device.Status != "active")
 	if err != nil {
 		h.fail(w, "status", err)
 		return
@@ -323,13 +330,18 @@ func (h *familyHandler) status(w http.ResponseWriter, r *http.Request, p auth.Pr
 		}
 		return out
 	}
+	// undos は、この端末が取り消せる完了(新しい順)。undo はその先頭(いちばん新しい完了。無ければ null)
+	undos := make([]map[string]any, 0, len(st.Undos))
+	for _, u := range st.Undos {
+		undos = append(undos, map[string]any{"request_id": u.RequestID, "completed_at": u.CompletedAt, "expires_at": u.ExpiresAt,
+			"kdf_salt": b64(u.KDFSalt), "kdf_params": json.RawMessage(u.KDFParams)})
+	}
 	var undo any
-	if u := st.Undo; u != nil {
-		undo = map[string]any{"request_id": u.RequestID, "completed_at": u.CompletedAt, "expires_at": u.ExpiresAt,
-			"kdf_salt": b64(u.KDFSalt), "kdf_params": json.RawMessage(u.KDFParams)}
+	if len(undos) > 0 {
+		undo = undos[0]
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"now": st.Now, "incoming": list(st.Incoming), "approved": list(st.Approved),
-		"family": toRecoveryPendingJSON(st.Family), "undo": undo})
+		"family": toRecoveryPendingJSON(st.Family), "undo": undo, "undos": undos})
 }
 
 type undoRecoveryRequest struct {

@@ -32,6 +32,7 @@ func TestGetKeyWrap(t *testing.T) {
 }
 
 // PurgeItemVersions: 現行値と直前版は古くても残し、それ以前の古い版だけを消す。change_log も同じ seq を消す。
+// 現行値が古い tombstone のアイテムは、tombstone だけを残す(ゴミ箱の 30 日。2026-12-25 人間の決定)。
 func TestPurgeItemVersions(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
@@ -57,7 +58,7 @@ func TestPurgeItemVersions(t *testing.T) {
 		put(q, "b", 3, recent, false)
 		put(q, "c", 1, old, false) // c: 2 版とも古いが現行と直前 → 残る
 		put(q, "c", 2, old, false)
-		put(q, "d", 1, old, false) // d: 現行が古い tombstone → tombstone(3)と直前(2)が残り 1 は消える
+		put(q, "d", 1, old, false) // d: 現行が古い tombstone → tombstone(3)だけが残る(削除の前の暗号文 1, 2 は消える)
 		put(q, "d", 2, old, false)
 		put(q, "d", 3, old, true)
 		for v := int64(1); v <= 4; v++ { // e: 新しい → 何も消えない
@@ -72,11 +73,11 @@ func TestPurgeItemVersions(t *testing.T) {
 	if err := s.Update(ctx, func(q *Queries) (err error) { n, err = q.PurgeItemVersions(ctx, 5_000); return }); err != nil {
 		t.Fatal(err)
 	}
-	// a: 1,2,3 / d: 1 = 4 件(b の 1 は上書きが新しいので残る)
-	if n != 4 {
-		t.Fatalf("削除件数 = %d, want 4", n)
+	// a: 1,2,3 / d: 1,2 = 5 件(b の 1 は上書きが新しいので残る)
+	if n != 5 {
+		t.Fatalf("削除件数 = %d, want 5", n)
 	}
-	want := map[string][]int64{"a": {4, 5}, "b": {1, 2, 3}, "c": {1, 2}, "d": {2, 3}, "e": {1, 2, 3, 4}}
+	want := map[string][]int64{"a": {4, 5}, "b": {1, 2, 3}, "c": {1, 2}, "d": {3}, "e": {1, 2, 3, 4}}
 	for item, vers := range want {
 		got, err := s.R.ListItemVersions(ctx, "v1", item)
 		if err != nil {
@@ -105,8 +106,8 @@ func TestPurgeItemVersions(t *testing.T) {
 			items++
 		}
 	}
-	if items != 2+3+2+2+4 {
-		t.Errorf("change_log の item 行 = %d, want 13", items)
+	if items != 2+3+2+1+4 {
+		t.Errorf("change_log の item 行 = %d, want 12", items)
 	}
 	// 再実行しても何も消えない(冪等)
 	if err := s.Update(ctx, func(q *Queries) (err error) { n, err = q.PurgeItemVersions(ctx, 5_000); return }); err != nil || n != 0 {

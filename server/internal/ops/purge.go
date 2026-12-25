@@ -9,7 +9,7 @@ import (
 
 // 削除ジョブの既定値。
 const (
-	// DefaultHistoryRetention は tombstone と履歴の保持期間(ARCH B.3、Q-03)。
+	// DefaultHistoryRetention は履歴・古い世代の版・ゴミ箱(削除の前の暗号文)の保持期間(ARCH B.3、Q-03。2026-12-25 人間の決定)。
 	DefaultHistoryRetention = 30 * 24 * time.Hour
 	// DefaultNonceMaxAge はノンスの保持期間。時刻窓(±300 秒)の 2 倍で、窓を過ぎたノンスは再利用されても拒否される(ts 窓)。
 	DefaultNonceMaxAge = 600 * time.Second
@@ -52,12 +52,14 @@ type PurgeResult struct {
 }
 
 // RunPurge は期限切れのデータを 1 トランザクションで削除する。実行の間隔は呼び出し側(main の定期処理)が決める。
-//   - 履歴: 上書きされた時刻(次の版の created_at)が now - HistoryRetention より古い版のうち、現行値(最大 version)と直前版を除いたもの。
-//     tombstone も履歴として同じ条件で消える(現行値が tombstone の場合は、その tombstone と直前版が残る)。
+//   - 履歴: 上書きされた時刻(次の版の created_at)が now - HistoryRetention より古い版のうち、(1) 現行値(最大 version)でも
+//     直前版でもない版、(2) 鍵の世代が保管庫の今の世代より小さい版(直前版でも消す。ADR-020 R-5)、(3) 現行値が tombstone の
+//     アイテムの、tombstone より前の版(ゴミ箱。削除から HistoryRetention)。現行値は消さない(store.PurgeItemVersions)。
 //   - ノンス: ts が now - NonceMaxAge より古い request_nonce。
 //   - ops_event: ts が now - OpsEventRetention より古いもの。ただし opsEventKeepLatest の組ごとに最新の 1 件は残す。
 //   - 家族リカバリーの要求: 時間で失効したもの(待機 48 時間 + 7 日)を失効にして材料を消し(断片が渡っていたら本人の設定も消す)、
-//     終わってから RecoveryRequestRetention を過ぎた行を消す。取り消しのための退避(復旧の前の資格情報)は、完了から 30 日で消す。
+//     終わってから RecoveryRequestRetention を過ぎた行を消す。取り消しのための退避(完了ごとに 1 行。その完了の前の資格情報)は、
+//     それぞれの完了から 30 日で消す。
 //
 // 時刻は clock(nil なら実時計)から読む(NFR-010)。
 func RunPurge(ctx context.Context, st *store.Store, clock store.Clock, cfg PurgeConfig) (PurgeResult, error) {

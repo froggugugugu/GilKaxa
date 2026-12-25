@@ -252,6 +252,24 @@ type frStatus struct {
 	IncomingRaw []recoveryRequestJSON `json:"incoming"`
 	Approved    []recoveryRequestJSON `json:"approved"`
 	Family      []recoveryPendingJSON `json:"family"`
+	Undo        *frUndo               `json:"undo"`
+	Undos       []frUndo              `json:"undos"`
+}
+
+type frUndo struct {
+	RequestID   string `json:"request_id"`
+	CompletedAt int64  `json:"completed_at"`
+	ExpiresAt   int64  `json:"expires_at"`
+	KDFSalt     string `json:"kdf_salt"`
+}
+
+// undoIDs は状態の undos の要求 ID(新しい順)。
+func (s frStatus) undoIDs() string {
+	ids := []string{}
+	for _, u := range s.Undos {
+		ids = append(ids, u.RequestID)
+	}
+	return strings.Join(ids, ",")
 }
 
 func (e *frEnv) status(actor string) frStatus {

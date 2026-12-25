@@ -291,8 +291,10 @@ func (q *Queries) SweepRecoveryRequests(ctx context.Context, purgeBefore int64) 
 	return expired, purged, err
 }
 
-// RecoveryUndo は recovery_undo 行(家族リカバリーの完了で置き換える前の資格情報と復旧コード)。
+// RecoveryUndo は recovery_undo 行(家族リカバリーの完了で置き換える前の資格情報と復旧コード。完了ごとに 1 行。0005)。
+// ID は積んだ順(同じ人の中で、大きいほど後の完了)。
 type RecoveryUndo struct {
+	ID              int64
 	MemberID        string
 	RequestID       string
 	CompletedAt     int64
@@ -310,32 +312,56 @@ func (q *Queries) undoDeadline() int64 {
 	return q.clock.Now().Unix() - int64(RecoveryUndoWindow/time.Second)
 }
 
-// StashRecoveryUndo は、完了で置き換える前の値を退避する(完了と同じ取引)。completed_at は注入時計の現在時刻。
-// 期限内の退避がすでに有れば、何もしない(いちばん古い「復旧の前」を残す)。期限を過ぎた退避は置き換える。
+const recoveryUndoCols = `id, member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params, account_auth_pk,
+	e_wrap_personal_sk, admin_sign_wrap, recovery_wrap, recovery_auth_pk`
+
+func scanRecoveryUndo(s interface{ Scan(...any) error }) (RecoveryUndo, error) {
+	var u RecoveryUndo
+	err := s.Scan(&u.ID, &u.MemberID, &u.RequestID, &u.CompletedAt, &u.NewDeviceID, &u.KDFSalt, &u.KDFParams, &u.AccountAuthPK,
+		&u.EWrapPersonalSK, &u.AdminSignWrap, &u.RecoveryWrap, &u.RecoveryAuthPK)
+	return u, err
+}
+
+// StashRecoveryUndo は、完了で置き換える前の値を退避に積む(完了と同じ取引)。completed_at は注入時計の現在時刻。
+// 期限内の退避が有っても上書きしない(完了ごとに 1 行。どの完了も、その直前の値へ戻せる)。
 func (q *Queries) StashRecoveryUndo(ctx context.Context, u RecoveryUndo) error {
-	if _, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE member_id = ? AND completed_at <= ?`, u.MemberID, q.undoDeadline()); err != nil {
-		return mapErr(err)
-	}
-	_, err := q.x.ExecContext(ctx, `INSERT OR IGNORE INTO recovery_undo (member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params,
+	_, err := q.x.ExecContext(ctx, `INSERT INTO recovery_undo (member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params,
 		account_auth_pk, e_wrap_personal_sk, admin_sign_wrap, recovery_wrap, recovery_auth_pk) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 		u.MemberID, u.RequestID, q.clock.Now().Unix(), u.NewDeviceID, u.KDFSalt, u.KDFParams, u.AccountAuthPK, u.EWrapPersonalSK,
 		u.AdminSignWrap, u.RecoveryWrap, u.RecoveryAuthPK)
 	return mapErr(err)
 }
 
-// GetRecoveryUndo は期限内の退避を返す。無い・期限を過ぎていれば ErrNotFound。
-func (q *Queries) GetRecoveryUndo(ctx context.Context, memberID string) (RecoveryUndo, error) {
-	var u RecoveryUndo
-	err := q.x.QueryRowContext(ctx, `SELECT member_id, request_id, completed_at, new_device_id, kdf_salt, kdf_params, account_auth_pk,
-		e_wrap_personal_sk, admin_sign_wrap, recovery_wrap, recovery_auth_pk FROM recovery_undo WHERE member_id = ? AND completed_at > ?`,
-		memberID, q.undoDeadline()).Scan(&u.MemberID, &u.RequestID, &u.CompletedAt, &u.NewDeviceID, &u.KDFSalt, &u.KDFParams, &u.AccountAuthPK,
-		&u.EWrapPersonalSK, &u.AdminSignWrap, &u.RecoveryWrap, &u.RecoveryAuthPK)
+// ListRecoveryUndo は memberID の期限内の退避を、新しい順(後の完了が先)で返す。
+func (q *Queries) ListRecoveryUndo(ctx context.Context, memberID string) ([]RecoveryUndo, error) {
+	rows, err := q.x.QueryContext(ctx, `SELECT `+recoveryUndoCols+` FROM recovery_undo WHERE member_id = ? AND completed_at > ? ORDER BY id DESC`,
+		memberID, q.undoDeadline())
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []RecoveryUndo
+	for rows.Next() {
+		u, err := scanRecoveryUndo(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// GetRecoveryUndo は、memberID の完了 requestID の期限内の退避を返す。無い・期限を過ぎていれば ErrNotFound。
+func (q *Queries) GetRecoveryUndo(ctx context.Context, memberID, requestID string) (RecoveryUndo, error) {
+	u, err := scanRecoveryUndo(q.x.QueryRowContext(ctx, `SELECT `+recoveryUndoCols+` FROM recovery_undo
+		WHERE member_id = ? AND request_id = ? AND completed_at > ?`, memberID, requestID, q.undoDeadline()))
 	return u, notFound(err)
 }
 
-// DeleteRecoveryUndo は退避を消す(取り消したとき)。
-func (q *Queries) DeleteRecoveryUndo(ctx context.Context, memberID string) error {
-	_, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE member_id = ?`, memberID)
+// DeleteRecoveryUndoFrom は、memberID の退避のうち fromID とそれより後に積んだものを消す(取り消したとき。
+// 取り消した完了より後の完了は、まとめて無かったことになる)。それより前の退避は残す。
+func (q *Queries) DeleteRecoveryUndoFrom(ctx context.Context, memberID string, fromID int64) error {
+	_, err := q.x.ExecContext(ctx, `DELETE FROM recovery_undo WHERE member_id = ? AND id >= ?`, memberID, fromID)
 	return mapErr(err)
 }
 
@@ -346,6 +372,18 @@ func (q *Queries) PurgeRecoveryUndo(ctx context.Context) (int64, error) {
 		return 0, mapErr(err)
 	}
 	return res.RowsAffected()
+}
+
+// RevokedDeviceMayUndoRecovery は、revokedAt に無効化された端末(持ち主は memberID。登録は createdAt)に、
+// 家族リカバリーの完了の取り消しを許すかを返す(2026-12-25 人間の決定。乗っ取った相手が管理者として本人の端末を無効にしても、
+// 本人が取り消せるようにする)。許すのは、期限内の退避が有り、端末の登録がその完了より前で、無効化がその完了の時か後のときだけ。
+// 完了より前に無効化されていた端末(本人が手放した・盗まれた端末)は通さない。登録の時刻が分からない端末(0004 より前)は、
+// Undo の端末の条件と同じく「前から有った端末」として扱う。
+func (q *Queries) RevokedDeviceMayUndoRecovery(ctx context.Context, memberID string, createdAt *int64, revokedAt int64) (bool, error) {
+	var n int
+	err := q.x.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_undo WHERE member_id = ? AND completed_at > ?
+		AND completed_at <= ? AND (? IS NULL OR ? < completed_at)`, memberID, q.undoDeadline(), revokedAt, createdAt, createdAt).Scan(&n)
+	return n > 0, mapErr(err)
 }
 
 // RevokedDeviceMayWatchRecovery は、revokedAt に無効化された端末(持ち主は memberID)に、復旧の状態の確認と停止を許すかを返す。

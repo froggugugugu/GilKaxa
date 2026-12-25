@@ -723,6 +723,44 @@ for v in docs["key_rotation"]["vectors"]:
     if got != e:
         fail(f"{v['id']}: {got} != {e}")
 
+# item_retention(版の保持と、封じ直しの版の元の更新者。ADR-020 判断 5 / R-5)。生成器とは別の書き方でたどり直す
+for v in docs["item_retention"]["vectors"]:
+    i, e = v["input"], v["expected"]
+    if v["mode"] == "server_purge":
+        vs = i["versions"]
+        if [x["version"] for x in vs] != sorted({x["version"] for x in vs}) or any(a["created_at"] > b["created_at"] for a, b in zip(vs, vs[1:])):
+            fail(f"{v['id']}: 版が昇順でない、または時刻が逆行している")
+        top, limit = vs[-1], i["now"] - i["retention_seconds"]
+        gone = set()
+        for older, newer in zip(vs, vs[1:]):
+            if newer["created_at"] >= limit:
+                continue
+            if older["version"] <= top["version"] - 2 or older["key_generation"] < i["vault_generation"] or top["deleted"]:
+                gone.add(older["version"])
+        got = {"kept_versions": [x["version"] for x in vs if x["version"] not in gone], "purged_versions": sorted(gone)}
+        if top["version"] in gone:
+            fail(f"{v['id']}: 現行値が消えている")
+    elif v["mode"] == "server_reseal":
+        h = i["head"]
+        carried = h["resealed"] and None not in (h["original_author_member"], h["original_created_at"])
+        got = {"original_author_member": h["original_author_member"] if carried else h["author_member"],
+               "original_created_at": h["original_created_at"] if carried else h["created_at"]}
+    else:
+        vs = i["versions"]
+        top = vs[-1]
+        for x in vs:
+            if ("original_author_member" in x) != ("original_created_at" in x) or ("original_author_member" in x and not x["resealed"]):
+                fail(f"{v['id']}: 元の値は封じ直しの版にだけ、2 つそろって入る")
+        if top["resealed"] and "original_author_member" in top:
+            got = {"author_member": top["original_author_member"], "updated_at": top["original_created_at"]}
+        else:
+            src = top
+            if top["resealed"]:
+                src = next((x for x in reversed(vs) if not x["resealed"]), top)
+            got = {"author_member": src["author_member"], "updated_at": src["created_at"]}
+    if got != e:
+        fail(f"{v['id']}: {got} != {e}")
+
 # family_recovery_*(家族リカバリー。ADR-004 改訂)。導出・封筒・包み・署名を libsodium 本体でたどり直す
 def fr_keys(rs, account_id):
     rsm = gh(b"GKX-FR-v1" + account_id.encode(), 32, rs)

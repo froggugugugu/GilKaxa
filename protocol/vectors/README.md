@@ -32,6 +32,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 | `family_recovery_share.json` | 家族リカバリーの断片。XOR の分割と合成(3)、承認者宛ての包み(正例 2 + 負例 7)、一時公開鍵宛ての包み直し(正例 1 + 負例 7。サーバーが自分の鍵で作った包みを含む)、サーバーの断片の封(`crypto_box_seal`。正例 1 + 負例 6)、受け取った材料を名簿で確かめる手順 `collect_verify`(正例 2 + 負例 9。サーバーが 3 つの材料を全部偽造する場合を含む)、通しの復旧(1) | 両側(サーバーは `server_seal`) |
 | `family_recovery_complete.json` | 家族リカバリーの完了の署名対象(正例 2 + 負例 13: 要求・端末・資格情報・復旧コードのすり替え、片方の断片だけの鍵、別の接頭辞)と、照合の文字列(5 件)、設定の変更の `current_auth_sig` の署名対象 `config_sign`(正例 2 + 負例 10)、取り消しの `old_auth_sig` の署名対象 `undo_sign`(正例 1 + 負例 4) | 両側(サーバーは `sign`) |
 | `family_recovery_state.json` | 家族リカバリーの要求の状態(35 件: 48 時間より前は渡さない・停止の後は渡さない・7 日で失効・同時に 1 件。`config_removed` = その操作で本人の設定が消えるか: 完了・断片を渡した後の停止・断片を渡したままの失効) | 両側(サーバーは実際の API でたどる) |
+| `item_retention.json` | アイテムの版の保持と、封じ直しの版の元の更新者・更新日時(ADR-020 判断 5 / R-5)。サーバーの削除ジョブが消す版 `server_purge`(12 件: 履歴・古い世代の版・ゴミ箱の 30 日)、サーバーが封じ直しの版に持たせる値 `server_reseal`(3 件)、端末の表示 `display`(7 件) | 両側(サーバーは `server_purge` を実際の DB で、`server_reseal` を関数でたどる。端末は `display`) |
 | `schema/vector-file.schema.json` | 全ファイル共通の JSON Schema(draft 2020-12)。`kind` で本文の形が決まる | 両側(任意) |
 
 ## 形式
@@ -74,6 +75,7 @@ Go(サーバー: T12)と Kotlin(クライアント: T30 / T39)が**同じ JSON �
 - **family_recovery_complete(`sign`)**: 署名対象は UTF-8 の行を LF でつないだもの(末尾改行なし): `GKX-FRCOMPLETE-v1`、`member_id`、`request_id`、`device_id`、`device_sign_pk_b64`、資格情報の canonical の SHA-256(16 進)、復旧コードの canonical の SHA-256(16 進)。canonical は `recover_signature` / `credentials_change` と同じ。`rs_hex` と `member_id` から `K_fr_auth` を導き、`family_auth_pk_hex` と一致し、`signature_verifies` どおりに検証が通る / 失敗すること。
 - **family_recovery_complete(`verification_words`)**: `SHA-256("GKX-FRVERIFY-v1\n" ‖ server_id ‖ "\n" ‖ member_id ‖ "\n" ‖ request_id ‖ "\n" ‖ 一時公開鍵(32 バイトの生値))` の先頭 10 バイトを、公開鍵の指紋と同じ 256 語の表(子音 16 × 語尾 16。添字 = 子音 × 16 + 語尾)で引いた 10 語。
 - **family_recovery_state**: `effective_state` は保存された状態と時刻から決める(終わった状態はそのまま → `now >= requested_at + 172800 + 604800` なら `expired` → `collected` はそのまま → `now >= requested_at + 172800` なら `ready` → それ以外は `waiting`)。`collect` / `complete` は `ready` / `collected` のときだけ通る。`cancel` は進行中と `cancelled`(冪等)で通る。`start` は同じ本人の既存の要求が進行中なら拒む。
+- **item_retention**: `server_purge` は、上書きされた時刻(次の版の `created_at`)が `now - retention_seconds` より小さい版のうち、(1) 現行値でも直前版でもない、(2) `key_generation` が `vault_generation` より小さい、(3) 現行値が tombstone、のどれかに当たるものを消す(ちょうど `now - retention_seconds` は残す。現行値は消さない)。`server_reseal` は、封じ直す前の最新版 `head` が封じ直しで元の値を持っていれば引き継ぎ、そうでなければ `head` の更新者・更新日時。`display` は端末の表示(FR-006): 現行値が封じ直しでなければその版、封じ直しで `original_*` が有ればその値、無ければ手元に残っている封じ直しでない最新の版(それも無ければ現行値)。
 - **proto_negotiation**: `x_gk_proto` がない・非整数・空は 426 `invalid_proto`、`[server_min_proto, server_proto]` 外は 426 `unsupported_proto`、内は 200。
 
 ## 設計に書かれていない形式(【仮定】。変えるときは設計とベクタを同時に更新)

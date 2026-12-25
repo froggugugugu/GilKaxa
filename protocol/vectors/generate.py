@@ -2144,6 +2144,136 @@ def gen_key_rotation(out):
           "`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。")
 
 
+# ---------------------------------------------------------------- item_retention(版の保持と、封じ直しの版の元の更新者。ADR-020 判断 5 / R-5)
+
+
+def retention_purge(i):
+    """サーバーの削除ジョブ: 上書きされてから保持期間を過ぎた版のうち、履歴・古い世代・ゴミ箱のどれかに当たるものを消す。"""
+    vs = i["versions"]
+    head = vs[-1]
+    cutoff = i["now"] - i["retention_seconds"]
+    kept, purged = [], []
+    for n, v in enumerate(vs):
+        if v is head:
+            kept.append(v["version"])
+            continue
+        overwritten_at = vs[n + 1]["created_at"]
+        history = v["version"] < head["version"] - 1
+        old_generation = v["key_generation"] < i["vault_generation"]
+        trash = head["deleted"]
+        if overwritten_at < cutoff and (history or old_generation or trash):
+            purged.append(v["version"])
+        else:
+            kept.append(v["version"])
+    return {"kept_versions": kept, "purged_versions": purged}
+
+
+def retention_reseal(i):
+    """サーバーが封じ直しの版に持たせる元の更新者・更新日時: 前の版が封じ直しで元の値を持っていれば引き継ぐ。そうでなければ前の版の値。"""
+    h = i["head"]
+    if h["resealed"] and h["original_author_member"] is not None and h["original_created_at"] is not None:
+        return {"original_author_member": h["original_author_member"], "original_created_at": h["original_created_at"]}
+    return {"original_author_member": h["author_member"], "original_created_at": h["created_at"]}
+
+
+def retention_display(i):
+    """端末が表示する更新者・更新日時(FR-006): 封じ直しの版は元の値。元の値が無い封じ直し(0005 より前)は、残っている封じ直しでない最新の版。"""
+    vs = i["versions"]
+    head = vs[-1]
+    if not head["resealed"]:
+        return {"author_member": head["author_member"], "updated_at": head["created_at"]}
+    if "original_author_member" in head:
+        return {"author_member": head["original_author_member"], "updated_at": head["original_created_at"]}
+    edits = [v for v in vs if not v["resealed"]]
+    src = edits[-1] if edits else head
+    return {"author_member": src["author_member"], "updated_at": src["created_at"]}
+
+
+def gen_item_retention(out):
+    vs = []
+    day = 86400
+    now = 1800000000
+    old, recent = now - 31 * day, now - 29 * day
+    src_p = "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)"
+
+    def ver(n, gen, at, deleted=False):
+        return {"version": n, "key_generation": gen, "deleted": deleted, "created_at": at}
+
+    for vid, desc, vgen, versions in [
+        ("purge-history", "履歴: 現行値と直前版を残し、上書きから 30 日を過ぎたそれ以前の版を消す", 1,
+         [ver(1, 1, old - 3), ver(2, 1, old - 2), ver(3, 1, old - 1), ver(4, 1, old)]),
+        ("purge-history-recent-overwrite", "大昔の版でも、上書きが 30 日以内なら残す(基準は上書きされた時刻)", 1,
+         [ver(1, 1, old - 9 * day), ver(2, 1, recent), ver(3, 1, recent + 1)]),
+        ("purge-old-generation-previous", "封じ直しの後: 古い世代の直前版も、上書き(封じ直し)から 30 日で消す", 2,
+         [ver(1, 1, old - 1), ver(2, 2, old)]),
+        ("purge-old-generation-recent", "封じ直しから 30 日以内は、古い世代の直前版を残す", 2,
+         [ver(1, 1, old), ver(2, 2, recent)]),
+        ("purge-old-generation-boundary", "上書きがちょうど 30 日前(now - 保持期間)の版は、まだ残す(それより古いときに消す)", 2,
+         [ver(1, 1, old), ver(2, 2, now - 30 * day)]),
+        ("purge-old-generation-head-kept", "作り直した後、まだ封じ直していない現行値(古い世代)は消さない。その直前版は古い世代なので消す", 2,
+         [ver(1, 1, old - 1), ver(2, 1, old)]),
+        ("purge-current-generation-previous-kept", "今の世代の直前版は、古くても残す(今までどおり)", 2,
+         [ver(1, 2, old - 1), ver(2, 2, old)]),
+        ("purge-trash", "ゴミ箱: 削除から 30 日を過ぎたら、tombstone より前の版を全部消す(tombstone は残る)", 1,
+         [ver(1, 1, old - 2), ver(2, 1, old - 1), ver(3, 1, old, True)]),
+        ("purge-trash-recent", "削除から 30 日以内は、削除の前の最後の暗号文を残す(ゴミ箱から戻せる)", 1,
+         [ver(1, 1, old - 2), ver(2, 1, old - 1), ver(3, 1, recent, True)]),
+        ("purge-restored-from-trash", "ゴミ箱から戻した(tombstone の上に新しい版): 現行値と直前版(tombstone)が残る", 1,
+         [ver(1, 1, old - 2), ver(2, 1, old - 1, True), ver(3, 1, old)]),
+        ("purge-single-version", "版が 1 つだけのアイテムは何も消えない", 2, [ver(1, 1, old)]),
+        ("purge-two-rotations", "2 回の作り直しと封じ直し: 古い世代の版がすべて消え、今の世代の現行値だけが残る", 3,
+         [ver(1, 1, old - 2), ver(2, 2, old - 1), ver(3, 3, old)]),
+    ]:
+        i = {"vault_generation": vgen, "now": now, "retention_seconds": 30 * day, "versions": versions}
+        vs.append({"id": vid, "mode": "server_purge", "description": desc, "source": src_p, "input": i, "expected": retention_purge(i)})
+
+    a, b = uuid("retention-member-a"), uuid("retention-member-b")
+    src_r = "ADR-020 判断 5(封じ直しの版に、サーバーが元の更新者・更新日時を持たせる。端末は申告しない)"
+    for vid, desc, head in [
+        ("reseal-from-edit", "編集の版を封じ直す: 元の値は、その版の更新者・更新日時",
+         {"author_member": a, "created_at": 1700000000, "resealed": False, "original_author_member": None, "original_created_at": None}),
+        ("reseal-from-reseal", "封じ直しの版をもう一度封じ直す(2 回めの作り直し): 元の値を引き継ぐ(封じ直した人と時刻にしない)",
+         {"author_member": b, "created_at": 1710000000, "resealed": True, "original_author_member": a, "original_created_at": 1700000000}),
+        ("reseal-from-legacy-reseal", "元の値を持たない封じ直しの版(0005 より前)を封じ直す: 分かるいちばん近い値として、その版の更新者・更新日時",
+         {"author_member": b, "created_at": 1710000000, "resealed": True, "original_author_member": None, "original_created_at": None}),
+    ]:
+        i = {"head": head}
+        vs.append({"id": vid, "mode": "server_reseal", "description": desc, "source": src_r, "input": i, "expected": retention_reseal(i)})
+
+    src_d = "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する"
+
+    def dv(n, author, at, resealed=False, orig=None):
+        v = {"version": n, "author_member": author, "created_at": at, "resealed": resealed}
+        if orig is not None:
+            v["original_author_member"], v["original_created_at"] = orig
+        return v
+
+    for vid, desc, versions in [
+        ("display-edit", "封じ直しでない版: その版の更新者・更新日時", [dv(1, a, 1700000000), dv(2, b, 1700000100)]),
+        ("display-resealed", "封じ直しの版: 元の値(封じ直した人と時刻ではない)", [dv(1, a, 1700000000), dv(2, b, 1710000000, True, (a, 1700000000))]),
+        ("display-resealed-after-purge", "古い世代の版がサーバーから消えた後(封じ直しの版だけが届く): 元の値から表示できる",
+         [dv(2, b, 1710000000, True, (a, 1700000000))]),
+        ("display-resealed-twice-after-purge", "2 回封じ直された版だけが残っている: 最後の編集の人と時刻",
+         [dv(3, b, 1720000000, True, (a, 1700000000))]),
+        ("display-legacy-reseal-with-history", "元の値の無い封じ直しの版(0005 より前): 残っている封じ直しでない最新の版から",
+         [dv(1, a, 1700000000), dv(2, b, 1710000000, True)]),
+        ("display-legacy-reseal-alone", "元の値の無い封じ直しの版だけが残っている: その版の値に倒す(ほかに分からない)",
+         [dv(2, b, 1710000000, True)]),
+        ("display-edit-after-reseal", "封じ直しの後の編集: 編集の版の値", [dv(2, b, 1710000000, True, (a, 1700000000)), dv(3, b, 1710000500)]),
+    ]:
+        i = {"versions": versions}
+        vs.append({"id": vid, "mode": "display", "description": desc, "source": src_d, "input": i, "expected": retention_display(i)})
+
+    write(out, "item_retention.json", "item_retention",
+          "アイテムの版の保持(サーバーの削除ジョブが消す版)と、封じ直しの版の元の更新者・更新日時(サーバーが持たせる値と、端末の表示)。",
+          ["docs/adr/ADR_020_vault-sharing.md 判断 5 / R-5", "protocol/openapi.yaml ItemVersion"], vs,
+          ENC_COMMON + " 時刻は Unix 秒。`server_purge` の `versions` は版の昇順(最後が現行値)。上書きされた時刻は、次の版の `created_at`。"
+          "消すのは、上書きされた時刻が `now - retention_seconds` より小さい版のうち、(1) 現行値でも直前版でもない、"
+          "(2) `key_generation` が `vault_generation` より小さい、(3) 現行値が tombstone、のどれかに当たるもの。現行値は消さない。"
+          " `server_reseal` の `head` は封じ直す前の最新版。`display` の `versions` は端末に有る版(昇順。最後が現行値)で、"
+          "`original_author_member` / `original_created_at` はキーが有るときだけ有る(封じ直しの版にサーバーが入れる)。")
+
+
 # ---------------------------------------------------------------- family_recovery_*(家族リカバリー。ADR-004 改訂)
 
 AD_FAMILY = b"GKX-FAMILY-v1"
@@ -2850,6 +2980,7 @@ def main():
     gen_family_recovery_share(out)
     gen_family_recovery_complete(out)
     gen_family_recovery_state(out)
+    gen_item_retention(out)
 
 
 if __name__ == "__main__":

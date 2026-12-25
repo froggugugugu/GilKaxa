@@ -519,6 +519,10 @@ type ItemVersion struct {
 	// KeyGeneration はこの版を封じた鍵の世代(AppendItemVersion は 0 を 1 として扱う)。Resealed は封じ直しだけの版の印(ADR-020 判断 4 / 5)。
 	KeyGeneration int64
 	Resealed      bool
+	// OrigAuthorMember / OrigCreatedAt は、封じ直しだけの版(Resealed)の元の更新者と更新日時(0005)。
+	// 封じ直しでない版と、0005 より前に封じ直された版は nil。
+	OrigAuthorMember *string
+	OrigCreatedAt    *int64
 }
 
 // AppendItemVersion は item の次の版を追加する。change_log への採番と item_version の挿入を同じトランザクションで行う
@@ -547,18 +551,21 @@ func (q *Queries) AppendItemVersion(ctx context.Context, v ItemVersion) (ItemVer
 		return ItemVersion{}, err
 	}
 	v.Seq = seq
-	if _, err := q.x.ExecContext(ctx, `INSERT INTO item_version (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		v.VaultID, v.ItemID, v.Version, v.Seq, v.Blob, v.Deleted, v.AuthorMember, v.CreatedAt, v.KeyGeneration, v.Resealed); err != nil {
+	if _, err := q.x.ExecContext(ctx, `INSERT INTO item_version (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		v.VaultID, v.ItemID, v.Version, v.Seq, v.Blob, v.Deleted, v.AuthorMember, v.CreatedAt, v.KeyGeneration, v.Resealed,
+		v.OrigAuthorMember, v.OrigCreatedAt); err != nil {
 		return ItemVersion{}, mapErr(err)
 	}
 	return v, nil
 }
 
-const itemCols = `vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed`
+const itemCols = `vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed,
+	orig_author_member, orig_created_at`
 
 func scanItem(s interface{ Scan(...any) error }) (ItemVersion, error) {
 	var v ItemVersion
-	err := s.Scan(&v.VaultID, &v.ItemID, &v.Version, &v.Seq, &v.Blob, &v.Deleted, &v.AuthorMember, &v.CreatedAt, &v.KeyGeneration, &v.Resealed)
+	err := s.Scan(&v.VaultID, &v.ItemID, &v.Version, &v.Seq, &v.Blob, &v.Deleted, &v.AuthorMember, &v.CreatedAt, &v.KeyGeneration, &v.Resealed,
+		&v.OrigAuthorMember, &v.OrigCreatedAt)
 	return v, err
 }
 

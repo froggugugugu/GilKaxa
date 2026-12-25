@@ -95,10 +95,16 @@ func (s *ItemService) write(ctx context.Context, m store.Member, vaultID, itemID
 		if resealed && (head.Version == 0 || head.Deleted || head.KeyGeneration >= vault.KeyGeneration) {
 			return badInput("resealed is only allowed when re-sealing a live version from an older key generation")
 		}
-		v, err := q.AppendItemVersion(ctx, store.ItemVersion{
+		nv := store.ItemVersion{
 			VaultID: vaultID, ItemID: itemID, Version: head.Version + 1,
 			Blob: blob, Deleted: del, AuthorMember: m.ID, KeyGeneration: keyGen, Resealed: resealed,
-		})
+		}
+		// 封じ直しの版には、元の更新者・更新日時を前の版から写す(前の版も封じ直しなら、その版の値を引き継ぐ)。
+		// 古い世代の版は 30 日で消えるので、消えた後も「最後に編集した人と時刻」を返せるようにする(端末の申告は使わない)。
+		if resealed {
+			nv.OrigAuthorMember, nv.OrigCreatedAt = resealOrigin(head)
+		}
+		v, err := q.AppendItemVersion(ctx, nv)
 		if err != nil {
 			var ce *store.VersionConflictError
 			if errors.As(err, &ce) { // 同一トランザクション内なので通常は起きない(防御)
@@ -156,4 +162,15 @@ func memberRole(ctx context.Context, q *store.Queries, vaultID, memberID string)
 		return "", ErrVaultNotMember
 	}
 	return ms.Role, err
+}
+
+// resealOrigin は、head を封じ直した版に持たせる元の更新者・更新日時を返す。
+// head が封じ直しで元の値を持っていれば引き継ぎ、そうでなければ head の更新者・更新日時
+// (head が 0005 より前の封じ直しで元の値を持たないときも、分かるいちばん近い値として head の値)。
+func resealOrigin(head store.ItemVersion) (*string, *int64) {
+	if head.Resealed && head.OrigAuthorMember != nil && head.OrigCreatedAt != nil {
+		return head.OrigAuthorMember, head.OrigCreatedAt
+	}
+	author, at := head.AuthorMember, head.CreatedAt
+	return &author, &at
 }

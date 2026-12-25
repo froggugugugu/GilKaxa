@@ -83,18 +83,40 @@ func FromContext(ctx context.Context) (Principal, bool) {
 // Require は署名認証を要求するミドルウェア。失敗は JSON(401 / 403 / 429 / 413 / 500)。
 // 本文は署名のために読み切り、ハンドラには読み直せる形で渡す。
 func (a *Authenticator) Require() func(http.Handler) http.Handler {
-	return a.require(false)
+	return a.require(0)
 }
+
+// revokedPass は、無効化された端末を通す例外の種類(足し合わせる)。
+type revokedPass int
+
+const (
+	passRecoveryWatch revokedPass = 1 << iota // 自分への進行中の要求が有る(M-3)
+	passRecoveryUndo                          // 取り消せる完了が有り、無効化がその完了の時か後
+)
 
 // RequireRecoveryWatch は Require と同じだが、無効化された端末でも、持ち主への家族リカバリーの要求が進行中で、
 // 無効化がその要求の開始の少し前(store.RecoveryRevokedDeviceGrace)より後なら通す(2026-12-25 人間の決定 M-3)。
 // **復旧の状態の確認と停止の 2 つの口にだけ使う。** 通った端末は Principal.Device.Status が "revoked" のまま渡るので、
 // ハンドラは、自分のアカウントへの要求の確認と停止だけを許す。それ以外の無効化された端末は、今までどおり 401 device_revoked。
 func (a *Authenticator) RequireRecoveryWatch() func(http.Handler) http.Handler {
-	return a.require(true)
+	return a.require(passRecoveryWatch)
 }
 
-func (a *Authenticator) require(recoveryWatch bool) func(http.Handler) http.Handler {
+// RequireRecoveryUndo は Require と同じだが、無効化された端末でも、持ち主に取り消せる家族リカバリーの完了(30 日以内)が有り、
+// 端末の登録がその完了より前で、無効化がその完了の時か後なら通す(2026-12-25 人間の決定。乗っ取った相手が、
+// 管理者として本人の端末を無効にしても、本人が取り消せるようにする)。**完了の取り消しの口にだけ使う。**
+// 通った端末は Principal.Device.Status が "revoked" のまま渡る。完了より前に無効化された端末は、今までどおり 401 device_revoked。
+func (a *Authenticator) RequireRecoveryUndo() func(http.Handler) http.Handler {
+	return a.require(passRecoveryUndo)
+}
+
+// RequireRecoveryWatchOrUndo は、RequireRecoveryWatch と RequireRecoveryUndo のどちらかの条件で通す。
+// **復旧の状態の確認の口にだけ使う**(止める要求と、取り消せる完了の両方を、そこで知るため)。
+func (a *Authenticator) RequireRecoveryWatchOrUndo() func(http.Handler) http.Handler {
+	return a.require(passRecoveryWatch | passRecoveryUndo)
+}
+
+func (a *Authenticator) require(recoveryWatch revokedPass) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// 署名の検証(DB 読み取り + Ed25519)より前に IP 単位で数える。tailscale の背後なので RemoteAddr だけを見る。
@@ -118,10 +140,10 @@ func (a *Authenticator) require(recoveryWatch bool) func(http.Handler) http.Hand
 
 // Authenticate は 1 リクエストを検証する(ミドルウェアの本体。ハンドラ外から使うこともできる)。
 func (a *Authenticator) Authenticate(ctx context.Context, method, pathAndQuery string, body []byte, h http.Header) (Principal, *Error) {
-	return a.authenticate(ctx, method, pathAndQuery, body, h, false)
+	return a.authenticate(ctx, method, pathAndQuery, body, h, 0)
 }
 
-func (a *Authenticator) authenticate(ctx context.Context, method, pathAndQuery string, body []byte, h http.Header, recoveryWatch bool) (Principal, *Error) {
+func (a *Authenticator) authenticate(ctx context.Context, method, pathAndQuery string, body []byte, h http.Header, pass revokedPass) (Principal, *Error) {
 	hd, aerr := ParseHeaders(h)
 	if aerr != nil {
 		return Principal{}, aerr
@@ -142,8 +164,13 @@ func (a *Authenticator) authenticate(ctx context.Context, method, pathAndQuery s
 	// 無効化は署名が正しい要求にだけ伝える(署名を持たない相手に端末の状態を教えない)。
 	if dev.Status != "active" {
 		watch := false
-		if recoveryWatch && dev.RevokedAt != nil {
+		if pass&passRecoveryWatch != 0 && dev.RevokedAt != nil {
 			if watch, err = a.st.R.RevokedDeviceMayWatchRecovery(ctx, dev.MemberID, *dev.RevokedAt); err != nil {
+				return Principal{}, a.internal(err)
+			}
+		}
+		if !watch && pass&passRecoveryUndo != 0 && dev.RevokedAt != nil {
+			if watch, err = a.st.R.RevokedDeviceMayUndoRecovery(ctx, dev.MemberID, dev.CreatedAt, *dev.RevokedAt); err != nil {
 				return Principal{}, a.internal(err)
 			}
 		}

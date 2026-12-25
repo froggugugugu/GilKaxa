@@ -407,8 +407,8 @@ type FamilyRecoveryStatus struct {
 	Incoming []RecoveryRequestView
 	Approved []RecoveryRequestView
 	Family   []RecoveryPending
-	// Undo は、取り消せる完了(無ければ nil)。
-	Undo *RecoveryUndoView
+	// Undos は、要求した端末が取り消せる完了(新しい順。無ければ空)。
+	Undos []RecoveryUndoView
 }
 
 // RecoveryUndoView は取り消せる完了。KDFSalt / KDFParams は復旧の前の値(公開の値。前から有った端末が、
@@ -421,21 +421,22 @@ type RecoveryUndoView struct {
 	KDFParams   string
 }
 
-// Status は自分への要求・自分が始めた要求(直近 30 日)と、家族の進行中の要求、取り消せる完了を返す。
-// watchOnly(無効化された端末。M-3)のときは、自分への進行中の要求だけを返す。
-func (s *FamilyRecoveryService) Status(ctx context.Context, memberID string, watchOnly bool) (FamilyRecoveryStatus, error) {
+// Status は自分への要求・自分が始めた要求(直近 30 日)と、家族の進行中の要求、device が取り消せる完了を返す。
+// watchOnly(無効化された端末。M-3)のときは、自分への進行中の要求と、device が取り消せる完了だけを返す。
+func (s *FamilyRecoveryService) Status(ctx context.Context, memberID string, device store.Device, watchOnly bool) (FamilyRecoveryStatus, error) {
 	now := s.clock.Now().Unix()
-	out := FamilyRecoveryStatus{Now: now, Incoming: []RecoveryRequestView{}, Approved: []RecoveryRequestView{}, Family: []RecoveryPending{}}
+	out := FamilyRecoveryStatus{Now: now, Incoming: []RecoveryRequestView{}, Approved: []RecoveryRequestView{}, Family: []RecoveryPending{},
+		Undos: []RecoveryUndoView{}}
 	// 複数の表を読むので、1 つの読み取り取引で同じ時点を見る
 	err := s.st.View(ctx, func(q *store.Queries) error {
 		var err error
-		out, err = s.status(ctx, q, out, memberID, watchOnly)
+		out, err = s.status(ctx, q, out, memberID, device, watchOnly)
 		return err
 	})
 	return out, err
 }
 
-func (s *FamilyRecoveryService) status(ctx context.Context, q *store.Queries, out FamilyRecoveryStatus, memberID string, watchOnly bool) (FamilyRecoveryStatus, error) {
+func (s *FamilyRecoveryService) status(ctx context.Context, q *store.Queries, out FamilyRecoveryStatus, memberID string, device store.Device, watchOnly bool) (FamilyRecoveryStatus, error) {
 	now := out.Now
 	since := now - int64(FamilyRecoveryHistory/time.Second)
 	in, err := q.ListRecoveryRequestsForMember(ctx, memberID, since)
@@ -447,15 +448,18 @@ func (s *FamilyRecoveryService) status(ctx context.Context, q *store.Queries, ou
 			out.Incoming = append(out.Incoming, v)
 		}
 	}
+	undos, err := q.ListRecoveryUndo(ctx, memberID)
+	if err != nil {
+		return out, err
+	}
+	for _, u := range undos {
+		if deviceMayUndo(device, memberID, u) {
+			out.Undos = append(out.Undos, RecoveryUndoView{RequestID: u.RequestID, CompletedAt: u.CompletedAt,
+				ExpiresAt: u.CompletedAt + int64(store.RecoveryUndoWindow/time.Second), KDFSalt: u.KDFSalt, KDFParams: u.KDFParams})
+		}
+	}
 	if watchOnly {
 		return out, nil
-	}
-	switch u, err := q.GetRecoveryUndo(ctx, memberID); {
-	case err == nil:
-		out.Undo = &RecoveryUndoView{RequestID: u.RequestID, CompletedAt: u.CompletedAt,
-			ExpiresAt: u.CompletedAt + int64(store.RecoveryUndoWindow/time.Second), KDFSalt: u.KDFSalt, KDFParams: u.KDFParams}
-	case !errors.Is(err, store.ErrNotFound):
-		return out, err
 	}
 	ap, err := q.ListRecoveryRequestsByApprover(ctx, memberID, since)
 	if err != nil {
@@ -685,8 +689,25 @@ func (s *FamilyRecoveryService) Complete(ctx context.Context, in CompleteRecover
 // OpsMemberFamilyRecoveryUndone は家族リカバリーの取り消しの ops_event.kind(detail は member_id と、取り消した端末の device_id)。
 const OpsMemberFamilyRecoveryUndone = "member_family_recovery_undone"
 
-// ErrRecoveryUndoNotAvailable は、取り消せる完了が無い(無い・30 日を過ぎた・要求 ID が違う・復旧の後に登録された端末からの要求)。区別しない。
+// ErrRecoveryUndoNotAvailable は、取り消せる完了が無い(無い・30 日を過ぎた・要求 ID が違う・復旧の後に登録された端末からの要求・
+// 復旧の前に無効化された端末からの要求)。区別しない。
 var ErrRecoveryUndoNotAvailable = errors.New("service: recovery undo not available")
+
+// deviceMayUndo は、device が完了 u を取り消せる端末かを返す。条件は、本人の端末で、登録が完了より前
+// (登録の時刻が分からない 0004 より前の端末は、前から有った端末として扱う)。無効化された端末は、無効化が完了の時か後のときだけ
+// (乗っ取った相手が、管理者として本人の端末を無効にした場合。2026-12-25 人間の決定)。
+func deviceMayUndo(device store.Device, memberID string, u store.RecoveryUndo) bool {
+	if device.MemberID != memberID || u.MemberID != memberID {
+		return false
+	}
+	if device.CreatedAt != nil && *device.CreatedAt >= u.CompletedAt {
+		return false
+	}
+	if device.Status != "active" {
+		return device.RevokedAt != nil && *device.RevokedAt >= u.CompletedAt
+	}
+	return true
+}
 
 // UndoResult は取り消しの結果。
 type UndoResult struct {
@@ -696,21 +717,23 @@ type UndoResult struct {
 
 // Undo は家族リカバリーの完了を取り消す(2026-12-25 人間の決定 H-1)。不正な復旧に気づいた本人が、資格情報を取り戻す道。
 // 条件は、復旧の前から有効だった端末の署名(呼び出し側が認証済み。device)と、復旧の前の account_auth 鍵による署名(verify)の両方。
-// 同じ取引で、(1)資格情報と復旧コードを復旧の前の値に戻す、(2)完了の時とその後に登録された端末を無効にする
+// 退避は完了ごとに積んであり、requestID で、どの完了を取り消すかを選ぶ(verify に渡すのは、その完了の直前の鍵)。
+// 同じ取引で、(1)資格情報と復旧コードをその完了の前の値に戻す、(2)完了の時とその後に登録された端末を無効にする
 // (その端末が始めた進行中の要求も失効する)、(3)家族リカバリーの設定を消す(同じ承認者がやり直せない。本人が設定し直す)、
-// (4)退避を消す、(5)ops_event を残す。
-//   - 取り消せる完了が無い・要求 ID が違う・device が復旧の時か後に登録された: ErrRecoveryUndoNotAvailable。
+// (4)その完了と、それより後の完了の退避を消す(それより前の退避は残す)、(5)ops_event を残す。
+// device が無効化されていても、無効化がその完了の時か後なら通す(deviceMayUndo)。取り消しても、その端末の無効化は解かない。
+//   - 取り消せる完了が無い・要求 ID が違う・device が復旧の時か後に登録された・復旧の前に無効化された: ErrRecoveryUndoNotAvailable。
 //   - verify が合わない: ErrCurrentAuthInvalid。
 func (s *FamilyRecoveryService) Undo(ctx context.Context, actor store.Member, device store.Device, requestID string, verify func(oldAccountAuthPK []byte) bool) (UndoResult, error) {
 	var out UndoResult
 	err := s.st.Update(ctx, func(q *store.Queries) error {
-		u, err := q.GetRecoveryUndo(ctx, actor.ID)
+		u, err := q.GetRecoveryUndo(ctx, actor.ID, requestID)
 		if errors.Is(err, store.ErrNotFound) {
 			return ErrRecoveryUndoNotAvailable
 		} else if err != nil {
 			return err
 		}
-		if u.RequestID != requestID || device.MemberID != actor.ID || (device.CreatedAt != nil && *device.CreatedAt >= u.CompletedAt) {
+		if !deviceMayUndo(device, actor.ID, u) {
 			return ErrRecoveryUndoNotAvailable
 		}
 		if !verify(u.AccountAuthPK) {
@@ -733,7 +756,7 @@ func (s *FamilyRecoveryService) Undo(ctx context.Context, actor store.Member, de
 		if err := dropFamilyRecovery(ctx, q, actor.ID); err != nil {
 			return err
 		}
-		if err := q.DeleteRecoveryUndo(ctx, actor.ID); err != nil {
+		if err := q.DeleteRecoveryUndoFrom(ctx, actor.ID, u.ID); err != nil {
 			return err
 		}
 		if err := q.MarkFamilyRecoveryUndone(ctx, actor.ID); err != nil {
