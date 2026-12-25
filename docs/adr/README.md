@@ -11,7 +11,7 @@
 | ADR-005 | [TOTP の HMAC-SHA1 とパスキーの ES256 は OS 標準 API を使う](ADR_005_os-crypto.md) | Accepted(TOTP は実装済み。パスキーは M2 で実装) |
 | ADR-006 | [API は JSON + base64 で表現する](ADR_006_api-json.md) | Accepted |
 | ADR-007 | [サーバーは Tailscale のサイドカーでだけ公開し、TLS は自己署名 + SPKI 固定にする](ADR_007_server-exposure.md) | Accepted(S-6 で iPhone から到達を確認) |
-| ADR-008 | [同期の競合はサーバー採番の版とベース版の比較で判定する](ADR_008_sync-conflict.md) | Accepted |
+| ADR-008 | [同期の競合はサーバー採番の版とベース版の比較で判定する](ADR_008_sync-conflict.md) | Accepted(2026-12-25 改訂: 409 は両方を残して利用者が選ぶ。削除が絡む 2 点は【仮定】人間の確認待ち) |
 | ADR-009 | [サーバーの DB は SQLite(WAL)と modernc.org/sqlite にする](ADR_009_server-db.md) | Accepted(S-5 で確定) |
 | ADR-010 | [バックアップは age の公開鍵宛てに暗号化する](ADR_010_backup-age.md) | Accepted |
 | ADR-011 | [メンバーの公開鍵は管理者の署名で信頼し、管理者は 1 家庭 1 人にする](ADR_011_member-trust.md) | Accepted(人間承認 A-01、2026-11-28) |
@@ -21,7 +21,7 @@
 | ADR-015 | [承認待ち・無効なメンバーの書き込みはクライアントで保留する](ADR_015_hold-pending-writes.md) | Accepted(人間の決定。M1 で新規) |
 | ADR-016 | [復旧の包み(recovery_wrap)の鍵にシークレットキーを混ぜる](ADR_016_recovery-wrap-binds-secret-key.md) | Accepted(人間の決定。2026-11-29) |
 | ADR-017 | [iOS の ATS は tailnet の名前(*.ts.net)にだけ例外を付ける](ADR_017_ats-exception-tsnet.md) | Accepted(人間の決定。2026-12-05) |
-| ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定)。改訂案あり(Proposed。2026-12-19。ログインの保存の提案) |
+| ADR-018 | [自動入力拡張は本体と保管場所を共有し、読み取り専用・生体だけで動く](ADR_018_autofill-extension.md) | Accepted(人間の決定。2026-12-06。候補の作り方は S-4 で確定)。改訂(ログインの保存の提案)も Accepted(人間の決定。2026-12-25。名前の付け替えは未実施) |
 | ADR-019 | [パスキーの秘密鍵は保管庫のアイテムに PKCS#8 で置く](ADR_019_passkey.md) | Accepted(人間の決定。2026-12-06。AAGUID と flags は T117 で具体化。取り込みは S-7 で確定) |
 | ADR-020 | [共有の保管庫は署名つきの名簿と送り主つきの鍵の包みで配り、鍵の世代は保管庫とアイテム版に番号で持つ](ADR_020_vault-sharing.md) | Accepted(人間の決定。2026-12-25。D-1〜D-9 は推奨どおり) |
 | ADR-021 | [Mac アプリは macOS ネイティブのターゲットにし、Swift のソースと共通部の appleMain を iOS と共有する](ADR_021_mac-app.md) | Accepted(人間の決定。2026-12-25。T202 で確認) |

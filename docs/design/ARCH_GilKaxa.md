@@ -476,7 +476,7 @@ make check-layers       # tools/check-layers.sh
 | 項目 | 拡張点 | MS |
 | ---- | ------ | -- |
 | 共有・鍵の世代 | `membership.key_generation` と `vault_key_wrap` を M1 から持つ(M1 は個人保管庫のみ) | M2 |
-| 衝突の両方保持 | `item.conflict_of` 列と UI | M2 |
+| 衝突の両方保持 | `item.conflict_of` 列と UI(2026-12-25 注記: 列は不採用。印はアイテムの暗号文の中の任意のキー `conflict_of` に持つ。ADR-008 改訂) | M2 |
 | 家族リカバリー | `recovery_*` テーブルと `/v1/recovery/*`(M1 でテーブルを作らない) | M2 |
 | CXP 取り込み | `shared/app/importer`、iOS の `ASCredentialImportManager` アダプタ | M2 |
 | Mac / Android / Chrome 拡張 | `apps/macos` `apps/android` `apps/extensions/chrome`、`shared/platform` の `actual` 追加 | M3 |

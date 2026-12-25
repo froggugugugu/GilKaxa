@@ -44,7 +44,8 @@
 - 版の競合は時計ではなくサーバー採番の `seq` とベース版番号(`base_version`)で判定する。端末時計のずれで結果を変えない(決定論)。
 - 逆行の判定は `seq` を基準にする。版番号と `seq` の両方を見る(`protocol/vectors/rollback_detection.json`)。
 - 判定順は 権限(403)→ 存在(404)→ `base_version`(409)→ 鍵の世代(409 `stale_key_generation`)(`server/internal/service/item.go` と `shared/domain` の `VersionLedger` で同じ)。
-- 土台 0(新規作成)の変更が、最新が削除(tombstone)のアイテムに 409 で当たったら、後勝ちで封じ直さず「送れなかった変更」に回す(理由 `deleted_on_server`)。利用者が再送を選ぶと、削除の次の版として送る(ADR-008。2026-12-25 人間の決定)。
+- 409(`base_version` の不一致)に当たった未送信の編集は、アプリの組み立てでは後勝ちで上書きせず、衝突の写し(別のアイテム。暗号文の中の `conflict_of` が元のアイテムの ID)として送り、利用者が `ItemRepository.resolveConflict` で選ぶ(ADR-008 改訂。`SyncEngine` の既定は後勝ちのままで、`AppRuntime` だけが `KeepBothOnConflict` と `ItemConflictCopier` を渡す)。
+- 削除が絡む 409 は黙って通さず「送れなかった変更」に回す: 最新が削除(tombstone)のアイテムに当たった変更は復活させない(理由 `deleted_on_server`。土台 0 の新規作成は 2026-12-25 の人間の決定。土台ありの編集は両方保持の組み立てだけで、【仮定】人間の確認待ち)。自分の削除が相手の編集に当たったら削除を通さない(理由 `edited_on_server`。【仮定】人間の確認待ち)。利用者が再送を選ぶと、最新の次の版として送る(ADR-008)。
 - サーバーで時刻から状態が決まる読み取り(家族リカバリーの「受け取れる」・失効・取り消しの期限)は、store の注入時計 `store.Queries.Now()` を使う(`time.Now` を直接呼ばない)。
 - 時刻は Unix 秒の整数で持つ。
 
@@ -193,3 +194,9 @@
 - 家族リカバリー(ADR-004 改訂)は `gkx.app.recovery` に置く。暗号は `gkx.crypto.FamilyRecovery` / `FamilyShares`、状態の判定は `gkx.domain.RecoveryRequestState.effective`(保存された状態・要求の時刻・サーバーの時刻から決める。Swift で時刻から状態を計算しない)、照合の語は `VerificationWords`。復旧の QR は `RecoveryQr`(書式は契約の `POST /v1/recovery/requests` の説明)
 - 家族リカバリーの入口: 見張り・停止・取り消しは `AppRuntime`(`familyRecoveryStatus` / `cancelFamilyRecovery` / `undoFamilyRecovery`。解錠は要らない)、設定・承認は `UnlockedVault`(`setFamilyRecoveryApprover` / `removeFamilyRecovery` / `previewRecoveryApproval` / `approveRecovery`)、新しい端末は `AppSetup`(`beginFamilyRecovery` / `pendingFamilyRecovery` / `abandonFamilyRecovery` / `finishFamilyRecovery`)
 - 家族リカバリーの残り時間は、応答の `now`(サーバーの時計)から求めた残り秒数と、読んでからの経過秒数で計算する(`remainingSeconds(経過秒数)`。端末の時計の絶対値を使わない)。状態の文字列は列挙にせず `RecoveryStage.of` で読む(未知の値は `UNKNOWN`。同期を止めない)
+- 検索とタグは `gkx.app.search` の `ItemSearchIndex`(検索・タグの木)と `gkx.domain.TagPath`(タグの正規形)を使う(Swift で再実装しない)。索引は解錠中の一覧から作ってメモリにだけ置き、入れるのは名前・URL・ユーザー名・タグだけ(パスワード・メモ・カード番号は入れない)。タグの保存値は `ItemContent.withTags` でそろえる
+- 同期がつながらないときの案内は `SyncStatusInfo.connectionHint(serverUrl, deviceOnline)`。「Tailscale を開く」(`OPEN_TAILSCALE`)を出すのは、状態が `OFFLINE` で理由が通信そのものの失敗(`network_error`)、端末はオンライン、接続先が `*.ts.net` のときだけ。サーバーが応答した失敗(4xx・5xx・429)・指紋の不一致・端末のオフラインでは出さない
+- ゴミ箱(`ItemRepository.trash` / `restoreFromTrash`)の 30 日(`TRASH_RETENTION_SECONDS`)は端末の表示の規則で、端末の時計で数える(版の順序の判定には使わない)。サーバーは削除の前の最後の暗号文を残している(30 日で消すかどうかは人間の判断待ち)
+- 導入の後半(承認者の選択 → 自動入力の有効化)の次の段は `SetupGuide`(`UnlockedVault.setupGuide(autoFillEnabled)`)で決める(Swift で段を決めない)。サーバーに家族リカバリーの設定を問い合わせ、判定そのものは何も保存しない。承認者をまだ選べないとき(承認待ち・名簿の登録前・家族が自分だけ)・通信できないときは止めずに自動入力へ進める
+- 拡張でのログインの保存(FR-047。ADR-018 改訂)は `AutoFillSession.planSaveLogin`(何を出すかの判定)/ `saveNewLogin` / `saveLoginUpdate` だけを使う(`saveLoginUpdate` は生体と利用者の承認の直後にだけ呼ぶ)。置く先は受け渡し領域(`PasskeyInbox`。名前はパスキーのままだが、ログインの新規と更新も入る。`version` 1 = 新しいアイテム、2 以上 = 既存のアイテムの更新)で、拡張は DB に書かない。更新で変えるのはパスワードだけ
+- `gkx.app.search` と `gkx.app.recovery` は `checkUseCaseImports` の対象外(検査するユースケースは `admin` / `onboarding` / `vault` / `importer`、土台は `device` / `common` / `passkey`)。対象に入れるまでは、ユースケース間の import をレビューで見る

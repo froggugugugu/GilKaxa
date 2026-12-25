@@ -135,7 +135,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | ------ | ---- |
 | サーバー `internal/store` | SQLite の接続管理(書き込み 1 接続、読み取りは別プール)、マイグレーション、クエリ。スキーマは `server/migrations/`(`0001_init.sql`、`0002_restore.sql`、`0003_sharing.sql`、`0004_family_recovery.sql`) |
 | 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq`(版 3。版 2 → 3 の移行は `2.sqm`: 保管庫の持ち主・鍵の世代・印、受け入れた包みの送り主 `wrap_acceptance`、検証済みの名簿 `roster_state` / `roster_member`、`sync_state.proto`。ADR-020) |
-| 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーの受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
+| 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーと、拡張で保存したログイン(新規と、パスワードの更新。`version` 2 以上 = 更新。FR-047)の受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。共有の判断(誰に包むか・誰の包みを開くか)には、検証できた名簿(ローカル DB に保存)を使う。同期の応答の `members`(サーバーの申告。表示の補助)はメモリのみ(再起動で消え、次の同期で取り直す) |
 | 共通部 `shared/app`(始めた家族リカバリー) | 新しい端末が始めた復旧の内容(要求 ID と一時秘密鍵)。`Wiring.secretKeys` の `family-recovery-pending`(`AppRuntime.PENDING_RECOVERY_KEY`)に置く(iOS は Keychain。自動入力拡張とは共有しない)。完了・やめたときに消す |
 
