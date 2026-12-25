@@ -10,9 +10,12 @@ marker='/v1/test/advance-clock'
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 
-# Dockerfile と同じ指定(-trimpath・-s -w)でビルドする
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$out/prod" ./cmd/gilkaxad
-CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -tags gkxtest -o "$out/test" ./cmd/gilkaxad
+# Dockerfile と同じ指定(-trimpath・-s -w)でビルドする。
+# -buildvcs=false: go build は main パッケージに Git の情報を埋めようとして git status を呼ぶ。コンテナの利用者とチェックアウトの
+# 所有者が違うと(CI のランナー)、git が「所有者が違う」と断って exit 128 になり、ビルドが落ちる。Dockerfile のビルドは .git が
+# 文脈に無いので、もともと埋めていない(同じ形にそろえる)。go test / go vet は埋めないので影響を受けない
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$out/prod" ./cmd/gilkaxad
+CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags='-s -w' -tags gkxtest -o "$out/test" ./cmd/gilkaxad
 
 if grep -a -q -- "$marker" "$out/prod"; then
   echo "check-testhooks: NG 配布するバイナリに時計を進める口が入っている($marker)" >&2

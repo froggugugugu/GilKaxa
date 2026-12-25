@@ -78,7 +78,7 @@ server-vet:
 server-build:
 	$(call require_server,server-build)
 	@for arch in amd64 arm64; do \
-	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -o /repo/$(SERVER_DIR)/dist/gilkaxad-linux-$$arch ./cmd/gilkaxad" || exit 1; \
+	  $(DOCKER_GO) sh -c "CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -buildvcs=false -trimpath -o /repo/$(SERVER_DIR)/dist/gilkaxad-linux-$$arch ./cmd/gilkaxad" || exit 1; \
 	done
 
 server-image:
