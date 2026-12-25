@@ -37,7 +37,7 @@ class RestoreStorageTest {
     @Test
     fun freshDbHasUnsetRestoreStateAndNoOrphans() {
         val db = open(TestFiles.newTempDir())
-        assertEquals(3, StorageDb.Schema.version, "復元の保存値でスキーマ版 2、共有と鍵の世代で版 3")
+        assertEquals(4, StorageDb.Schema.version, "復元の保存値でスキーマ版 2、共有と鍵の世代で版 3、封じ直しの元の更新者で版 4")
         assertEquals(RestoreState(null, 0, null, null, ResyncPhase.None), db.restoreState())
         assertEquals(0, db.restoreOrphanCount())
         db.close()

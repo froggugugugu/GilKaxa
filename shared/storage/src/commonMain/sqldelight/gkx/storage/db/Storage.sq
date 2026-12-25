@@ -81,6 +81,9 @@ CREATE TABLE item_version (
   -- この版を封じた鍵の世代と、「内容を変えずに封じ直しただけ」の印(サーバーの申告。スキーマ版 3 で追加)。
   key_generation INTEGER NOT NULL DEFAULT 1,
   resealed       INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+  -- 封じ直しの版だけ: 最後に内容を変えた版の更新者と日時(サーバーが前の版から写す申告。表示用。スキーマ版 4 で追加。無ければ NULL)。
+  original_author_member TEXT,
+  original_created_at    INTEGER,
   PRIMARY KEY (vault_id, item_id, version)
 );
 -- seq はサーバー全体で一意。衝突は例外にする(INSERT OR REPLACE は使わない: 衝突した既存の行を黙って消すため)。
@@ -237,11 +240,13 @@ SELECT * FROM vault_key_wrap WHERE vault_id = ? AND member_id = ? ORDER BY key_g
 -- 版の保存は LocalDb.putItemVersion が「seq の持ち主の確認 → 既存なら UPDATE、無ければ INSERT」を 1 トランザクションで行う。
 -- OR REPLACE は一意索引 item_version_seq の衝突でも既存の行(別アイテムの最新版など)を消すので使わない。
 insertItemVersion:
-INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO item_version (vault_id, item_id, version, seq, blob, deleted, author_member, created_at, key_generation, resealed,
+  original_author_member, original_created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updateItemVersion:
-UPDATE item_version SET seq = ?, blob = ?, deleted = ?, author_member = ?, created_at = ?, key_generation = ?, resealed = ?
+UPDATE item_version SET seq = ?, blob = ?, deleted = ?, author_member = ?, created_at = ?, key_generation = ?, resealed = ?,
+  original_author_member = ?, original_created_at = ?
 WHERE vault_id = ? AND item_id = ? AND version = ?;
 
 countItemVersion:

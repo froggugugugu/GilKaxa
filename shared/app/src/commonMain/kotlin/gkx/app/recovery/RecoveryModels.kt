@@ -241,9 +241,11 @@ class RecoveryUndoView(val requestId: String, val completedAt: Long, val expires
  * - [incoming]: 自分への要求(直近 30 日)。[alert] が非 null なら、進行中の自分への要求がある(端末内の通知と「止める」を出す)
  * - [approved]: 自分が承認者として始めた要求
  * - [family]: 家族全員の進行中の要求
- * - [undo]: 取り消せる完了
+ * - [undo]: この端末が取り消せる完了のうち、いちばん新しいもの([undos] の先頭。画面は当面これだけを出せばよい)
+ * - [undos]: この端末が取り消せる完了のすべて(新しい順)。30 日のあいだに復旧が 2 度以上あったときに 2 件以上になる。
+ *   ある完了を取り消すと、それより後の完了もまとめて無かったことになる(古いほうを選ぶほど、前の状態に戻る)
  *
- * 無効化された本人の端末が読んだときは、自分への進行中の要求だけが入る([approved]・[family] は空、[undo] は null)。
+ * 無効化された本人の端末が読んだときは、自分への進行中の要求と、取り消せる完了だけが入る([approved]・[family] は空)。
  */
 class FamilyRecoveryStatus(
     val serverNow: Long,
@@ -251,6 +253,7 @@ class FamilyRecoveryStatus(
     val approved: List<RecoveryRequestView>,
     val family: List<FamilyRecoveryNotice>,
     val undo: RecoveryUndoView?,
+    val undos: List<RecoveryUndoView> = listOfNotNull(undo),
 ) {
     /** 進行中の自分への要求(あれば 1 件)。 */
     val alert: RecoveryRequestView? get() = incoming.firstOrNull { it.stage.inProgress }

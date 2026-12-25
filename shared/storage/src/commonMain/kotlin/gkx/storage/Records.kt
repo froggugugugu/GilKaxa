@@ -70,6 +70,9 @@ class ItemVersionRecord(
     val keyGeneration: Long = 1,
     /** 内容を変えずに封じ直しただけの版(サーバーの申告。内容が同じかは上位層が確かめる)。 */
     val resealed: Boolean = false,
+    /** 封じ直しの版だけ: 最後に内容を変えた版の更新者と日時(サーバーの申告。表示用。無ければ null)。 */
+    val originalAuthorMember: String? = null,
+    val originalCreatedAt: Long? = null,
 )
 
 /** [proto] はカーソルを作った規約バージョン。 */

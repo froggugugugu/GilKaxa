@@ -119,9 +119,15 @@ class LocalDb private constructor(
     fun putItemVersion(r: ItemVersionRecord): Unit = db.transaction {
         r.seq?.let { requireSeqFree(it, r.vaultId, r.itemId, r.version) }
         if (q.countItemVersion(r.vaultId, r.itemId, r.version).executeAsOne() > 0) {
-            q.updateItemVersion(r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed, r.vaultId, r.itemId, r.version)
+            q.updateItemVersion(
+                r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed, r.originalAuthorMember, r.originalCreatedAt,
+                r.vaultId, r.itemId, r.version,
+            )
         } else {
-            q.insertItemVersion(r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed)
+            q.insertItemVersion(
+                r.vaultId, r.itemId, r.version, r.seq, r.blob, r.deleted, r.authorMember, r.createdAt, r.keyGeneration, r.resealed,
+                r.originalAuthorMember, r.originalCreatedAt,
+            )
         }
     }
 
@@ -246,7 +252,8 @@ class LocalDb private constructor(
     private fun toItem(
         vaultId: String, itemId: String, version: Long, seq: Long?, blob: ByteArray,
         deleted: Boolean, author: String, createdAt: Long, keyGeneration: Long, resealed: Boolean,
-    ) = ItemVersionRecord(vaultId, itemId, version, seq, blob, deleted, author, createdAt, keyGeneration, resealed)
+        originalAuthor: String?, originalCreatedAt: Long?,
+    ) = ItemVersionRecord(vaultId, itemId, version, seq, blob, deleted, author, createdAt, keyGeneration, resealed, originalAuthor, originalCreatedAt)
 
     private fun toOrphan(
         id: Long, restoreId: String, vaultId: String, itemId: String, version: Long, seq: Long, blob: ByteArray,

@@ -125,4 +125,45 @@ class TrashAndHistoryTest {
         assertFailsWith<VaultPermissionException> { viewer.repo.restoreVersion(SHARED, id, 1) }
         assertEquals(0, viewer.db.outbox.size())
     }
+
+    /**
+     * サーバーは、削除から 30 日で削除の前の版を消す。端末に写しが残っていれば、そのまま戻せる。削除の版しか持たない端末
+     * (後から同期した端末)は、戻せないことが分かり、戻そうとしても落ちずに「無い」が返る。
+     */
+    @Test
+    fun restoreUsesTheLocalCopyAfterTheServerPurgedTheVersionsBeforeTheTombstone() {
+        val server = MockServer()
+        val vk = gkx.domain.KeyHierarchy().newVaultKey()
+        val a = Device(M_A, server, vk)
+        val id = a.repo.create(login("v1"), SHARED)
+        a.repo.update(SHARED, id, login("v2"))
+        a.repo.delete(SHARED, id)
+        a.sync()
+        assertEquals(2, server.purgeBeforeTombstones())
+
+        // 後から同期した端末: 届くのは削除の版だけ
+        val b = Device(M_B, server, vk)
+        b.sync()
+        val t = b.repo.trash().single()
+        assertNull(t.last)
+        assertFalse(t.canRestore)
+        assertFailsWith<ItemNotFoundException> { b.repo.restoreFromTrash(SHARED, id) }
+        assertFailsWith<ItemNotFoundException> { b.repo.restoreVersion(SHARED, id, 2) }
+        assertEquals(listOf(true), b.repo.history(SHARED, id).map { it.deleted })
+        assertEquals(0, b.db.outbox.size(), "戻せないときは何も積まない")
+
+        // 写しを持つ端末は、サーバーに前の版が無くても戻せる(削除の次の版として届く)
+        a.sync()
+        assertTrue(a.repo.trash().single().canRestore, "消えた版は同期で流れてこない(手元の写しは残る)")
+        a.repo.restoreFromTrash(SHARED, id)
+        a.sync(); b.sync()
+        assertEquals(0, a.db.outbox.size())
+        assertEquals("v2", b.repo.pass(id))
+        assertTrue(b.repo.trash().isEmpty())
+        // 履歴からの復元も、手元の写しを使う
+        assertTrue(a.repo.restoreVersion(SHARED, id, 1))
+        a.sync(); b.sync()
+        assertEquals("v1", b.repo.pass(id))
+        assertFailsWith<ItemNotFoundException> { b.repo.restoreVersion(SHARED, id, 1) }
+    }
 }

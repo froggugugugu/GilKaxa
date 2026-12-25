@@ -200,6 +200,17 @@ class MockServer : Transport {
         declaration = null
     }
 
+    /**
+     * 本物のサーバーの 30 日の削除の模擬: 最新が削除(tombstone)のアイテムは、tombstone より前の版を同期の変更から外す
+     * (これから同期する端末には届かない。版の番号の管理は残る)。外した版の数を返す。
+     */
+    fun purgeBeforeTombstones(): Int {
+        val heads = log.groupBy { it.itemId }.mapValues { e -> e.value.maxByOrNull { it.v.version }!! }
+        val gone = log.filter { heads.getValue(it.itemId).let { h -> h.v.deleted && h !== it } }
+        log.removeAll(gone)
+        return gone.size
+    }
+
     /** サーバーの確定版(新しい順)。 */
     fun history(itemId: String): List<ItemVersion> = ledger.history(itemId)
 

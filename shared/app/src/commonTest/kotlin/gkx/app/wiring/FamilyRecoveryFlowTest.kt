@@ -400,4 +400,76 @@ class FamilyRecoveryFlowTest {
         }
         assertNotEquals(qr.payload(), RecoveryQr(qr.memberId, qr.requestId, ByteArray(32)).payload())
     }
+
+    /**
+     * 30 日のあいだに復旧が 2 度あったとき: 復旧の前から有った端末は、取り消せる完了を 2 件とも選べる。古いほうを取り消すと、
+     * 後の完了もまとめて無かったことになる。その端末が無効化されていても、見張りと取り消しは通る(ほかの口は 401 のまま)。
+     */
+    @Test
+    fun revokedOwnerDeviceCanStillUndoAndChoosingTheOlderCompletionUndoesTheLaterOneToo() {
+        val f = family()
+        val third = "the third passphrase"
+        val (n1, first) = f.startRecoveryOfB()
+        f.server.advanceClock(wait)
+        val done1 = n1.finish().ok()
+        done1.vault.sync()
+
+        // 2 度目: 1 度目で登録された端末が承認者を選び直し、さらに新しい端末が復旧する
+        f.server.advanceClock(3600)
+        runSync { done1.vault.setFamilyRecoveryApprover(f.c.memberId, "", newPassword) }.ok()
+        val n2 = AppFactory(TestDirs.newTempDir(), f.server).launch().also { f.extra += it }
+        val ticket = assertIs<AppState.NotEnrolled>(n2.currentState).setup.beginFamilyRecovery(f.a.connectQrForMember(f.b.memberId)!!).ok()
+        runSync { f.c.approveRecovery(ticket.recoveryQr) }.ok()
+        f.server.advanceClock(wait)
+        val done2 = n2.finish(third).ok()
+        val second = ticket.requestId
+
+        // 復旧の前から有った端末: 2 件とも(新しい順)。1 度目で登録された端末: 2 度目だけ。2 度目で登録された端末: 無し
+        val s = f.rtB.status()
+        assertEquals(listOf(second, first), s.undos.map { it.requestId })
+        assertEquals(second, s.undo?.requestId, "undo はいちばん新しい 1 件")
+        assertTrue(s.undos[0].completedAt > s.undos[1].completedAt)
+        assertEquals(listOf(second), n1.status().undos.map { it.requestId })
+        assertTrue(n2.status().undos.isEmpty())
+        assertNull(n2.status().undo)
+
+        // 相手が本人の元の端末を無効にさせても、見張りと取り消しは通る
+        assertIs<AdminResult.Ok<*>>(runSync { assertNotNull(f.a.admin).devices.revoke(f.b.deviceId) })
+        runSync { f.b.syncNow() }
+        assertEquals(SyncStatusKind.DEVICE_REVOKED, f.b.currentSyncStatus.kind, "ほかの口は使えない")
+        val revoked = f.rtB.status()
+        assertEquals(listOf(second, first), revoked.undos.map { it.requestId })
+        assertTrue(revoked.approved.isEmpty() && revoked.family.isEmpty() && revoked.alert == null)
+
+        // 古いほうを選ぶ: 鍵は、その完了の直前のパスワードのもの
+        val unknown = "00000000-0000-4000-8000-00000000ffff"
+        assertEquals(RecoveryError.UndoNotAvailable, runSync { f.rtB.undoFamilyRecoveryOf(unknown, "", password) }.err())
+        assertEquals(RecoveryError.WrongCredentials, runSync { f.rtB.undoFamilyRecoveryOf(first, "", newPassword) }.err())
+        assertEquals(listOf(second, first), f.rtB.status().undos.map { it.requestId }, "失敗では何も変わらない")
+        runSync { f.rtB.undoFamilyRecoveryOf(first, "", password) }.ok()
+
+        // 後の完了もまとめて無かったことになり、復旧で登録された端末は 2 台とも無効になる
+        assertEquals(RecoveryError.DeviceRevoked, runSync { f.rtB.familyRecoveryStatus() }.err(), "取り消せる完了が無くなれば 401 に戻る")
+        for (v in listOf(done1.vault, done2.vault)) {
+            runSync { v.syncNow() }
+            assertEquals(SyncStatusKind.DEVICE_REVOKED, v.currentSyncStatus.kind)
+        }
+        f.close()
+    }
+
+    /** 古いサーバー(`undos` を返さない)では、`undo` の 1 件がそのまま一覧になる。 */
+    @Test
+    fun statusWithoutUndosFallsBackToTheSingleUndo() {
+        val f = family()
+        val (n, requestId) = f.startRecoveryOfB()
+        f.server.advanceClock(wait)
+        n.finish().ok()
+        f.server.rewriteBody = { path, body -> if (path == "/v1/recovery/status") body.replace(Regex(",\"undos\":\\[.*]"), "") else body }
+        val s = f.rtB.status()
+        assertEquals(requestId, s.undo?.requestId)
+        assertEquals(listOf(requestId), s.undos.map { it.requestId })
+        runSync { f.rtB.undoFamilyRecoveryOf(requestId, "", password) }.ok()
+        assertTrue(f.rtB.status().undos.isEmpty())
+        f.close()
+    }
 }

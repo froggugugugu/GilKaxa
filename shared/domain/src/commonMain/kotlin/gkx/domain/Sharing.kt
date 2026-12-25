@@ -176,6 +176,41 @@ object ResealHistory {
     }
 }
 
+/**
+ * 更新者・更新日時の判定に要る項目(1 つの版)。[resealed] は「封じ直しとして数える」版。元の更新者と日時は、封じ直しの版に
+ * サーバーが付ける申告(対で入る。古いサーバーの封じ直しには無い)。
+ */
+data class VersionAuthorship(
+    val authorMember: String,
+    val createdAt: Long,
+    val resealed: Boolean = false,
+    val originalAuthorMember: String? = null,
+    val originalCreatedAt: Long? = null,
+) {
+    val hasOriginal: Boolean get() = resealed && originalAuthorMember != null && originalCreatedAt != null
+}
+
+/** 表示する更新者と更新日時(Unix 秒)。 */
+data class UpdatedBy(val authorMember: String, val updatedAt: Long)
+
+/** 封じ直しの版の、元の更新者と日時(ADR-020 判断 5。ベクタ `item_retention` の `display` と `server_reseal`)。 */
+object ResealAuthorship {
+    /**
+     * 端末の表示: [versions] は端末に有る版(昇順。最後が現行値。空なら null)。現行値が封じ直しでなければその版の値。封じ直しなら
+     * 元の値、元の値が無ければ(古いサーバーの封じ直し)残っている封じ直しでない最新の版の値、それも無ければその版の値。
+     */
+    fun displayed(versions: List<VersionAuthorship>): UpdatedBy? {
+        val head = versions.lastOrNull() ?: return null
+        if (head.hasOriginal) return UpdatedBy(head.originalAuthorMember!!, head.originalCreatedAt!!)
+        val shown = if (head.resealed) versions.lastOrNull { !it.resealed } ?: head else head
+        return UpdatedBy(shown.authorMember, shown.createdAt)
+    }
+
+    /** サーバーが封じ直しの版に持たせる値: 封じ直す前の最新版 [head] の元の値を引き継ぎ、無ければその版の更新者と日時。 */
+    fun originalFor(head: VersionAuthorship): UpdatedBy =
+        if (head.hasOriginal) UpdatedBy(head.originalAuthorMember!!, head.originalCreatedAt!!) else UpdatedBy(head.authorMember, head.createdAt)
+}
+
 /** サーバーの書き込みの判定の結果([ServerWriteRule]。権限を通った後)。 */
 sealed interface ServerWriteOutcome {
     data class Ok(val version: Long, val storedKeyGeneration: Long, val storedResealed: Boolean) : ServerWriteOutcome

@@ -416,7 +416,8 @@ class AppRuntime internal constructor(
     /**
      * 家族リカバリーの要求の状態を読む。**起動時・前面への復帰・バックグラウンド更新で呼ぶ**(ロック中でも、同期が止まっていても、
      * 端末が無効化された後でも呼べる。解錠は要らない)。`alert` が非 null なら、自分への要求が進行中(端末内の通知と「止める」を出す)。
-     * `undo` が非 null なら、自分のアカウントが家族リカバリーで復旧された(心当たりが無ければ [undoFamilyRecovery])。
+     * `undo` が非 null なら、自分のアカウントが家族リカバリーで復旧された(心当たりが無ければ [undoFamilyRecovery]。`undo` は取り消せる
+     * 完了のうちいちばん新しいもので、すべては `undos`)。無効化された本人の端末でも、条件がそろえば読めて取り消せる。
      * 未導入・端末鍵が無いときは [RecoveryError.NotEnrolled]。無効化された端末で見張る要求が無ければ [RecoveryError.DeviceRevoked]。
      */
     suspend fun familyRecoveryStatus(): RecoveryResult<FamilyRecoveryStatus> =
@@ -431,10 +432,20 @@ class AppRuntime internal constructor(
      * [secretKey] が空なら端末に置いた SK(復旧の前の SK)を使う。成功したら、資格情報は復旧の前に戻り、復旧で登録された端末は
      * 無効になる。その後、パスワードを変え、復旧コードを作り直すよう案内する。
      */
-    suspend fun undoFamilyRecovery(secretKey: String, oldPassword: String): RecoveryResult<Unit> {
+    suspend fun undoFamilyRecovery(secretKey: String, oldPassword: String): RecoveryResult<Unit> = undoRecovery(null, secretKey, oldPassword)
+
+    /**
+     * 取り消す完了を選んで取り消す([requestId] は [familyRecoveryStatus] の `undos` の `requestId`)。30 日のあいだに復旧が
+     * 2 度以上あったとき用。その完了より後の完了も、まとめて無かったことになる。[oldPassword] は**選んだ完了の直前の**
+     * マスターパスワード。一覧に無い ID は [RecoveryError.UndoNotAvailable]。ほかは [undoFamilyRecovery] と同じ。
+     */
+    suspend fun undoFamilyRecoveryOf(requestId: String, secretKey: String, oldPassword: String): RecoveryResult<Unit> =
+        undoRecovery(requestId, secretKey, oldPassword)
+
+    private suspend fun undoRecovery(requestId: String?, secretKey: String, oldPassword: String): RecoveryResult<Unit> {
         val record = account ?: return RecoveryResult.Err(RecoveryError.NotEnrolled)
         val sk = if (secretKey.isNotBlank()) secretKey else savedSecretKey(record.memberId) ?: return RecoveryResult.Err(RecoveryError.InvalidSecretKey)
-        return recoveryWatch()?.undo(sk, oldPassword) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+        return recoveryWatch()?.undo(sk, oldPassword, requestId) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
     }
 
     internal fun newFamilyRecoveryNewDevice() = FamilyRecoveryNewDevice(
@@ -918,7 +929,11 @@ class UnlockedVault internal constructor(
     /** ゴミ箱(FR-025): 削除から 30 日以内のアイテム(新しい削除が先頭)。ロック中は空。 */
     fun trash(): List<TrashedItem> = readOr(emptyList()) { items.trash() }
 
-    /** ゴミ箱のアイテムを元の保管庫へ戻す。ゴミ箱に無ければ `NotFound`、見るだけの保管庫は `ReadOnly`、内容を開けなければ `Unreadable`。 */
+    /**
+     * ゴミ箱のアイテムを元の保管庫へ戻す。ゴミ箱に無ければ `NotFound`、見るだけの保管庫は `ReadOnly`、内容を開けなければ `Unreadable`。
+     * 使うのは端末の写しだけ: サーバーが削除から 30 日で前の版を消した後でも、端末に残っていれば戻せる。削除の版しか端末に無い
+     * (`TrashedItem.canRestore` が false)ときは `NotFound`。
+     */
     fun restoreFromTrash(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.restoreFromTrash(vaultId, itemId) }.afterWrite()
 
     /**

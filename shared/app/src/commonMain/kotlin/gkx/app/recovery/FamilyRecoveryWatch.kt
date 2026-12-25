@@ -50,19 +50,22 @@ class FamilyRecoveryWatch(
     }
 
     /**
-     * 完了を取り消す。[oldPassword] は**復旧の前の**マスターパスワード、[secretKeyText] はこの端末の SK(復旧の前の SK)。
-     * 前の account_auth 鍵は、`status` の `undo` のソルトと KDF の設定から導く。パスワードの誤りはサーバーが 403 で知らせる
+     * 完了を取り消す。[oldPassword] は**その復旧の前の**マスターパスワード、[secretKeyText] はこの端末の SK(復旧の前の SK)。
+     * [requestId] が null なら、取り消せる完了のうちいちばん新しいものを取り消す。指定すれば [FamilyRecoveryStatus.undos] の
+     * その 1 件を取り消す(それより後の完了もまとめて無かったことになる。一覧に無ければ [RecoveryError.UndoNotAvailable])。
+     * 前の account_auth 鍵は、`status` のその完了のソルトと KDF の設定から導く。パスワードの誤りはサーバーが 403 で知らせる
      * (端末では確かめられない)。成功すると、資格情報と復旧コードは復旧の前の値に戻り、復旧で登録された端末は無効になり、
      * 家族リカバリーの設定は消える。取り消した後は、パスワードを変え、復旧コードを作り直すよう案内する(個人の鍵の対は変わらない)。
      */
-    suspend fun undo(secretKeyText: String, oldPassword: String): RecoveryResult<Unit> {
+    suspend fun undo(secretKeyText: String, oldPassword: String, requestId: String? = null): RecoveryResult<Unit> {
         val sk = SecretKeyCodec.decode(secretKeyText) ?: return recoveryErr(RecoveryError.InvalidSecretKey)
         val pw = PasswordNormalizer.toKeyBytes(oldPassword)
         try {
             if (pw.isEmpty()) return recoveryErr(RecoveryError.EmptyPassword)
             val info = when (val r = api.status()) {
                 is ApiResult.Failure -> return recoveryErr(r.error.toRecovery())
-                is ApiResult.Ok -> r.value.undo ?: return recoveryErr(RecoveryError.UndoNotAvailable)
+                is ApiResult.Ok -> (if (requestId == null) r.value.undo else r.value.undos.firstOrNull { it.requestId == requestId })
+                    ?: return recoveryErr(RecoveryError.UndoNotAvailable)
             }
             if (!acceptKdf(info.kdfParams)) return recoveryErr(RecoveryError.KdfParamsOutOfRange)
             val keys = try {
@@ -87,6 +90,7 @@ class FamilyRecoveryWatch(
 
     private fun view(s: RecoveryStatusInfo): FamilyRecoveryStatus {
         val names = displayNames()
+        fun undoView(u: RecoveryUndoInfo) = RecoveryUndoView(u.requestId, u.completedAt, u.expiresAt, (u.expiresAt - s.now).coerceAtLeast(0))
         fun request(r: RecoveryRequestInfo): RecoveryRequestView {
             val stage = RecoveryStage.of(RecoveryRequestState.effective(r.state, r.requestedAt, s.now))
             return RecoveryRequestView(
@@ -113,7 +117,8 @@ class FamilyRecoveryWatch(
             family = s.family.map {
                 FamilyRecoveryNotice(it.memberId, names[it.memberId], it.memberId == selfMemberId, it.availableAt, (it.availableAt - s.now).coerceAtLeast(0))
             },
-            undo = s.undo?.let { RecoveryUndoView(it.requestId, it.completedAt, it.expiresAt, (it.expiresAt - s.now).coerceAtLeast(0)) },
+            undo = s.undo?.let(::undoView),
+            undos = s.undos.map(::undoView),
         )
     }
 }

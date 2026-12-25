@@ -1,6 +1,7 @@
 package gkx.sync
 
 import gkx.domain.ItemVersion
+import gkx.domain.isCanonicalUuid
 import gkx.platform.Clock
 
 /** 規約バージョン(`X-GK-Proto`)。2 = M2(共有の保管庫と鍵の世代。ADR-020)。 */
@@ -300,10 +301,14 @@ class ApiClient(
         val blob = o.bytes("blob")
         val deleted = o.bool("deleted")
         if (deleted && blob.isNotEmpty()) throw JsonException("tombstone の blob は空であること")
+        val resealed = o["resealed"] == true
         val v = try {
             ItemVersion(
                 o.long("version"), o.long("seq"), blob, deleted, o.uuidOrNull("author_member"), o["created_at"] as? Long,
-                generation(o), o["resealed"] == true,
+                generation(o), resealed,
+                // 表示用の任意の項目: 封じ直しの版だけ読み、形が合わなければ「無し」に倒す(同期を止めない)
+                originalAuthorMember = (o["original_author_member"] as? String)?.takeIf { resealed && isCanonicalUuid(it) },
+                originalCreatedAt = (o["original_created_at"] as? Long)?.takeIf { resealed && it > 0 },
             )
         } catch (e: IllegalArgumentException) {
             throw JsonException("版が不正")

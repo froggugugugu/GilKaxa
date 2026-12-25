@@ -12,8 +12,10 @@ import gkx.domain.PasskeyItem
 import gkx.domain.RecoveryRequestAction
 import gkx.domain.RecoveryRequestRule
 import gkx.domain.RecoveryRequestState
+import gkx.domain.ResealAuthorship
 import gkx.domain.ServerWriteOutcome
 import gkx.domain.ServerWriteRule
+import gkx.domain.VersionAuthorship
 import gkx.sync.HttpRequestData
 import gkx.sync.HttpResponseData
 import gkx.sync.Json
@@ -120,6 +122,8 @@ class LoopbackServer(
 
     private class Version(
         val version: Long, val seq: Long, val blob: String, val deleted: Boolean, val author: String, val generation: Long, val resealed: Boolean,
+        /** 封じ直しの版だけ: 最後に内容を変えた版の更新者と日時(前の版から写す。端末は申告しない)。 */
+        val originalAuthor: String? = null, val originalCreatedAt: Long? = null,
     )
 
     /** 変更ログの 1 件。[memberId] は membership / key_wrap の対象。[snapshot] は書いた時点の JSON(保管庫と現行の membership は読むときに作る)。 */
@@ -138,7 +142,7 @@ class LoopbackServer(
     private val recoveryConfigs = HashMap<String, RecoveryConfig>() // 本人 -> 設定
     private val recoveryConfigVersions = HashMap<String, Long>() // 本人 -> 使った最大の版(設定をやめても下がらない)
     private val recoveryRequests = LinkedHashMap<String, RecoveryRequest>()
-    private val recoveryUndos = HashMap<String, RecoveryUndo>() // 本人 -> 退避
+    private val recoveryUndos = HashMap<String, ArrayList<RecoveryUndo>>() // 本人 -> 退避(古い順)
 
     /** サーバーの時計(Unix 秒)。 */
     var now: Long = 1_800_000_000L
@@ -255,14 +259,16 @@ class LoopbackServer(
         val device = devices[r.headers["X-GK-Device"]] ?: return err(401, "bad_signature")
         val member = members.getValue(device.memberId)
         if (device.status != "active") {
-            // 無効化された本人の端末の例外: 自分への進行中の要求を見る・止めるだけ
+            // 無効化された本人の端末の例外: 自分への進行中の要求を見る・止める、取り消せる完了を見る・取り消すだけ
             val watched = watchedByRevoked(device)
+            val undoable = undoableBy(device)
             val cancel = RECOVERY_REQUEST_PATH.find(path)?.takeIf { r.method == "POST" && it.groupValues[2] == "cancel" }
             return when {
-                watched.isEmpty() -> err(401, "device_revoked")
+                watched.isEmpty() && undoable.isEmpty() -> err(401, "device_revoked")
                 path == "/v1/recovery/status" && r.method == "GET" ->
-                    resp(200, "{\"now\":$now,\"incoming\":[${watched.joinToString(",") { requestJson(it) }}],\"approved\":[],\"family\":[],\"undo\":null}")
-                cancel != null -> watched.firstOrNull { it.id == cancel.groupValues[1] }?.let { cancelRequest(it) } ?: err(404, "not_found")
+                    resp(200, "{\"now\":$now,\"incoming\":[${watched.joinToString(",") { requestJson(it) }}],\"approved\":[],\"family\":[],${undosJson(device)}}")
+                path == "/v1/recovery/undo" && r.method == "POST" && undoable.isNotEmpty() -> undoRecovery(r, member, device)
+                cancel != null && watched.isNotEmpty() -> watched.firstOrNull { it.id == cancel.groupValues[1] }?.let { cancelRequest(it) } ?: err(404, "not_found")
                 else -> err(401, "device_revoked")
             }
         }
@@ -408,7 +414,8 @@ class LoopbackServer(
 
     private fun itemJson(vaultId: String, itemId: String, l: Version) =
         "{\"vault_id\":\"$vaultId\",\"item_id\":\"$itemId\",\"version\":${l.version},\"seq\":${l.seq},\"blob\":\"${l.blob}\"," +
-            "\"deleted\":${l.deleted},\"author_member\":\"${l.author}\",\"created_at\":1800000000,\"key_generation\":${l.generation},\"resealed\":${l.resealed}}"
+            "\"deleted\":${l.deleted},\"author_member\":\"${l.author}\",\"created_at\":$ITEM_CREATED_AT,\"key_generation\":${l.generation},\"resealed\":${l.resealed}" +
+            (if (l.resealed && l.originalAuthor != null) ",\"original_author_member\":\"${l.originalAuthor}\",\"original_created_at\":${l.originalCreatedAt}" else "") + "}"
 
     /** 判定順: 権限(403)→ 存在(404)→ `base_version`(409)→ 世代(409)→ 封じ直しの印(400)。 */
     private fun writeItem(m: Member, vaultId: String, itemId: String, r: HttpRequestData, proto: Int): HttpResponseData {
@@ -434,12 +441,39 @@ class LoopbackServer(
             ServerWriteOutcome.BadRequest -> err(400, "bad_request")
             is ServerWriteOutcome.Ok -> {
                 seq++
-                val l = Version(outcome.version, seq, if (deleting) "" else o.str("blob"), deleting, m.id, outcome.storedKeyGeneration, outcome.storedResealed)
+                // 封じ直しの版には、前の版の元の更新者と日時を写す(封じ直しが続いても、最後に内容を変えた版のものが残る)
+                val original = head?.takeIf { outcome.storedResealed }?.let {
+                    ResealAuthorship.originalFor(VersionAuthorship(it.author, ITEM_CREATED_AT, it.resealed, it.originalAuthor, it.originalCreatedAt))
+                }
+                val l = Version(
+                    outcome.version, seq, if (deleting) "" else o.str("blob"), deleting, m.id, outcome.storedKeyGeneration, outcome.storedResealed,
+                    originalAuthor = original?.authorMember, originalCreatedAt = original?.updatedAt,
+                )
                 versions += l
                 log += Change(seq, vaultId, "item", snapshot = itemJson(vaultId, itemId, l))
-                resp(200, "{\"version\":${l.version},\"seq\":${l.seq},\"created_at\":1800000000}")
+                resp(200, "{\"version\":${l.version},\"seq\":${l.seq},\"created_at\":$ITEM_CREATED_AT}")
             }
         }
+    }
+
+    /**
+     * 本物のサーバーの 30 日の削除を、時刻を見ずにその場で起こす(テスト用): 最新が削除(tombstone)のアイテムは tombstone だけを残し、
+     * それ以外のアイテムは、保管庫の今の世代より古い世代の、最新でない版を消す。消えた版は同期の変更として流れない
+     * (すでに受け取った端末には残る。これから同期する端末には届かない)。消した版の数を返す。
+     */
+    fun purgeExpiredVersions(): Int {
+        var purged = 0
+        for ((key, versions) in items) {
+            val head = versions.lastOrNull() ?: continue
+            val generation = vaults[key.first]?.generation ?: continue
+            val gone = versions.filter { it !== head && (head.deleted || it.generation < generation) }
+            if (gone.isEmpty()) continue
+            val seqs = gone.map { it.seq }.toSet()
+            versions.removeAll(gone)
+            log.removeAll { it.kind == "item" && it.seq in seqs }
+            purged += gone.size
+        }
+        return purged
     }
 
     // ---- 共有の保管庫(ADR-020) ----
@@ -613,7 +647,7 @@ class LoopbackServer(
                 endRequest(q, RecoveryRequestState.EXPIRED)
             }
         }
-        recoveryUndos.values.removeAll { now >= it.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS }
+        recoveryUndos.values.forEach { l -> l.removeAll { now >= it.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS } }
     }
 
     /** 無効化された端末が見張れる要求: 持ち主への進行中の要求で、無効化が要求の開始の 30 日前より後。 */
@@ -621,6 +655,27 @@ class LoopbackServer(
         sweepRecovery()
         val revokedAt = d.revokedAt ?: return emptyList()
         return recoveryRequests.values.filter { it.memberId == d.memberId && inProgress(it) && revokedAt > it.requestedAt - REVOKED_WATCH_SECONDS }
+    }
+
+    /**
+     * [d] が取り消せる完了(新しい順): 完了の前から有った端末だけ。無効化された端末は、無効化がその完了の時か後のときだけ
+     * (契約の「取り消しのための例外」。完了より前に無効化されていた端末は通さない)。
+     */
+    private fun undoableBy(d: Device): List<RecoveryUndo> {
+        sweepRecovery()
+        return recoveryUndos[d.memberId].orEmpty().filter { u ->
+            d.createdAt < u.completedAt && (d.revokedAt?.let { it >= u.completedAt } ?: true)
+        }.sortedByDescending { it.completedAt }
+    }
+
+    private fun undoJson(u: RecoveryUndo) =
+        "{\"request_id\":\"${u.requestId}\",\"completed_at\":${u.completedAt},\"expires_at\":${u.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS}," +
+            "\"kdf_salt\":\"${u.kdfSalt}\",\"kdf_params\":{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${u.kdfOps},\"memlimit\":${u.kdfMem}}}"
+
+    /** `status` の `undo`(いちばん新しい 1 件)と `undos`(新しい順)。 */
+    private fun undosJson(d: Device): String {
+        val all = undoableBy(d)
+        return "\"undo\":${all.firstOrNull()?.let(::undoJson) ?: "null"},\"undos\":[${all.joinToString(",", transform = ::undoJson)}]"
     }
 
     private fun requestJson(q: RecoveryRequest) =
@@ -675,17 +730,13 @@ class LoopbackServer(
             path == "/v1/recovery/status" && r.method == "GET" -> {
                 val all = recoveryRequests.values
                 val recent = all.filter { it.requestedAt > now - RECENT_SECONDS }
-                val undo = recoveryUndos[caller.id]?.let { u ->
-                    "{\"request_id\":\"${u.requestId}\",\"completed_at\":${u.completedAt},\"expires_at\":${u.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS}," +
-                        "\"kdf_salt\":\"${u.kdfSalt}\",\"kdf_params\":{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${u.kdfOps},\"memlimit\":${u.kdfMem}}}"
-                }
                 resp(
                     200,
                     "{\"now\":$now,\"incoming\":[${recent.filter { it.memberId == caller.id }.joinToString(",") { requestJson(it) }}]," +
                         "\"approved\":[${recent.filter { it.approverId == caller.id }.joinToString(",") { requestJson(it) }}]," +
                         "\"family\":[${all.filter { inProgress(it) }.joinToString(",") {
                             "{\"member_id\":\"${it.memberId}\",\"requested_at\":${it.requestedAt},\"available_at\":${it.requestedAt + RecoveryRequestState.WAIT_SECONDS}}"
-                        }}],\"undo\":${undo ?: "null"}}",
+                        }}],${undosJson(device)}}",
                 )
             }
             path == "/v1/recovery/undo" && r.method == "POST" -> undoRecovery(r, caller, device)
@@ -795,7 +846,7 @@ class LoopbackServer(
         if (!verifies(o.strOrNull("signature"), msg, config.familyAuthPk)) return bad
         if (member.status == "disabled") return err(403, "member_disabled")
         if (dev.str("id") in devices) return err(409, "already_exists")
-        recoveryUndos[member.id] = RecoveryUndo(q.id, member.id, now, member.accountAuthPk, member.eWrap, member.adminSignWrap, member.kdfSalt, member.kdfOps, member.kdfMem)
+        recoveryUndos.getOrPut(member.id) { ArrayList() } += RecoveryUndo(q.id, member.id, now, member.accountAuthPk, member.eWrap, member.adminSignWrap, member.kdfSalt, member.kdfOps, member.kdfMem)
         member.accountAuthPk = cred.str("account_auth_pk")
         member.eWrap = cred.str("e_wrap_personal_sk")
         member.adminSignWrap = cred.strOrNull("admin_sign_wrap")
@@ -814,9 +865,8 @@ class LoopbackServer(
     private fun undoRecovery(r: HttpRequestData, caller: Member, device: Device): HttpResponseData {
         val o = body(r)
         val unavailable = err(404, "recovery_undo_not_available")
-        val u = recoveryUndos[caller.id] ?: return unavailable
-        // 復旧の時か後に登録された端末からは取り消せない
-        if (o.strOrNull("request_id") != u.requestId || device.createdAt >= u.completedAt) return unavailable
+        // この端末が取り消せる完了(復旧の時か後に登録された端末からは取り消せない)から、request_id で選ぶ
+        val u = undoableBy(device).firstOrNull { it.requestId == o.strOrNull("request_id") } ?: return unavailable
         if (!verifies(o.strOrNull("old_auth_sig"), SignedMessages.familyRecoveryUndo(caller.id, u.requestId, device.id), u.accountAuthPk)) {
             return err(403, "current_auth_invalid")
         }
@@ -829,7 +879,8 @@ class LoopbackServer(
         val revoked = devices.values.filter { it.memberId == caller.id && it.status == "active" && it.createdAt >= u.completedAt }
         revoked.forEach { revokeDevice(it) }
         removeRecoveryConfig(caller.id)
-        recoveryUndos.remove(caller.id)
+        // その完了と、それより後の完了は、まとめて無かったことになる
+        recoveryUndos[caller.id]?.removeAll { it.completedAt >= u.completedAt }
         caller.familyRecoveryUndoneAt = now
         return resp(200, "{\"member\":${memberJson(caller)},\"revoked_device_ids\":[${revoked.joinToString(",") { "\"${it.id}\"" }}]}")
     }
@@ -963,6 +1014,9 @@ class LoopbackServer(
 
         /** 無効化された端末が要求を見張れるのは、無効化が要求の開始の 30 日前より後のとき。 */
         private const val REVOKED_WATCH_SECONDS = 30L * 24 * 3600
+
+        /** アイテムの版の `created_at`(この模擬サーバーは時計と結び付けず、固定の値を返す)。 */
+        private const val ITEM_CREATED_AT = 1_800_000_000L
 
         /** `status` の `incoming` / `approved` に入れる期間(直近 30 日)。 */
         private const val RECENT_SECONDS = 30L * 24 * 3600

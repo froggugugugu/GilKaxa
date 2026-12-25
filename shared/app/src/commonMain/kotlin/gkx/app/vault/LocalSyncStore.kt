@@ -80,7 +80,10 @@ class LocalSyncStore(
     override fun itemHistory(vaultId: String, itemId: String): List<ItemVersion> =
         db.itemHistory(vaultId, itemId).mapNotNull { r ->
             val seq = r.seq ?: return@mapNotNull null
-            ItemVersion(r.version, seq, r.blob, r.deleted, r.authorMember.ifEmpty { null }, r.createdAt, r.keyGeneration, r.resealed)
+            ItemVersion(
+                r.version, seq, r.blob, r.deleted, r.authorMember.ifEmpty { null }, r.createdAt, r.keyGeneration, r.resealed,
+                r.originalAuthorMember, r.originalCreatedAt,
+            )
         }
 
     /**
@@ -97,6 +100,7 @@ class LocalSyncStore(
             ItemVersionRecord(
                 vaultId, itemId, version.version, version.seq, version.blob, version.deleted,
                 version.authorMember ?: "", version.createdAt ?: 0L, version.keyGeneration, version.resealed,
+                version.originalAuthorMember, version.originalCreatedAt,
             ),
         )
         return PutVersionResult.Stored
@@ -106,7 +110,7 @@ class LocalSyncStore(
         val r = db.itemHistory(vaultId, itemId).firstOrNull { it.version == version } ?: return
         // 削除の版には、サーバーが保管庫の今の世代を入れる(契約)。それ以外は送ったときの世代のまま
         val gen = if (r.deleted) db.getVault(vaultId)?.keyGeneration ?: r.keyGeneration else r.keyGeneration
-        db.putItemVersion(ItemVersionRecord(vaultId, itemId, version, seq, r.blob, r.deleted, r.authorMember, createdAt, gen, r.resealed))
+        db.putItemVersion(ItemVersionRecord(vaultId, itemId, version, seq, r.blob, r.deleted, r.authorMember, createdAt, gen, r.resealed, r.originalAuthorMember, r.originalCreatedAt))
     }
 
     /**

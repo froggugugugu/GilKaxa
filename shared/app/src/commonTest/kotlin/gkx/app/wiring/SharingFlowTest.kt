@@ -280,4 +280,54 @@ class SharingFlowTest {
         assertFalse(c.vault(shared)!!.ownerChanged, "知らせた後は、同期しても印は戻らない")
         f.close()
     }
+
+    /**
+     * サーバーは古い世代の版を 30 日で消す。後から入った端末は封じ直しの版しか持たないので、サーバーが封じ直しの版に付ける
+     * 元の更新者と日時で「最後に内容を変えた人」を出す。申告が読めなければ、今までどおりその版の更新者のまま。
+     */
+    @Test
+    fun deviceThatJoinsAfterOldVersionsArePurgedShowsTheOriginalAuthorOfAResealedVersion() {
+        val f = family()
+        val (a, b, c) = Triple(f.a, f.b, f.c)
+        val shared = runSync { a.createSharedVault("家計") }.ok()
+        val item = a.createItemIn(shared, login("銀行")).ok()
+        runSync { a.addVaultMember(shared, b.memberId, canEdit = true) }.ok()
+        a.sync(); b.sync()
+        b.updateItem(shared, item, login("銀行", "by-b")).ok()
+        b.sync(); a.sync()
+        runSync { a.removeVaultMember(shared, b.memberId) }.ok()
+        a.sync() // 封じ直し(版 3。世代 2)
+        assertEquals(2, f.server.purgeExpiredVersions(), "古い世代の版 1・2 がサーバーから消える")
+        // 手元に前の版がある端末は、今までどおり手元の版から求める(消えた版は同期で流れてこない)
+        a.sync()
+        assertEquals(listOf(3L, 2L, 1L), a.itemHistory(shared, item).map { it.version })
+        assertEquals(b.memberId, a.item(shared, item)!!.authorMember)
+
+        // 元の更新者の申告が読めない(形が違う)とき: 止まらず、その版の更新者(封じ直した人)のまま
+        f.server.rewriteBody = { _, body -> body.replace(Regex("\"original_author_member\":\"[^\"]*\""), "\"original_author_member\":\"not-a-uuid\"") }
+        runSync { a.addVaultMember(shared, c.memberId, canEdit = false) }.ok()
+        c.sync()
+        val plain = assertNotNull(c.item(shared, item))
+        assertEquals(3L to a.memberId, plain.version to plain.authorMember)
+        assertEquals(listOf(false), c.itemHistory(shared, item).map { it.resealed })
+        assertEquals("by-b", c.itemForm(plain)?.password)
+        f.server.rewriteBody = null
+
+        // C を外して入れ直す(世代 3。封じ直しの封じ直し = 版 4)。元の更新者は、最後に内容を変えた B のまま写されている
+        runSync { a.removeVaultMember(shared, c.memberId) }.ok()
+        a.sync()
+        c.sync()
+        assertNull(c.item(shared, item))
+        assertEquals(1, f.server.purgeExpiredVersions())
+        runSync { a.addVaultMember(shared, c.memberId, canEdit = false) }.ok()
+        c.sync()
+        val latest = assertNotNull(c.item(shared, item))
+        assertEquals(4L, latest.version)
+        assertEquals(b.memberId, latest.authorMember, "前の版が端末に無くても、最後に内容を変えた人が出る")
+        assertEquals("by-b", c.itemForm(latest)?.password)
+        val history = c.itemHistory(shared, item)
+        assertEquals(listOf(4L to true), history.map { it.version to it.resealed }, "封じ直しは編集として数えない")
+        assertEquals(a.memberId, history.single().authorMember, "履歴の行は、封じ直した人と日時のまま")
+        f.close()
+    }
 }

@@ -54,7 +54,10 @@ class RecoveryStatusInfo(
     val incoming: List<RecoveryRequestInfo>,
     val approved: List<RecoveryRequestInfo>,
     val family: List<RecoveryPendingInfo>,
+    /** この端末が取り消せる完了のうち、いちばん新しいもの([undos] の先頭)。 */
     val undo: RecoveryUndoInfo?,
+    /** この端末が取り消せる完了(新しい順)。古いサーバーは `undos` を返さないので、[undo] の 1 件だけになる。 */
+    val undos: List<RecoveryUndoInfo> = listOfNotNull(undo),
 )
 
 /** `collect` の応答。[roster] は形だけ読んだもの(署名の検証は呼び出し側)。[approverPersonalPk] はサーバーの申告(送り主の鍵として使わない)。 */
@@ -106,7 +109,15 @@ class RecoveryApi(private val caller: SignedCaller, private val signer: RequestS
         return signed("POST", "/v1/recovery/requests", body, ::request)
     }
 
+    private fun undoInfo(u: Map<String, Any?>): RecoveryUndoInfo {
+        val salt = unb64(u.str("kdf_salt"))?.takeIf { s -> s.size == 16 } ?: throw JsonException("kdf_salt は 16 バイトの Base64")
+        return RecoveryUndoInfo(u.uuid("request_id"), u.long("completed_at"), u.long("expires_at"), salt, OnboardingJson.kdfParams(u["kdf_params"]))
+    }
+
     suspend fun status(): ApiResult<RecoveryStatusInfo> = signed("GET", "/v1/recovery/status", ByteArray(0)) { o ->
+        val single = (o["undo"] as? Map<*, *>)?.let { undoInfo(it.obj("undo")) }
+        // `undos`(任意。新しい順)があればそれを正とし、無ければ `undo` の 1 件
+        val all = (o["undos"] as? List<*>)?.map { undoInfo(it.obj("undos")) }?.sortedByDescending { it.completedAt } ?: listOfNotNull(single)
         RecoveryStatusInfo(
             now = o.long("now"),
             incoming = o["incoming"].list("incoming").map { request(it.obj("request")) },
@@ -115,11 +126,8 @@ class RecoveryApi(private val caller: SignedCaller, private val signer: RequestS
                 val p = x.obj("pending")
                 RecoveryPendingInfo(p.uuid("member_id"), p.long("requested_at"), p.long("available_at"))
             },
-            undo = (o["undo"] as? Map<*, *>)?.let {
-                val u = it.obj("undo")
-                val salt = unb64(u.str("kdf_salt"))?.takeIf { s -> s.size == 16 } ?: throw JsonException("kdf_salt は 16 バイトの Base64")
-                RecoveryUndoInfo(u.uuid("request_id"), u.long("completed_at"), u.long("expires_at"), salt, OnboardingJson.kdfParams(u["kdf_params"]))
-            },
+            undo = all.firstOrNull() ?: single,
+            undos = all.ifEmpty { listOfNotNull(single) },
         )
     }
 

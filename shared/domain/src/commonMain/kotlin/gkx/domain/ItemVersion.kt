@@ -12,6 +12,12 @@ class ItemVersion(
     val keyGeneration: Long = 1,
     /** 内容を変えずに新しい世代の鍵で封じ直しただけの版(サーバーの申告)。 */
     val resealed: Boolean = false,
+    /**
+     * 封じ直しの版だけ: 最後に内容を変えた版の更新者と日時(サーバーが前の版から写す申告。端末は送らない)。表示にだけ使う。
+     * 古いサーバーの封じ直し・封じ直しでない版は null。
+     */
+    val originalAuthorMember: String? = null,
+    val originalCreatedAt: Long? = null,
 ) {
     init {
         require(version >= 1) { "version は 1 以上" }
@@ -22,7 +28,7 @@ class ItemVersion(
     val stamp: VersionStamp get() = VersionStamp(createdAt ?: 0L, seq)
 
     /**
-     * 同一性は version / seq / deleted / blob だけで決める([keyGeneration] / [resealed] は暗号文に結び付かない申告なので含めない)。
+     * 同一性は version / seq / deleted / blob だけで決める([keyGeneration] / [resealed] / 元の更新者と日時は暗号文に結び付かない申告なので含めない)。
      * [authorMember] と [createdAt] は経路によって欠ける
      * (409 の latest やローカル保存からの復元)ので、含めると同じ版の再配信を「内容違い」と誤判定する。
      */

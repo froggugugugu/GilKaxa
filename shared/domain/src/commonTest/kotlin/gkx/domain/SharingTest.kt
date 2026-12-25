@@ -215,4 +215,33 @@ class SharingTest {
         assertEquals(10, fails)
         assertTrue(VAULT_KEY_WRAP_V2_SIZE == 109)
     }
+
+    /** `item_retention.json`: 封じ直しの版の元の更新者と日時(端末の表示と、サーバーが持たせる値)。削除の判定(`server_purge`)はサーバーだけが行う。 */
+    @Test
+    fun itemRetention_displayAndServerResealMatchVectors() {
+        fun authorship(v: J) = VersionAuthorship(
+            v["author_member"].str, v["created_at"].long, v["resealed"].bool,
+            (v["original_author_member"].raw as? JsonString)?.value, (v["original_created_at"].raw as? JsonNumber)?.raw?.toLong(),
+        )
+        val modes = HashMap<String, Int>()
+        for (v in vectors(VectorFiles.itemRetention)) {
+            val i = v["input"]
+            val e = v["expected"]
+            val id = v["id"].str
+            val mode = v["mode"].str
+            modes[mode] = (modes[mode] ?: 0) + 1
+            when (mode) {
+                "display" -> assertEquals(
+                    UpdatedBy(e["author_member"].str, e["updated_at"].long), ResealAuthorship.displayed(i["versions"].list.map(::authorship)), id,
+                )
+                "server_reseal" -> assertEquals(
+                    UpdatedBy(e["original_author_member"].str, e["original_created_at"].long), ResealAuthorship.originalFor(authorship(i["head"])), id,
+                )
+                "server_purge" -> Unit
+                else -> error("未知の mode: $mode")
+            }
+        }
+        assertTrue((modes["display"] ?: 0) >= 7 && (modes["server_reseal"] ?: 0) >= 3, modes.toString())
+        assertNull(ResealAuthorship.displayed(emptyList()))
+    }
 }

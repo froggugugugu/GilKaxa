@@ -6,6 +6,8 @@ import gkx.crypto.Wipe
 import gkx.domain.ItemContent
 import gkx.domain.ItemOpenResult
 import gkx.domain.ItemSchema
+import gkx.domain.ResealAuthorship
+import gkx.domain.VersionAuthorship
 import gkx.domain.KeyHierarchy
 import gkx.domain.OpenFailure
 import gkx.domain.Permissions
@@ -395,23 +397,37 @@ class ItemRepository(
         val versions = effectiveVersions(vaultId, itemId)
         return versions.indices.reversed().map { i ->
             val v = view(versions[i], marked = marked)
-            if (isVerifiedReseal(versions, i, v)) v.copy(resealed = true) else v
+            when (resealCheck(versions, i, v)) {
+                ResealCheck.VERIFIED -> v.copy(resealed = true)
+                // 前の版が端末に無い(サーバーが古い版を消した後に入った端末など): サーバーの申告に従い、編集として数えない
+                ResealCheck.UNVERIFIABLE -> if (versions[i].hasOriginal) v.copy(resealed = true) else v
+                ResealCheck.NOT_RESEAL -> v
+            }
         }
     }
 
+    private enum class ResealCheck { VERIFIED, NOT_RESEAL, UNVERIFIABLE }
+
+    /** サーバーが元の更新者と日時を両方申告している(封じ直しの版だけに付く)。 */
+    private val ItemVersionRecord.hasOriginal: Boolean get() = resealed && originalAuthorMember != null && originalCreatedAt != null
+
     /**
      * 版 [index] が「封じ直しただけ」と申告されていて、前の版と平文が同じか(端末が確かめる。サーバーは内容を見られないため)。
-     * 違えば false(編集として扱う)。
+     * 違えば [ResealCheck.NOT_RESEAL](編集として扱う)。前の版が端末に無い・開けないために確かめられなければ
+     * [ResealCheck.UNVERIFIABLE]。
      */
-    private fun isVerifiedReseal(versions: List<ItemVersionRecord>, index: Int, current: ItemView): Boolean {
+    private fun resealCheck(versions: List<ItemVersionRecord>, index: Int, current: ItemView): ResealCheck {
         val r = versions[index]
-        if (!r.resealed || r.deleted || index == 0) return false
-        val prev = versions[index - 1]
-        if (prev.deleted) return false
-        val a = current.content ?: return false
-        val b = view(prev).content ?: return false
-        return sameContent(a, b)
+        if (!r.resealed || r.deleted) return ResealCheck.NOT_RESEAL
+        val a = current.content ?: return ResealCheck.NOT_RESEAL
+        val prev = versions.getOrNull(index - 1) ?: return ResealCheck.UNVERIFIABLE
+        // あいだの版が欠けている(サーバーが消した後に入った端末)なら、申告があるときは比べずに申告に従う
+        if (prev.version != r.version - 1 && r.hasOriginal) return ResealCheck.UNVERIFIABLE
+        if (prev.deleted) return ResealCheck.NOT_RESEAL
+        val b = view(prev).content ?: return ResealCheck.UNVERIFIABLE
+        return if (sameContent(a, b)) ResealCheck.VERIFIED else ResealCheck.NOT_RESEAL
     }
+
 
     private fun sameContent(a: ItemContent, b: ItemContent): Boolean {
         val x = ItemSchema.encode(a)
@@ -428,17 +444,31 @@ class ItemRepository(
         ItemView(vaultId, itemId, version, content, failure, deleted, authorMember, updatedAt, isPending, integrityWarning, restoreMarked, resealed)
 
     /**
-     * 最新版 [index] の表示用の写しを、封じ直しを編集として数えない形にする(ADR-020 判断 5): 封じ直しだけの版が続くあいだ
-     * さかのぼり、更新者と更新日時を「最後に内容を変えた版」のものにする(版番号と内容は最新版のまま)。
+     * 最新版 [index] の表示用の写しを、封じ直しを編集として数えない形にする(ADR-020 判断 5): 更新者と更新日時を
+     * 「最後に内容を変えた版」のものにする(版番号と内容は最新版のまま)。判定は [ResealAuthorship.displayed]
+     * (ベクタ `item_retention` の `display`)。
+     *
+     * 「封じ直しとして数える」のは、前の版と平文が同じと端末が確かめた版と、前の版が端末に無い・開けないために確かめられないが
+     * サーバーが元の更新者と日時を申告している版(サーバーは古い世代の版を 30 日で消す。後から入った端末は前の版を持たない)。
+     * 申告されていても内容が前の版と違えば、編集として扱う。
      */
     private fun skipReseals(versions: List<ItemVersionRecord>, index: Int, v: ItemView): ItemView {
+        val chain = ArrayDeque<VersionAuthorship>()
         var i = index
         var cur = v
-        while (isVerifiedReseal(versions, i, cur)) {
+        while (true) {
+            val r = versions[i]
+            val check = resealCheck(versions, i, cur)
+            val counts = check == ResealCheck.VERIFIED || (check == ResealCheck.UNVERIFIABLE && r.hasOriginal)
+            chain.addFirst(
+                VersionAuthorship(r.authorMember, r.createdAt, counts, r.originalAuthorMember.takeIf { counts }, r.originalCreatedAt.takeIf { counts }),
+            )
+            if (check != ResealCheck.VERIFIED) break // 前の版と比べられるのはここまで
             i--
             cur = view(versions[i])
         }
-        return if (i == index) v else v.copy(authorMember = versions[i].authorMember, updatedAt = versions[i].createdAt)
+        val shown = ResealAuthorship.displayed(chain) ?: return v
+        return if (shown.authorMember == v.authorMember && shown.updatedAt == v.updatedAt) v else v.copy(authorMember = shown.authorMember, updatedAt = shown.updatedAt)
     }
 
     // ---- ゴミ箱と履歴からの復元(FR-025) ----
@@ -476,14 +506,17 @@ class ItemRepository(
 
     /**
      * ゴミ箱のアイテムを元の保管庫へ戻す: 削除の直前の内容を、削除の次の版として書く(履歴はつながったまま)。
-     * ゴミ箱に無い(削除されていない・端末に無い)なら [ItemNotFoundException]、内容を開けなければ [VaultPermissionException]。
-     * 期限を過ぎていても、端末に内容が残っていれば戻せる(表示から外れているだけ)。
+     * ゴミ箱に無い(削除されていない・端末に無い・削除の前の版が端末に無い)なら [ItemNotFoundException]、内容を開けなければ
+     * [VaultPermissionException]。期限を過ぎていても、端末に内容が残っていれば戻せる(表示から外れているだけ)。
+     * 使うのは端末の写しだけ(サーバーに取りに行かない): サーバーが前の版を消した後でも、端末に残っていれば戻せる。
      */
     fun restoreFromTrash(vaultId: String, itemId: String) {
         requireWritable(vaultId, VaultAction.WRITE)
         val versions = effectiveVersions(vaultId, itemId)
         val tomb = versions.lastOrNull()?.takeIf { it.deleted } ?: throw ItemNotFoundException(vaultId, itemId)
-        val content = lastContentBeforeDelete(versions)?.content ?: throw VaultPermissionException("保管庫の鍵が開けない: 削除の前の版を読めない")
+        // 削除の版しか端末に無い(サーバーが削除から 30 日で前の版を消した後に入った端末): 戻せる内容が無い
+        val last = lastContentBeforeDelete(versions) ?: throw ItemNotFoundException(vaultId, itemId)
+        val content = last.content ?: throw VaultPermissionException("保管庫の鍵が開けない: 削除の前の版を読めない")
         append(vaultId, itemId, tomb.version + 1, tomb.version, OutboxKind.ItemPut, content)
     }
 
