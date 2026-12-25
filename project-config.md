@@ -119,6 +119,7 @@ make server-fuzz FUZZ_PKG=./internal/auth FUZZ_TARGET=FuzzParseHeaders FUZZ_TIME
 make server-fuzz-all              # FUZZ_ALL の全ターゲットを FUZZ_ALL_TIME(既定 60s)ずつ
 make interop-test                 # Go と Kotlin の署名の相互確認 + 実 gilkaxad との結合(Docker が無ければ Skip)
 make restore-interop-test         # 復元後の再同期の結合(Docker が無ければ Skip)
+make family-recovery-interop-test # 家族リカバリーの結合(48 時間はテスト用ビルドの口で進める。Docker が無ければ Skip)
 make server-check-testhooks       # 配布するバイナリに時計を進める口が無い・タグ gkxtest のバイナリには有る・その口のテストが通る
 
 # ビルド・起動

@@ -38,6 +38,7 @@ make vectors-gen         # テストベクタの再生成
 make vectors-check       # ベクタの一致・スキーマ・別経路での再検証
 make interop-test        # Go の署名を Kotlin が検証し、その逆も行う + Docker の実 gilkaxad との結合(Docker が無ければ Skip)
 make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻撃 4 通り・家全体の被災。Docker が無ければ Skip)
+make family-recovery-interop-test # 家族リカバリーの結合(設定 → 承認 → 48 時間 → 完了 → 取り消し・停止・無効化された端末の検知・材料のすり替え。時計はテスト用ビルド gkxtest の口で進める。Docker が無ければ Skip)
 make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test
@@ -136,6 +137,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | 共通部 `shared/storage`(LocalDb) | 端末のローカル DB(SQLDelight)。iOS の置き場は App Group `group.app.gilkaxa` のコンテナ(自動入力拡張と共有。ADR-018)。暗号文だけを保存し、アイテム版・保管庫・同期カーソル・オフライン送信キュー・復元の受け入れ状態(`restore_state` / `restore_orphan`)を持つ。スキーマは `Storage.sq`(版 3。版 2 → 3 の移行は `2.sqm`: 保管庫の持ち主・鍵の世代・印、受け入れた包みの送り主 `wrap_acceptance`、検証済みの名簿 `roster_state` / `roster_member`、`sync_state.proto`。ADR-020) |
 | 共通部 `shared/app`(PasskeyInbox) | 拡張で登録したパスキーの受け渡し領域(端末のデータの置き場の `passkey-inbox/<item_id>.json`。1 件 1 ファイル。個人保管庫の鍵でアイテムと同じ暗号。ADR-018 (f))。本体が解錠の直後と前面への復帰で保管庫へ取り込み、書けてから消す |
 | 共通部 `shared/app`(LocalSyncStore) | 同期中の状態。共有の判断(誰に包むか・誰の包みを開くか)には、検証できた名簿(ローカル DB に保存)を使う。同期の応答の `members`(サーバーの申告。表示の補助)はメモリのみ(再起動で消え、次の同期で取り直す) |
+| 共通部 `shared/app`(始めた家族リカバリー) | 新しい端末が始めた復旧の内容(要求 ID と一時秘密鍵)。`Wiring.secretKeys` の `family-recovery-pending`(`AppRuntime.PENDING_RECOVERY_KEY`)に置く(iOS は Keychain。自動入力拡張とは共有しない)。完了・やめたときに消す |
 
 無効化された端末は、どの口でも 401 `device_revoked`。例外は `GET /v1/recovery/status` と `cancel` の 2 つだけ(自分への要求が進行中で、無効化が要求の開始の 30 日前より後の端末)。
 
@@ -144,5 +146,5 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 ## 制約事項
 
 - パスエイリアス: 該当なし(Go は `gilkaxa/server` モジュール、Kotlin は `gkx.*` パッケージ)
-- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test`)。待機の 48 時間のような時刻に依る結合は、ビルドタグ `gkxtest` のバイナリの「時計を進める口」で行う(配布物には入らない。`make server-check-testhooks`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
+- E2E テスト: Docker の実 gilkaxad に Kotlin を通す結合(`make interop-test` / `make restore-interop-test` / `make family-recovery-interop-test`。CI では回していない。手元で回す)。待機の 48 時間のような時刻に依る結合は、ビルドタグ `gkxtest` のバイナリの「時計を進める口」で行う(配布物には入らない。`make server-check-testhooks`)。iOS の XCUITest は `make ios-uitest` と `make ios-uitest-server`
 - Git Hooks: `project-config.md` §9 を参照

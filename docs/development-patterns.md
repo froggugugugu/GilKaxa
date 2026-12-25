@@ -77,6 +77,9 @@
 - 認証の例外(`RequireRecoveryWatch`)を使う経路を足すときは、`TestDecisionRevokedDeviceMayWatchAndCancelOnly` の負例にも足す。サーバーで NaCl を import してよいのは `internal/auth/family_seal.go` だけ(`TestNoNaClOrLibsodiumInDeps`)。
 - Mac: `make mac-test`(署名なし。Keychain・App Group・Touch ID の実際の挙動は確かめられない)。Chrome 拡張: `make ext-test`(node のテスト)。
 - ローカル DB の移行のテスト(`shared/storage` の `SchemaMigrationTest`)は、古い版の DB を、その版のコミット済みの DDL の写しで作る(今のスキーマから列を引いて再現しない)。
+- サーバーの時計を進める結合(`make family-recovery-interop-test`)は、端末側の署名の時刻も同じだけ進める(進めないと端末署名が時刻のずれで拒まれる)。iOS の 48 時間の XCUITest は Loopback の `LoopbackServer.advanceClock` で行う(実サーバーの配布するバイナリには時計を進める口が無いので通らない)。
+- 応答を書き換えるテストで公開鍵を文字列置換すると、同じ応答の名簿の中の同じ値まで変わる。JSON のキーごと置き換える。
+- Loopback の同期は `members` を返す(`LoopbackServer`)。同期の応答にメンバーが居ない前提のテストは見直す。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
 
 ---
@@ -187,3 +190,6 @@
 - 封じ直し(鍵を作り直した後、古い世代の版を新しい鍵で封じて送る)は `ItemRepository.planReseals`。同期エンジンが pull の後に呼ぶ(`gkx.sync` の `Ports.kt` の口)。画面や Swift から呼ばない
 - 同期の応答の未知の `kind`・未知の列挙の値(役割・状態)は、適用せずに読み飛ばす(`SyncChange.Unknown`。警告に残す。同期全体は止めない)。形の違反は従来どおり拒む
 - 管理者が署名する名簿は `gkx.app.admin` の `RosterPublisher` が組み立てる。載せるのは、保存済みの検証済みの名簿の人、管理者自身、指紋を読み合わせて今承認する人、`approval_sig` が端末の管理者署名公開鍵で検証できる人だけ。サーバーが申告しただけの人・公開鍵には署名しない
+- 家族リカバリー(ADR-004 改訂)は `gkx.app.recovery` に置く。暗号は `gkx.crypto.FamilyRecovery` / `FamilyShares`、状態の判定は `gkx.domain.RecoveryRequestState.effective`(保存された状態・要求の時刻・サーバーの時刻から決める。Swift で時刻から状態を計算しない)、照合の語は `VerificationWords`。復旧の QR は `RecoveryQr`(書式は契約の `POST /v1/recovery/requests` の説明)
+- 家族リカバリーの入口: 見張り・停止・取り消しは `AppRuntime`(`familyRecoveryStatus` / `cancelFamilyRecovery` / `undoFamilyRecovery`。解錠は要らない)、設定・承認は `UnlockedVault`(`setFamilyRecoveryApprover` / `removeFamilyRecovery` / `previewRecoveryApproval` / `approveRecovery`)、新しい端末は `AppSetup`(`beginFamilyRecovery` / `pendingFamilyRecovery` / `abandonFamilyRecovery` / `finishFamilyRecovery`)
+- 家族リカバリーの残り時間は、応答の `now`(サーバーの時計)から求めた残り秒数と、読んでからの経過秒数で計算する(`remainingSeconds(経過秒数)`。端末の時計の絶対値を使わない)。状態の文字列は列挙にせず `RecoveryStage.of` で読む(未知の値は `UNKNOWN`。同期を止めない)

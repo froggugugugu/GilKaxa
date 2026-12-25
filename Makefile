@@ -32,7 +32,7 @@ IMAGE_OCI   ?= $(SERVER_DIR)/dist/gilkaxa-server-oci.tar
 help:
 	@echo "検査:   check-layers shared-check-layers test-tools secrets-scan deps-scan"
 	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
-	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test"
+	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test family-recovery-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
 	@echo "Mac:    mac-build mac-test(署名なし)"
 	@echo "実機:   ios-devices ios-spike-s3 ios-spike-s2(IOS_DEVICE= IOS_TEAM= STEP=) ios-spike-s4(IOS_DEVICE= COUNT=)"
