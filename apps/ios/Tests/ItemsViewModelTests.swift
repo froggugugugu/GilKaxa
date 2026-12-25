@@ -346,7 +346,7 @@ final class ItemsViewModelTests: XCTestCase {
 
     func testKotlinMapping() {
         let v = ItemView(vaultId: "v", itemId: "i", version: 2, content: nil, failure: ItemReadFailure.authenticationFailed,
-                         deleted: false, authorMember: "m", updatedAt: 1_700_000_000, isPending: true, integrityWarning: true, restoreMarked: true)
+                         deleted: false, authorMember: "m", updatedAt: 1_700_000_000, isPending: true, integrityWarning: true, restoreMarked: true, resealed: false)
         let s = KotlinItemsGateway.summary(from: v, form: nil)
         XCTAssertEqual(s.issue, .authenticationFailed)
         XCTAssertTrue(s.isPending && s.integrityWarning && s.restoreMarked)
