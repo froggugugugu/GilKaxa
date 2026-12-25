@@ -1,3 +1,4 @@
+#if os(iOS)
 import AuthenticationServices
 import Foundation
 import GkxApp
@@ -126,3 +127,4 @@ enum CredentialExchangeMapper {
         }
     }
 }
+#endif

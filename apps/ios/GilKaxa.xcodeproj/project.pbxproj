@@ -298,6 +298,8 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				A10000000000000000000008 /* GilKaxa */,
+				A10000000000000000000036 /* Shared */,
 				A20000000000000000000003 /* Mac */,
 			);
 			name = GilKaxaMac;
@@ -321,6 +323,7 @@
 				A2000000000000000000000F /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				A10000000000000000000009 /* Tests */,
 				A20000000000000000000004 /* MacTests */,
 			);
 			name = GilKaxaMacTests;
@@ -843,6 +846,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Support/GilKaxaMac.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
@@ -856,6 +860,7 @@
 				INFOPLIST_FILE = "Support/Mac-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSCameraUsageDescription = "招待 QR コードを読み取ります。";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -880,6 +885,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Support/GilKaxaMac.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
@@ -893,6 +899,7 @@
 				INFOPLIST_FILE = "Support/Mac-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+				INFOPLIST_KEY_NSCameraUsageDescription = "招待 QR コードを読み取ります。";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

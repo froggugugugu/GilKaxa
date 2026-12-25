@@ -24,7 +24,9 @@ final class AppTransportSecurityTests: XCTestCase {
     /// 生成される項目(ビルド設定の INFOPLIST_KEY_*)が、Info.plist を足したあとも残っている。
     func testGeneratedKeysAreMerged() {
         XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription"))
-        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription"))
+        #if os(iOS)
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription")) // macOS の Touch ID には要らない
+        #endif
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "GilKaxa")
     }
 }

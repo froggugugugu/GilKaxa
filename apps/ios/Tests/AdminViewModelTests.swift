@@ -1,5 +1,4 @@
 import GkxApp
-import UIKit
 import XCTest
 @testable import GilKaxa
 

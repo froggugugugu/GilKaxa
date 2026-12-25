@@ -14,8 +14,14 @@ if [ -z "${JAVA_HOME:-}" ]; then
   JAVA_HOME="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"; export JAVA_HOME
 fi
 
-"$REPO/gradlew" -p "$REPO" -q ":shared:app:assembleGkxApp${VARIANT}XCFramework"
 XCF="$REPO/shared/app/build/XCFrameworks/$LOWER/GkxApp.xcframework"
+# GKX_SKIP_GRADLE=1(xcodebuild のビルド設定として渡す。make は XCODE_ARGS=GKX_SKIP_GRADLE=1): すでにある XCFramework をそのまま使う。
+# 共通部(shared/)をほかの人が編集している途中に、Swift だけの変更を確かめるための口。XCFramework が無ければ通常どおり作る。
+if [ "${GKX_SKIP_GRADLE:-}" = "1" ] && [ -d "$XCF" ]; then
+  echo "warning: GKX_SKIP_GRADLE=1 — 既存の XCFramework を使う(共通部の今の変更は入らない): $XCF"
+else
+  "$REPO/gradlew" -p "$REPO" -q ":shared:app:assembleGkxApp${VARIANT}XCFramework"
+fi
 
 # Xcode 以外から呼ばれたとき(PLATFORM_NAME なし)は XCFramework を作るだけ。
 [ -n "${PLATFORM_NAME:-}" ] || { echo "XCFramework: $XCF"; exit 0; }

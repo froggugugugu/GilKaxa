@@ -25,7 +25,8 @@ final class RoutingTests: XCTestCase {
     }
 
     /// 導入済みの接続情報を書く。[withKey] が false なら端末鍵は作らない(DeviceKeyMissing)。
-    private func enrolledDirectory(withKey: Bool) -> String {
+    private func enrolledDirectory(withKey: Bool) throws -> String {
+        if withKey { try TestKeychain.requireUsable() }
         let url = tempDir()
         let deviceId = UUID().uuidString.lowercased()
         if withKey {
@@ -53,20 +54,20 @@ final class RoutingTests: XCTestCase {
         container.app?.runtime?.close()
     }
 
-    func testEnrolledShowsLocked() {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
+    func testEnrolledShowsLocked() throws {
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
         XCTAssertEqual(container.router.phase, .locked)
         container.app?.runtime?.close()
     }
 
-    func testMissingDeviceKeyShowsGuidance() {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: false)), router: AppRouter(phase: .onboarding))
+    func testMissingDeviceKeyShowsGuidance() throws {
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: false)), router: AppRouter(phase: .onboarding))
         XCTAssertEqual(container.router.phase, .deviceKeyMissing)
         container.app?.runtime?.close()
     }
 
     func testClosedChangesNothing() throws {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
         let runtime = try XCTUnwrap(container.app?.runtime)
         runtime.close()
         XCTAssertTrue(runtime.currentState is AppStateClosed)
@@ -74,7 +75,7 @@ final class RoutingTests: XCTestCase {
     }
 
     func testLockClearsPathWhenLeavingUnlocked() throws {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: true)), router: AppRouter(phase: .unlocked))
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: true)), router: AppRouter(phase: .unlocked))
         let router = container.router
         router.phase = .unlocked
         router.push(.admin)
@@ -84,15 +85,15 @@ final class RoutingTests: XCTestCase {
         container.app?.runtime?.close()
     }
 
-    func testLockSessionWhenNotUnlockedIsNoOp() {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
+    func testLockSessionWhenNotUnlockedIsNoOp() throws {
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
         container.lockSession()
         XCTAssertEqual(container.router.phase, .locked)
         container.app?.runtime?.close()
     }
 
     func testWatchStateIsLiveOnContainer() throws {
-        let container = AppContainer(factory: .make(dataDirectory: enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
+        let container = AppContainer(factory: .make(dataDirectory: try enrolledDirectory(withKey: true)), router: AppRouter(phase: .onboarding))
         container.router.phase = .onboarding // 手で崩しても、次の状態の通知で戻る
         let exp = expectation(description: "最初の値が通知される")
         let runtime = try XCTUnwrap(container.app?.runtime)

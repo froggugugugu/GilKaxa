@@ -1,4 +1,6 @@
+#if canImport(UIKit)
 import UIKit
+#endif
 import XCTest
 @testable import GilKaxa
 
@@ -155,6 +157,7 @@ final class ClipboardGuardTests: XCTestCase {
         XCTAssertNil(board.text)
     }
 
+    #if canImport(UIKit)
     /// 実物のペーストボード(名前付き)でも、設定した文字列が読め、タイマーで消える。
     func testSystemPasteboardClearsViaTimer() {
         let board = UIPasteboard.withUniqueName()
@@ -167,4 +170,5 @@ final class ClipboardGuardTests: XCTestCase {
         wait(for: [exp], timeout: 3)
         XCTAssertNil(board.string)
     }
+    #endif
 }

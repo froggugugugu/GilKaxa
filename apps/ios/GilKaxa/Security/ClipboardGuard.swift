@@ -1,4 +1,8 @@
+#if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// ペーストボードの口(テストで差し替える)。
 protocol PasteboardProviding: AnyObject {
@@ -8,6 +12,7 @@ protocol PasteboardProviding: AnyObject {
     func clear()
 }
 
+#if canImport(UIKit)
 /// 実機のペーストボード。`localOnly`(Universal Clipboard に流さない)と `expirationDate`(アプリが止まっていても OS が消す)を付ける。
 final class SystemPasteboard: PasteboardProviding {
     private let board: UIPasteboard
@@ -24,6 +29,27 @@ final class SystemPasteboard: PasteboardProviding {
 
     func clear() { board.items = [] }
 }
+#elseif canImport(AppKit)
+/// Mac のペーストボード(ADR-022 (e))。伏せる指定(`org.nspasteboard.ConcealedType`。クリップボードの履歴を持つアプリが記録しない慣習)を付ける。
+/// macOS には期限を OS に預ける口が無いので、消すのはアプリ内のタイマー(`ClipboardGuardService`)だけ。
+final class SystemPasteboard: PasteboardProviding {
+    static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+
+    private let board: NSPasteboard
+    init(_ board: NSPasteboard = .general) { self.board = board }
+
+    var changeCount: Int { board.changeCount }
+
+    func setSensitive(_ text: String, expiresAt: Date) {
+        board.clearContents()
+        board.declareTypes([.string, Self.concealedType], owner: nil)
+        board.setString(text, forType: .string)
+        board.setString("", forType: Self.concealedType)
+    }
+
+    func clear() { board.clearContents() }
+}
+#endif
 
 /// コピーしたパスワードを一定時間後に消す。2 段で消す:
 /// 1. `expirationDate` で OS に期限を預ける(アプリが中断・終了しても消える)

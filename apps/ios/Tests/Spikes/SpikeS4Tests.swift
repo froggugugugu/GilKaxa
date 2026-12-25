@@ -1,3 +1,5 @@
+// 実機・iOS のスパイク。macOS のテストには入れない(Mac の Keychain・Secure Enclave に触れないため。ADR-021 / ADR-022)
+#if os(iOS)
 #if DEBUG
 import XCTest
 @testable import GilKaxa
@@ -32,4 +34,5 @@ final class SpikeS4Tests: XCTestCase {
         XCTAssertNil(DebugLaunch.spikeS4Count)
     }
 }
+#endif
 #endif

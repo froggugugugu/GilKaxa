@@ -15,9 +15,14 @@ enum SpikeS4 {
     static let memberName = "s4-member"
 
     /// 計測用の置き場(App Group のコンテナの中。実データの隣)。
+    /// macOS では計測しない(常に nil。S-4 は iOS の拡張の計測)。
     static func directory(fileManager: FileManager = .default) -> URL? {
-        fileManager.containerURL(forSecurityApplicationGroupIdentifier: SharedContainer.appGroup)?
+        #if os(macOS)
+        return nil
+        #else
+        return fileManager.containerURL(forSecurityApplicationGroupIdentifier: SharedContainer.appGroup)?
             .appendingPathComponent(directoryName, isDirectory: true)
+        #endif
     }
 
     static func marker() -> URL? { directory()?.appendingPathComponent(markerName) }
@@ -51,7 +56,13 @@ enum SpikeS4 {
     }
 
     /// 上限までの残り(`os_proc_available_memory`)。バイト。
-    static func available() -> UInt64 { UInt64(os_proc_available_memory()) }
+    static func available() -> UInt64 {
+        #if os(macOS)
+        return 0 // macOS には無い(S-4 は iOS の拡張の計測)
+        #else
+        return UInt64(os_proc_available_memory())
+        #endif
+    }
 
     /// プロセスが始まってからの時間(ミリ秒)。取れなければ nil。
     static func processAgeMillis() -> Int? {

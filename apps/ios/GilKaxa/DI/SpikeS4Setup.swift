@@ -1,8 +1,8 @@
-#if DEBUG
+#if DEBUG && os(iOS)
 import GkxApp
 import SwiftUI
 
-// **DEBUG 専用**: S-4(自動入力拡張のメモリと起動。`docs/spikes/S-4.md`)の計測の用意。ファイル全体が `#if DEBUG`。
+// **DEBUG・iOS 専用**(macOS には入れない。ADR-021): S-4(自動入力拡張のメモリと起動。`docs/spikes/S-4.md`)の計測の用意。ファイル全体が `#if DEBUG`。
 // 起動引数 `-gkxSpikeS4 <件数>` で、合成のログインを計測用の置き場(App Group の `GilKaxa-S4`)に作る。
 // サーバーはプロセス内の模擬(`LoopbackServer`)で、実データの置き場と実サーバーには触れない。
 // 拡張(DEBUG)は、この置き場があるあいだだけそこを読む。本体を普通に起動すると片付ける(`SpikeS4Setup.cleanUp`)。

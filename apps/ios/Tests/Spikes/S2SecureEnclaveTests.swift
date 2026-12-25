@@ -1,3 +1,5 @@
+// 実機・iOS のスパイク。macOS のテストには入れない(Mac の Keychain・Secure Enclave に触れないため。ADR-021 / ADR-022)
+#if os(iOS)
 import Security
 import XCTest
 
@@ -112,3 +114,4 @@ final class S2SecureEnclaveTests: XCTestCase {
         return "\(e)"
     }
 }
+#endif

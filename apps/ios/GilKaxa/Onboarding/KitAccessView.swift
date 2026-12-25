@@ -1,7 +1,6 @@
 import Combine
 import GkxApp
 import SwiftUI
-import UIKit
 
 /// リカバリーキットを使う 2 つの入口(FR-009 / FR-014。`ops/recovery-device.md`・`ops/recovery-password.md`)。
 /// - `newDevice`: マスターパスワードを覚えている人が、端末を失くした・買い替えたときに、この端末を新しく登録する
@@ -91,7 +90,7 @@ final class KitAccessViewModel: ObservableObject {
     /// 拒否した QR は、エラーを閉じるか別の QR を読むまで再処理しない(カメラは同じコードを連続で返す)。
     private var rejectedCode: String?
 
-    init(mode: KitAccessMode, backend: KitAccessBackend, deviceName: String = UIDevice.current.name) {
+    init(mode: KitAccessMode, backend: KitAccessBackend, deviceName: String = PlatformDevice.name) {
         self.mode = mode
         self.backend = backend
         self.deviceName = deviceName

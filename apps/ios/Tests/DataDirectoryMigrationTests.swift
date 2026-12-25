@@ -153,7 +153,11 @@ final class DataDirectoryMigrationTests: XCTestCase {
         XCTAssertTrue(state is AppStateDeviceKeyMissing || state is AppStateLocked, "導入済みの端末として起動する: \(state)")
     }
 
-    func testAppHasTheSharedContainerEntitlement() {
+    func testAppHasTheSharedContainerEntitlement() throws {
+        #if os(macOS)
+        // 署名なしの Mac のビルドにはエンタイトルメントが無く、共有の置き場を使わない(MacHostSafetyTests)
+        try XCTSkipUnless(SharedContainer.hasAppGroupEntitlement, "署名した版で確かめる(S-8)")
+        #endif
         // シミュレータでも App Group のコンテナが引ける(エンタイトルメントが本体に付いている)
         XCTAssertNotNil(SharedContainer.directory())
         XCTAssertTrue(AppContainer.defaultDataDirectory().hasSuffix("/GilKaxa"))

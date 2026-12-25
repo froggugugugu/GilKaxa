@@ -14,6 +14,9 @@ import SwiftUI
 ///
 /// `LoopbackServer` は端末署名を検証しない模擬なので、ここ以外(本番の経路)から作らない。
 enum DebugLaunch {
+    /// 単体テストのホストとして起動されたか(XCTest が付ける環境変数)。macOS で、起動しただけで本物の組み立てを作らないために使う。
+    static var isHostingTests: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
+
     static var loopbackEnabled: Bool { UserDefaults.standard.bool(forKey: "gkxLoopback") }
     static var freshDataEnabled: Bool { UserDefaults.standard.bool(forKey: "gkxFreshData") }
 
@@ -24,8 +27,10 @@ enum DebugLaunch {
     @MainActor static func stageFactory() -> StageFactory? {
         applyAutoLockArgument()
         // S-4 の計測の用意(`-gkxSpikeS4 <件数>`。SpikeS4Setup.swift)。指定が無い普通の起動では、残っている計測用のデータを片付ける
+        #if os(iOS)
         if spikeS4Count != nil { return idleStageFactory }
         SpikeS4Setup.cleanUp()
+        #endif
         if let harness = loopback {
             let server = harness.server
             applySelfCheckArgument(to: server)

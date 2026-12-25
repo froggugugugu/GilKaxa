@@ -1,4 +1,6 @@
+#if os(iOS)
 import AuthenticationServices
+#endif
 import GkxApp
 import XCTest
 @testable import GilKaxa
@@ -69,6 +71,7 @@ final class ImportViewModelTests: XCTestCase {
         XCTAssertNotNil(c.pending)
     }
 
+    #if os(iOS)
     /// iOS の受け渡しの型 → 中立モデル → 計画(Kotlin)。
     /// パスキーの型は SDK の版で初期化子が違う(26.4 で引数が増えた)ので、ここでは作らない。パスキーの扱いは Kotlin のテストと XCUITest が確かめる。
     func testCredentialExchangeTypesMapToTheNeutralModel() throws {
@@ -112,4 +115,5 @@ final class ImportViewModelTests: XCTestCase {
         XCTAssertEqual(forms.last?.cardNumber, "4111111111111111")
         XCTAssertEqual(forms.last?.cardExpiry, "2031-07")
     }
+    #endif
 }

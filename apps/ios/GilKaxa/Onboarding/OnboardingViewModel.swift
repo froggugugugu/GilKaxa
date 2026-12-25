@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import UIKit
 
 /// 導入画面の状態。手順の正しさ(戻る・飛ばす)は Kotlin の状態機械(`OnboardingFlow`)が守り、
 /// ここはその状態を写して入力値・通信中・エラー表示を持つ。画面は `backend.step` を直接信用して描く。
@@ -23,7 +22,7 @@ final class OnboardingViewModel: ObservableObject {
     /// 拒否された QR を、エラーを閉じるか別の QR を読むまで再処理しない(カメラは同じコードを連続で返す)。
     private var rejectedCode: String?
 
-    init(backend: OnboardingBackend, deviceName: String = UIDevice.current.name) {
+    init(backend: OnboardingBackend, deviceName: String = PlatformDevice.name) {
         self.backend = backend
         self.step = backend.step
         self.deviceName = deviceName

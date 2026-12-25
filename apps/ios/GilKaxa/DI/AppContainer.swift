@@ -186,6 +186,12 @@ final class AppContainer: ObservableObject, SessionLocker {
 
     /// M1 のデータの置き場所(本体のサンドボックスの Application Support/GilKaxa)。
     nonisolated static func legacyDataDirectory() -> URL {
+        #if DEBUG && os(macOS)
+        // Mac の単体テストは利用者の Mac の上で動く。テストのホストでは、実データの置き場ではなく一時ディレクトリを使う
+        if DebugLaunch.isHostingTests {
+            return URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("gkx-mactest-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        }
+        #endif
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return base.appendingPathComponent("GilKaxa", isDirectory: true)

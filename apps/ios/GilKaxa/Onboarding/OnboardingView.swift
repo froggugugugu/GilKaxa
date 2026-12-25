@@ -247,7 +247,7 @@ private struct CameraMessage: View {
             Image(systemName: "camera.fill").font(.largeTitle).foregroundStyle(Theme.Palette.secondaryText).accessibilityHidden(true)
             Text(text).font(.subheadline).foregroundStyle(Theme.Palette.primaryText).multilineTextAlignment(.center)
             if showSettings {
-                Button("設定を開く") { if let u = URL(string: UIApplication.openSettingsURLString) { openURL(u) } }
+                Button("設定を開く") { if let u = URL(string: PlatformDevice.cameraSettingsURL) { openURL(u) } }
                     .accessibilityIdentifier("onboarding.openSettings")
             }
         }
@@ -368,7 +368,7 @@ struct KitStep: View {
             labeled("シークレットキー", progress.kit.secretKey, id: "onboarding.kit.secretKey")
             labeled("復旧コード", progress.kit.recoveryCode, id: "onboarding.kit.recoveryCode")
             if let qr = KitDocument.qrImage(progress.kit.connectQrPayload) {
-                Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()
+                Image(platformImage: qr).interpolation(.none).resizable().scaledToFit()
                     .frame(maxWidth: 160, maxHeight: 160)
                     .padding(Theme.Spacing.s)
                     .background(Theme.Palette.qrBackground)

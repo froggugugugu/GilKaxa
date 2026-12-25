@@ -68,7 +68,8 @@ final class AppFactoryBridgeTests: XCTestCase {
 
     /// 仮の端末鍵(Keychain。Secure Enclave は使わない。M1 の実機検証前の暫定で、T32 で置き換える)が、
     /// アプリをホストにした環境で保存・署名・削除できる(Kotlin の iOS テストは Keychain を使えないため、ここで確かめる)。
-    func testProvisionalKeychainDeviceKeyVault() {
+    func testProvisionalKeychainDeviceKeyVault() throws {
+        try TestKeychain.requireUsable()
         let service = "app.gilkaxa.test.\(UUID().uuidString)"
         let vault = KeychainDeviceKeyVault(service: service)
         let deviceId = UUID().uuidString.lowercased()
@@ -88,7 +89,8 @@ final class AppFactoryBridgeTests: XCTestCase {
     }
 
     /// シークレットキーの保管先(Keychain。この端末だけ・ロック解除中だけ)が、保存・上書き・読み出し・削除できる。
-    func testKeychainSecretKeyStore() {
+    func testKeychainSecretKeyStore() throws {
+        try TestKeychain.requireUsable()
         let service = "app.gilkaxa.test.\(UUID().uuidString)"
         let store = KeychainSecretKeyStore(service: service)
         let member = UUID().uuidString.lowercased()

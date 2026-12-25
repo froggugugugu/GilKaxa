@@ -1,6 +1,8 @@
 import Foundation
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// アイテム操作の口。画面と ViewModel はこれだけを見る(Kotlin の `ItemRepository` は `KotlinItemsGateway` が包む)。
@@ -76,6 +78,9 @@ final class GuardedClipboardCopier: SecretCopying {
         } else {
             #if canImport(UIKit)
             UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: value]], options: [.localOnly: true])
+            #elseif canImport(AppKit)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
             #endif
         }
     }

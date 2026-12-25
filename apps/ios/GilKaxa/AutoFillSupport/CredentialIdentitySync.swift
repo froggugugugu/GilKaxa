@@ -52,7 +52,7 @@ struct SystemCredentialIdentityStore: CredentialIdentityStoring {
                 user: $0.username, recordIdentifier: $0.recordId
             )
         }
-        if #available(iOS 18.0, *) {
+        if #available(iOS 18.0, macOS 15.0, *) {
             // コードの欄の候補(FR-016)。預けるのはサイトと表示用の名前だけで、コードの設定は預けない
             list += identities.filter(\.hasOneTimeCode).map {
                 ASOneTimeCodeCredentialIdentity(
@@ -79,6 +79,15 @@ struct SystemCredentialIdentityStore: CredentialIdentityStoring {
     func removeAll() async { try? await ASCredentialIdentityStore.shared.removeAllCredentialIdentities() }
 }
 
+#if DEBUG && os(macOS)
+/// 何もしない口(macOS の単体テストのホスト用。`CredentialIdentitySync.systemStore`)。
+struct InertCredentialIdentityStore: CredentialIdentityStoring {
+    func isEnabled() async -> Bool { false }
+    func replaceAll(_ set: CredentialIdentitySet) async -> Bool { false }
+    func removeAll() async {}
+}
+#endif
+
 /// 保管庫の中身と OS の候補ストアをそろえる。
 /// - 解錠中に、同期の状態が変わるたび(編集・同期・取り込みの後)に呼ぶ。中身が前回と同じなら OS へは送らない
 /// - ロックでは消さない(ロック中も候補は出て、選ぶと拡張が生体を求める)
@@ -89,7 +98,15 @@ final class CredentialIdentitySync {
     private var lastSent: CredentialIdentitySet?
     private var running: Task<Void, Never>?
 
-    init(store: CredentialIdentityStoring = SystemCredentialIdentityStore()) { self.store = store }
+    init(store: CredentialIdentityStoring = CredentialIdentitySync.systemStore()) { self.store = store }
+
+    /// 本番の口(OS の候補ストア)。macOS の単体テストのホストでは、利用者の Mac の候補ストアに触れない口にする。
+    nonisolated static func systemStore() -> CredentialIdentityStoring {
+        #if DEBUG && os(macOS)
+        if DebugLaunch.isHostingTests { return InertCredentialIdentityStore() }
+        #endif
+        return SystemCredentialIdentityStore()
+    }
 
     /// 前の反映が終わってから次を行う(順序が入れ替わらないようにする)。
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {

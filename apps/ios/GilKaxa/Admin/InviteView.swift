@@ -54,7 +54,7 @@ private struct QRCard: View {
     var body: some View {
         Group {
             if let image = QRCodeImage.make(from: text) {
-                Image(uiImage: image).interpolation(.none).resizable().scaledToFit()
+                Image(platformImage: image).interpolation(.none).resizable().scaledToFit()
                     .accessibilityLabel("招待の QR コード")
             } else {
                 Text("QR を作れませんでした").foregroundStyle(Theme.Palette.danger)

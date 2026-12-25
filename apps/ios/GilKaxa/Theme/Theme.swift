@@ -4,20 +4,38 @@ import SwiftUI
 /// 色値(RGB・16 進)をコードに書かない。Light / Dark の両方は Asset Catalog 側で持つ。
 enum Theme {
     enum Palette {
+        #if os(macOS)
+        // macOS のセマンティックカラー(ADR-021)。iOS と同じ役割のものを当てる
+        static let background = Color(nsColor: .windowBackgroundColor)
+        static let groupedBackground = Color(nsColor: .windowBackgroundColor)
+        static let surface = Color(nsColor: .controlBackgroundColor)
+        static let primaryText = Color(nsColor: .labelColor)
+        static let secondaryText = Color(nsColor: .secondaryLabelColor)
+        static let separator = Color(nsColor: .separatorColor)
+        #else
         static let background = Color(.systemBackground)
         static let groupedBackground = Color(.systemGroupedBackground)
         static let surface = Color(.secondarySystemGroupedBackground)
         static let primaryText = Color(.label)
         static let secondaryText = Color(.secondaryLabel)
         static let separator = Color(.separator)
+        #endif
         /// Asset Catalog の AccentColor(Light / Dark)。
         static let accent = Color.accentColor
         /// Asset Catalog の Danger(Light / Dark)。破壊的操作とエラー。
         static let danger = Color("Danger")
         /// 注意(確認が必要・開けない版など)。システムのオレンジ。
+        #if os(macOS)
+        static let warning = Color(nsColor: .systemOrange)
+        #else
         static let warning = Color(.systemOrange)
+        #endif
         /// 成功(同期済みなど)。システムの緑。
+        #if os(macOS)
+        static let success = Color(nsColor: .systemGreen)
+        #else
         static let success = Color(.systemGreen)
+        #endif
         /// QR の地(読み取りのため、ダーク表示でも白)。
         static let qrBackground = Color.white
     }

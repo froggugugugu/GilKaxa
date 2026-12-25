@@ -1,10 +1,13 @@
+#if os(iOS)
 import AVFoundation
+#endif
 import SwiftUI
 
 enum CameraStatus: Equatable {
     case checking, running, denied, unavailable
 }
 
+#if os(iOS)
 /// 招待 QR の読み取り(AVFoundation)。シミュレータなどカメラが無いときは `unavailable` を返す。
 struct QRScannerView: UIViewControllerRepresentable {
     var isPaused: Bool
@@ -90,3 +93,15 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         onCode(code)
     }
 }
+#else
+/// macOS: カメラでの読み取りはまだ無い(常に `unavailable` を知らせる)。接続 QR の読み取り(カメラ・画像・PDF)は Mac の導入の作業で入れる。
+struct QRScannerView: View {
+    var isPaused: Bool
+    var onStatus: (CameraStatus) -> Void
+    var onCode: (String) -> Void
+
+    var body: some View {
+        Color.clear.onAppear { onStatus(.unavailable) }
+    }
+}
+#endif

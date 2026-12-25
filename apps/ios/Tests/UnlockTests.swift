@@ -215,6 +215,7 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
     /// 実物の Keychain(アプリをホストにした環境)。項目に生体のアクセス制御(`WhenPasscodeSetThisDeviceOnly` + `.biometryCurrentSet`)が付く。
     /// シミュレータの Keychain はアクセス制御を強制しない(Face ID なしでも読める)ので、強制されることは実機だけで確かめる(T52 #13)。
     func testKeychainSecretStoreAttachesBiometryAccessControl() throws {
+        try TestKeychain.requireUsable()
         let store = KeychainSecretStore(service: "app.gilkaxa.test.\(UUID().uuidString)")
         defer { store.delete(account: "a") }
         XCTAssertFalse(store.exists(account: "a"))
@@ -244,6 +245,8 @@ final class FaceIDBiometricUnlockTests: XCTestCase {
         XCTAssertTrue(store.write(Data([3]), account: "a"))
         #if targetEnvironment(simulator)
         XCTAssertEqual(store.read(account: "a", context: LAContext()), .data(Data([3])))
+        #elseif os(macOS)
+        // 署名した Mac: 読むと Touch ID の画面が出るので、ここでは読まない(効き目は S-8 で確かめる)
         #else
         // 実機: Face ID を評価していない context で画面も出させずに読む = SecItemCopyMatching を直接呼ぶのと同じ。中身は出ない
         XCTAssertNotEqual(store.read(account: "a", context: silent), .data(Data([3])), "Face ID なしでは中身が出ない")
@@ -288,6 +291,7 @@ final class UnlockGateBiometricTests: XCTestCase {
     }
 
     private func lockedRuntime(auth: MockAuthenticator) throws -> (AppRuntime, UnlockGate, UserDefaults) {
+        try TestKeychain.requireUsable()
         let defaults = UserDefaults(suiteName: "gkx.test.gate.\(UUID().uuidString)")!
         let store = MemoryStore()
         let bio = FaceIDBiometricUnlock(authenticator: auth, store: store, defaults: defaults)

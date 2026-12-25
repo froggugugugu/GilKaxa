@@ -1,4 +1,6 @@
+#if os(iOS)
 import AuthenticationServices
+#endif
 import SwiftUI
 
 /// 状態に応じて画面を切り替える。各画面の中身は画面ごとのフォルダ(Onboarding / Unlock / Items / Sync / Admin)にあり、
@@ -13,7 +15,9 @@ struct RootView: View {
             // 非アクティブになった時点(App Switcher のスナップショットより前)で中身を覆う
             .privacyCover(isCovered: scenePhase != .active)
             .onChange(of: scenePhase) { _, new in container.sceneDidChange(new) }
+            #if os(iOS)
             .modifier(CredentialExchangeReceiver())
+            #endif
     }
 
     @ViewBuilder private var screen: some View {
@@ -62,7 +66,8 @@ enum ImportBackend {
     }
 }
 
-/// iOS の資格情報の受け渡し(iOS 26 以降)で、ほかのアプリが GilKaxa を書き出し先に選んだときの入口。
+#if os(iOS)
+/// iOS の資格情報の受け渡し(iOS 26 以降)で、ほかのアプリが GilKaxa を書き出し先に選んだときの入口。macOS には入れない(ADR-021)。
 /// OS が本体を起動して活動を渡すので、引き換えの番号を預かる(データを取り出すのは確認画面を開いてから)。
 private struct CredentialExchangeReceiver: ViewModifier {
     @EnvironmentObject private var imports: ImportCoordinator
@@ -79,3 +84,4 @@ private struct CredentialExchangeReceiver: ViewModifier {
         }
     }
 }
+#endif
