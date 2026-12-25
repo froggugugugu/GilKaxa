@@ -397,7 +397,8 @@ class AppRuntime internal constructor(
 
     private fun recoveryWatch(): FamilyRecoveryWatch? {
         val record = account ?: return null
-        if (isClosed || !w.deviceKeys.contains(record.deviceId)) return null
+        // Keychain を読めないときも「見張れない」として返す(起動時・前面への復帰で自動で呼ばれる。例外を Swift へ出さない)
+        if (isClosed || !runCatching { w.deviceKeys.contains(record.deviceId) }.getOrDefault(false)) return null
         val link = link ?: try {
             w.links.open(record.serverUrl, record.fingerprint).also { link = it }
         } catch (e: Exception) {

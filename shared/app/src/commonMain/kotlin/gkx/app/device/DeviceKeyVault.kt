@@ -31,6 +31,35 @@ interface DeviceKeyVault {
     fun remove(deviceId: String)
 }
 
+/**
+ * 端末鍵の保管先(iOS・macOS は Keychain)が使えない。保管先の実装が投げる例外(`IllegalStateException` など)を、ユースケースが
+ * 失敗の結果へ写すための印(Swift へ例外のまま出すと、プロセスが落ちる)。
+ */
+class DeviceKeyStoreException(cause: Throwable) : Exception("端末鍵の保管先を使えない", cause)
+
+/** [DeviceKeyVault.createKey]。保管先の失敗は [DeviceKeyStoreException] にそろえる。 */
+internal fun DeviceKeyVault.createKeyGuarded(deviceId: String): ByteArray = try {
+    createKey(deviceId)
+} catch (e: Exception) {
+    throw DeviceKeyStoreException(e)
+}
+
+/** [DeviceKeyVault.contains]。保管先の失敗は [DeviceKeyStoreException] にそろえる(「無い」と区別する。無いことにすると作り直しへ進んでしまう)。 */
+internal fun DeviceKeyVault.containsGuarded(deviceId: String): Boolean = try {
+    contains(deviceId)
+} catch (e: Exception) {
+    throw DeviceKeyStoreException(e)
+}
+
+/** 後始末の [DeviceKeyVault.remove]。失敗しても投げない(後始末の失敗で、元の失敗を隠さない)。 */
+internal fun DeviceKeyVault.removeQuietly(deviceId: String) {
+    try {
+        remove(deviceId)
+    } catch (e: Exception) {
+        // 残った項目は、同じ端末 ID を二度と使わないので害が無い
+    }
+}
+
 /** 付録 B.1 のリクエスト署名: canonical を [SignedMessages.requestCanonical] で作り、[DeviceKeyVault] に署名させる。 */
 class DeviceRequestSigner(override val deviceId: String, private val vault: DeviceKeyVault) : RequestSigner {
     override fun sign(method: String, pathAndQuery: String, body: ByteArray, tsSeconds: Long, nonceB64: String, proto: Int): ByteArray =

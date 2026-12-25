@@ -41,7 +41,14 @@ class SignedCaller(
         if (signer != null) {
             val ts = clock.nowEpochMillis() / 1000
             val nonce = nonces.newNonceB64()
-            val sig = signer.sign(method, path, body, ts, nonce, proto)
+            val sig = try {
+                signer.sign(method, path, body, ts, nonce, proto)
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Exception) {
+                // 端末鍵の保管先(Keychain)を読めない・鍵が無い。何も送らず、認証できない失敗として返す(例外を呼び出し元へ出さない)
+                return ApiResult.Failure(ApiError.Unauthorized(DEVICE_KEY_UNAVAILABLE))
+            }
             headers["X-GK-Device"] = signer.deviceId
             headers["X-GK-Ts"] = ts.toString()
             headers["X-GK-Nonce"] = nonce
@@ -92,5 +99,8 @@ class SignedCaller(
     companion object {
         /** 通信失敗の固定の文言([ApiError.Network.message])。 */
         const val NETWORK_ERROR: String = "network_error"
+
+        /** 端末の署名を作れなかった(端末側の失敗。サーバーのコードではない)ときの [ApiError.Unauthorized] のコード。 */
+        const val DEVICE_KEY_UNAVAILABLE: String = "device_key_unavailable"
     }
 }

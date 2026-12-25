@@ -1,6 +1,10 @@
 package gkx.app.onboarding
 
 import gkx.app.common.b64
+import gkx.app.device.DeviceKeyStoreException
+import gkx.app.device.containsGuarded
+import gkx.app.device.createKeyGuarded
+import gkx.app.device.removeQuietly
 import gkx.app.device.DeviceKeyVault
 import gkx.app.device.DeviceRequestSigner
 import gkx.crypto.Kdf
@@ -199,7 +203,12 @@ class CredentialChangeUseCase internal constructor(
         val newPw = newPassword?.let { PasswordNormalizer.toKeyBytes(it) }
         try {
             if (oldPw.isEmpty() || (newPassword != null && newPw!!.isEmpty())) return fail(OnboardingError.EmptyPassword)
-            if (!deviceKeys.contains(deviceId)) return fail(OnboardingError.InvalidInput("device_id"))
+            val present = try {
+                deviceKeys.containsGuarded(deviceId)
+            } catch (e: DeviceKeyStoreException) {
+                return fail(OnboardingError.DeviceKeyUnavailable)
+            }
+            if (!present) return fail(OnboardingError.InvalidInput("device_id"))
             val conn = when (val r = establish(connector, kit.serverUrl, kit.fingerprint, kit.serverId)) {
                 is OnboardingResult.Err -> return r
                 is OnboardingResult.Ok -> r.value

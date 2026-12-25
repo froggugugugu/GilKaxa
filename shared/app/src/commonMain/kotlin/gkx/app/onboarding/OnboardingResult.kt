@@ -8,6 +8,12 @@ sealed interface OnboardingError {
     data class InvalidInvite(val reason: InviteQrError) : OnboardingError
     data class InvalidInput(val field: String) : OnboardingError
 
+    /**
+     * 端末鍵の保管先(Keychain)が使えない(作れない・読めない)。何も登録していない。署名なしのビルド・Keychain のエンタイトルメントが
+     * 無い環境・端末がロックされた直後などで起きる。画面は「この端末に鍵を保存できません」と出す。
+     */
+    data object DeviceKeyUnavailable : OnboardingError
+
     /** SK の表記が不正(形式・チェック記号の不一致)。 */
     data object InvalidSecretKey : OnboardingError
     data object EmptyPassword : OnboardingError

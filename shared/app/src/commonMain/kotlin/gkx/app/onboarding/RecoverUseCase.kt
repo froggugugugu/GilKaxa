@@ -2,6 +2,10 @@ package gkx.app.onboarding
 
 import gkx.app.common.Uuids
 import gkx.app.common.b64
+import gkx.app.device.DeviceKeyStoreException
+import gkx.app.device.containsGuarded
+import gkx.app.device.createKeyGuarded
+import gkx.app.device.removeQuietly
 import gkx.app.device.DeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KdfParams
@@ -142,7 +146,7 @@ class RecoverUseCase(
             }
 
             val did = Uuids.random(random).also { deviceId = it }
-            val devicePk = deviceKeys.createKey(did)
+            val devicePk = deviceKeys.createKeyGuarded(did)
             val message = SignedMessages.recover(kit.memberId, ch.challengeB64, did, b64(devicePk), credentials.canonical())
             val sig = Signer.signWithSeed(message, rcKeys.authSeed)
 
@@ -174,8 +178,10 @@ class RecoverUseCase(
                     serverUrl = kit.serverUrl, fingerprint = kit.fingerprint, serverId = kit.serverId,
                 ),
             )
+        } catch (e: DeviceKeyStoreException) {
+            return abort(deviceId, OnboardingError.DeviceKeyUnavailable)
         } catch (t: Throwable) {
-            deviceId?.let { deviceKeys.remove(it) }
+            deviceId?.let { deviceKeys.removeQuietly(it) }
             throw t
         } finally {
             rcKeys.wipe()
@@ -184,7 +190,7 @@ class RecoverUseCase(
     }
 
     private fun abort(deviceId: String?, e: OnboardingError): OnboardingResult.Err {
-        deviceId?.let { deviceKeys.remove(it) }
+        deviceId?.let { deviceKeys.removeQuietly(it) }
         return fail(e)
     }
 

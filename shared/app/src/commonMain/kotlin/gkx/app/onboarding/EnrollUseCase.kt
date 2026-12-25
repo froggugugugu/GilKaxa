@@ -2,6 +2,10 @@ package gkx.app.onboarding
 
 import gkx.app.common.Uuids
 import gkx.app.common.b64
+import gkx.app.device.DeviceKeyStoreException
+import gkx.app.device.containsGuarded
+import gkx.app.device.createKeyGuarded
+import gkx.app.device.removeQuietly
 import gkx.app.device.DeviceKeyVault
 import gkx.app.device.DeviceRequestSigner
 import gkx.crypto.Aead
@@ -158,6 +162,8 @@ class EnrollUseCase(
 
         val prepared = try {
             prepare(session, name, dev, pw)
+        } catch (e: DeviceKeyStoreException) {
+            return fail(OnboardingError.DeviceKeyUnavailable) // 作りかけの鍵は prepare が捨てた。サーバーへは何も送っていない
         } finally {
             Wipe.wipe(pw)
         }
@@ -250,7 +256,7 @@ class EnrollUseCase(
             }
 
             val did = Uuids.random(random).also { deviceId = it }
-            val devicePk = deviceKeys.createKey(did)
+            val devicePk = deviceKeys.createKeyGuarded(did)
             val req = RedeemRequest(
                 memberId = accountId, displayName = name, personalPk = personalKeys.publicKey, accountAuthPk = authKp.publicKey,
                 kdfSalt = salt, kdfParams = kdfParams, eWrapPersonalSk = eWrap, adminSignWrap = adminWrap,
@@ -260,7 +266,7 @@ class EnrollUseCase(
             )
             return PendingRegistration(req, personalKeys, adminSeed, adminPk, rcDisplay)
         } catch (t: Throwable) {
-            deviceId?.let { deviceKeys.remove(it) }
+            deviceId?.let { deviceKeys.removeQuietly(it) }
             personal?.wipe()
             adminSeed?.let { Wipe.wipe(it) }
             throw t
@@ -342,7 +348,7 @@ class EnrollUseCase(
 
     /** 登録されないと確定した: 端末鍵と作った鍵を捨てる。 */
     private fun discard(p: PendingRegistration, e: OnboardingError): OnboardingResult.Err {
-        deviceKeys.remove(p.request.deviceId)
+        deviceKeys.removeQuietly(p.request.deviceId)
         p.wipe()
         return fail(e)
     }

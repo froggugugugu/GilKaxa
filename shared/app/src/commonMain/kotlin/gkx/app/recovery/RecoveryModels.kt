@@ -15,6 +15,9 @@ sealed interface RecoveryError {
     /** ロック中(自動ロックを含む)。解錠し直す。 */
     data object Locked : RecoveryError
 
+    /** 端末鍵の保管先(Keychain)が使えない。復旧は完了していない(始めた復旧は残る)。 */
+    data object DeviceKeyUnavailable : RecoveryError
+
     /** 名簿がまだ無い・検証できない(管理者の端末が名簿を登録するまで、設定も承認もできない)。 */
     data object RosterUnavailable : RecoveryError
 

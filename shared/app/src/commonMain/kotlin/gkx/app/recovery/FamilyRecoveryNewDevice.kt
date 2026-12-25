@@ -3,6 +3,10 @@ package gkx.app.recovery
 import gkx.app.common.Uuids
 import gkx.app.common.b64
 import gkx.app.common.unb64
+import gkx.app.device.DeviceKeyStoreException
+import gkx.app.device.containsGuarded
+import gkx.app.device.createKeyGuarded
+import gkx.app.device.removeQuietly
 import gkx.app.device.DeviceKeyVault
 import gkx.app.device.DeviceRequestSigner
 import gkx.app.onboarding.EnrolledAccount
@@ -227,7 +231,7 @@ class FamilyRecoveryNewDevice(
                 // 完了していなかった: 作った鍵と端末鍵を捨てる(始めた復旧は残るので、もう一度 finish できる)
                 false -> {
                     unconfirmed = null
-                    deviceKeys.remove(u.completed.account.deviceId)
+                    deviceKeys.removeQuietly(u.completed.account.deviceId)
                     u.completed.account.wipe()
                     recoveryErr(RecoveryError.CompletionRejected)
                 }
@@ -334,7 +338,7 @@ class FamilyRecoveryNewDevice(
             }
 
             val did = Uuids.random(random).also { deviceId = it }
-            val devicePk = deviceKeys.createKey(did)
+            val devicePk = deviceKeys.createKeyGuarded(did)
             val msg = SignedMessages.familyRecoveryComplete(member, p.requestId, did, b64(devicePk), credentials.canonical(), recovery.canonical())
             val sig = Signer.signWithSeed(msg, frKeys.authSeed)
             val role = if (adminSeed != null) InviteRole.ADMIN else InviteRole.MEMBER
@@ -347,7 +351,7 @@ class FamilyRecoveryNewDevice(
                 is ApiResult.Ok -> {
                     val res = r.value
                     if (res.deviceId != did || res.member.id != member || res.member.personalPkB64 != b64(personalPk) || (res.member.role == "admin") != (adminSeed != null)) {
-                        deviceKeys.remove(did)
+                        deviceKeys.removeQuietly(did)
                         return recoveryErr(RecoveryError.Api(ApiError.MalformedResponse("complete の応答が要求と一致しない")))
                     }
                     handedOver = true
@@ -368,7 +372,7 @@ class FamilyRecoveryNewDevice(
                             false -> Unit
                         }
                     }
-                    deviceKeys.remove(did)
+                    deviceKeys.removeQuietly(did)
                     return recoveryErr(
                         when {
                             r.error is ApiError.Unauthorized -> RecoveryError.CompletionRejected
@@ -378,8 +382,11 @@ class FamilyRecoveryNewDevice(
                     )
                 }
             }
+        } catch (e: DeviceKeyStoreException) {
+            deviceId?.let { deviceKeys.removeQuietly(it) }
+            return recoveryErr(RecoveryError.DeviceKeyUnavailable)
         } catch (t: Throwable) {
-            deviceId?.let { deviceKeys.remove(it) }
+            deviceId?.let { deviceKeys.removeQuietly(it) }
             throw t
         } finally {
             frKeys.wipe()

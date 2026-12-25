@@ -162,6 +162,11 @@ class FamilyRecoveryFlowTest {
         assertEquals("s3cret", done.vault.itemForm(assertNotNull(done.vault.listItems().firstOrNull { it.itemId == item }))?.password, "個人の保管庫を開ける")
         // 完了すると設定は消える(設定し直す)
         assertFalse(runSync { done.vault.familyRecoveryOverview() }.ok().configured)
+        // 同期が「復旧されました」の記録を知らせる(取り消しの期限と別に、ずっと残る)
+        val record = assertNotNull(done.vault.familyRecoveryRecord)
+        assertEquals(f.server.now, record.recoveredAt)
+        assertFalse(record.isUndone)
+        assertNull(f.a.also { it.sync() }.familyRecoveryRecord, "ほかの人には出ない")
 
         // 復旧の前から有った端末には「復旧されました」が出て、前のパスワードで取り消せる
         val undo = assertNotNull(f.rtB.status().undo)
@@ -175,7 +180,22 @@ class FamilyRecoveryFlowTest {
         runSync { done.vault.syncNow() }
         assertEquals(SyncStatusKind.DEVICE_REVOKED, done.vault.currentSyncStatus.kind)
         val gate = assertIs<AppState.Locked>(f.rtB.currentState).gate
-        assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword("", password, enableBiometrics = false) })
+        val back = assertIs<AppResult.Ok<UnlockedVault>>(runSync { gate.unlockWithPassword("", password, enableBiometrics = false) }).value
+        // 本人の端末に「復旧は取り消されました」が出る
+        back.sync()
+        val undone = assertNotNull(back.familyRecoveryRecord)
+        assertEquals(record.recoveredAt, undone.recoveredAt)
+        assertEquals(f.server.now, undone.undoneAt)
+        assertTrue(undone.isUndone)
+        // 未知の形の値は「無し」として読み、同期は止めない
+        f.server.rewriteBody = { path, body ->
+            if (path.startsWith("/v1/sync")) body.replace(Regex("\"family_recovered_at\":\\d+"), "\"family_recovered_at\":\"soon\"") else body
+        }
+        back.sync()
+        assertNull(back.familyRecoveryRecord, "復旧の時刻が読めなければ、取り消しの時刻だけでは出さない")
+        f.server.rewriteBody = null
+        back.lock()
+        assertNull(back.familyRecoveryRecord, "ロック中は出さない")
         f.close()
     }
 

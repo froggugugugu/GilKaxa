@@ -2,6 +2,10 @@ package gkx.app.onboarding
 
 import gkx.app.common.Uuids
 import gkx.app.common.b64
+import gkx.app.device.DeviceKeyStoreException
+import gkx.app.device.containsGuarded
+import gkx.app.device.createKeyGuarded
+import gkx.app.device.removeQuietly
 import gkx.app.device.DeviceKeyVault
 import gkx.crypto.Kdf
 import gkx.crypto.KdfParams
@@ -100,7 +104,7 @@ class DeviceEnrollUseCase internal constructor(
         var deviceId: String? = null
         try {
             val deviceIdValue = Uuids.random(random).also { deviceId = it }
-            val devicePk = deviceKeys.createKey(deviceIdValue)
+            val devicePk = deviceKeys.createKeyGuarded(deviceIdValue)
             val message = SignedMessages.enrollDevice(kit.memberId, ch.challengeB64, deviceIdValue, b64(devicePk))
             val sig = Signer.signWithSeed(message, keys.authSeed)
 
@@ -151,8 +155,10 @@ class DeviceEnrollUseCase internal constructor(
                     serverUrl = kit.serverUrl, fingerprint = kit.fingerprint, serverId = kit.serverId,
                 ),
             )
+        } catch (e: DeviceKeyStoreException) {
+            return abort(deviceId, OnboardingError.DeviceKeyUnavailable)
         } catch (t: Throwable) {
-            deviceId?.let { deviceKeys.remove(it) }
+            deviceId?.let { deviceKeys.removeQuietly(it) }
             throw t
         } finally {
             keys.wipe()
@@ -160,7 +166,7 @@ class DeviceEnrollUseCase internal constructor(
     }
 
     private fun abort(deviceId: String?, e: OnboardingError): OnboardingResult.Err {
-        deviceId?.let { deviceKeys.remove(it) }
+        deviceId?.let { deviceKeys.removeQuietly(it) }
         return fail(e)
     }
 
