@@ -117,8 +117,74 @@ sealed interface PasskeyRegistrationOutcome {
     data object Failed : PasskeyRegistrationOutcome
 }
 
+/** 保存を頼まれた場所の種類(OS の `ASCredentialServiceIdentifier` の種類。FR-047)。 */
+enum class SaveLoginService {
+    /** ドメイン(`example.com`)。`https://<ドメイン>` として保存する。 */
+    DOMAIN,
+
+    /** URL。読めればそのまま保存する。 */
+    URL,
+
+    /** アプリ(App ID)。URL なしで、アプリの表示名を名前にして保存する。 */
+    APP,
+}
+
 /**
- * 自動入力拡張用の入口(ADR-018)。端末の DB は読むだけで、書くのはパスキーの受け渡し領域のファイルだけ((f))。
+ * OS から届いた保存の依頼(FR-047。iOS 26.2 以降)を Swift が写したもの。[identifier] はドメイン・URL・App ID、
+ * [displayName] は OS が渡した表示名(無ければ空文字)。`toString` は中身を出さない。
+ */
+class SaveLoginRequest(val service: SaveLoginService, val identifier: String, val displayName: String, val username: String, val password: String) {
+    override fun toString(): String = "SaveLoginRequest($service, <redacted>)"
+}
+
+/** 更新の相手の候補(秘密は含まない)。[exactHost] は、保存した URL のホストが開いているサイトと完全に一致するか。 */
+class SaveLoginTarget(val recordId: String, val name: String, val username: String, val url: String, val exactHost: Boolean) {
+    override fun toString(): String = "SaveLoginTarget($recordId, exactHost=$exactHost)"
+}
+
+/** 保存の依頼に対して、確認の画面が出すもの(生体の後に決まる。ADR-018 改訂 判断 3・4)。 */
+sealed interface SaveLoginPlan {
+    /**
+     * 新しいログインとして保存する。[name] と [url](空文字 = URL なし)は保存される値。
+     * [sameNameExists] は、同じ名前・同じユーザー名のログインがすでにある(アプリからの保存。「同じ名前のログインがあります」と出すだけ)。
+     */
+    class New(val name: String, val url: String, val username: String, val sameNameExists: Boolean) : SaveLoginPlan
+
+    /** 同じサイト(ホストが完全に一致)・同じユーザー名のログインが 1 件ある。「パスワードを更新しますか」。 */
+    class Update(val target: SaveLoginTarget) : SaveLoginPlan
+
+    /**
+     * 相手が決まらない(下位ドメインだけが一致する・2 件以上ある)。一覧から選ばせる。「別のログインとして保存する」も出し、
+     * それを既定にする([asNew] がその内容)。
+     */
+    class Choose(val targets: List<SaveLoginTarget>, val asNew: New) : SaveLoginPlan
+
+    /** 同じサイト・同じユーザー名・同じパスワードのログインがすでにある。「すでに保存されています」。 */
+    data object AlreadySaved : SaveLoginPlan
+
+    /** 保存できない依頼(パスワードが空・値が長すぎる)。 */
+    data object Invalid : SaveLoginPlan
+
+    /** 拡張だけでは保存できない(個人保管庫がまだ無い・鍵が開けない・閉じた後)。本体を開いてもらう。 */
+    data object Unavailable : SaveLoginPlan
+}
+
+sealed interface SaveLoginOutcome {
+    /**
+     * 受け渡し領域に置いた。[identity] は OS の候補ストアに足す 1 件(新しいログインで URL があるときだけ。更新・URL なしは null)。
+     * ほかの端末へは、本体を開いて同期するまで届かない。
+     */
+    class Saved(val recordId: String, val identity: AutoFillIdentity?) : SaveLoginOutcome
+
+    /** 拡張だけでは保存できない(個人保管庫がまだ無い・鍵が開けない・閉じた後)。置いていない。 */
+    data object Unavailable : SaveLoginOutcome
+
+    /** 規則に合わない・相手が無い・受け渡し領域に書けない。置いていない。 */
+    data object Failed : SaveLoginOutcome
+}
+
+/**
+ * 自動入力拡張用の入口(ADR-018)。端末の DB は読むだけで、書くのは受け渡し領域のファイル(作ったパスキーと保存したログイン)だけ((f))。
  *
  * - 端末の DB をすでにある状態のまま開く(作成・移行・書き込みをしない。同期もしない)
  * - 解錠は、生体の口から読んだ個人秘密鍵だけ(パスワードの KDF は回さない)
@@ -197,8 +263,8 @@ class AutoFillReader private constructor(
 }
 
 /**
- * 生体で開いたあとの口。候補の一覧と、選ばれた 1 件の値、パスキーの利用と登録。
- * 端末の DB への書き込みの口は無い(パスキーの登録は受け渡し領域に置くだけで、保管庫に入れるのは本体)。
+ * 生体で開いたあとの口。候補の一覧と、選ばれた 1 件の値、パスキーの利用と登録、ログインの保存。
+ * 端末の DB への書き込みの口は無い(パスキーの登録とログインの保存は受け渡し領域に置くだけで、保管庫に入れるのは本体)。
  */
 class AutoFillSession internal constructor(
     private val session: UnlockedSession,
@@ -211,29 +277,19 @@ class AutoFillSession internal constructor(
      * その中は名前順。開けないアイテム・ログイン以外は入れない。閉じた後は空。
      */
     fun candidates(serviceIdentifiers: List<String>): List<AutoFillCandidate> {
-        val views = try {
-            items.list()
-        } catch (e: SessionLockedException) {
-            return emptyList()
-        }
         val out = ArrayList<AutoFillCandidate>()
-        for (v in views) {
-            val login = v.content as? LoginItem ?: continue
+        for (l in logins()) {
+            val login = l.item
             val url = login.url ?: ""
             val matches = url.isNotEmpty() && serviceIdentifiers.any { UrlMatch.matches(url, it) }
-            out += AutoFillCandidate(v.vaultId, v.itemId, login.name, login.username, url, matches, login.hasOneTimeCode())
+            out += AutoFillCandidate(l.vaultId, l.itemId, login.name, login.username, url, matches, login.hasOneTimeCode())
         }
         return out.sortedWith(compareByDescending<AutoFillCandidate> { it.matchesSite }.thenBy { it.name }.thenBy { it.username }.thenBy { it.itemId })
     }
 
     /** 選ばれた 1 件の値。無い・削除済み・開けない・ログインでない・閉じた後は null。 */
     fun credential(vaultId: String, itemId: String): AutoFillCredential? {
-        val view = try {
-            items.get(vaultId, itemId)
-        } catch (e: SessionLockedException) {
-            return null
-        }
-        val login = view?.content as? LoginItem ?: return null
+        val login = login(vaultId, itemId) ?: return null
         val code = login.totp?.let(TotpUri::parse)?.code(clock.nowEpochMillis() / 1000)
         return AutoFillCredential(login.username, login.password, code)
     }
@@ -247,18 +303,131 @@ class AutoFillSession internal constructor(
      * 無い・削除済み・開けない・ログインでない・コードの設定が無い(読めない)・閉じた後は null。
      */
     fun oneTimeCode(vaultId: String, itemId: String): String? {
-        val view = try {
-            items.get(vaultId, itemId)
-        } catch (e: SessionLockedException) {
-            return null
-        }
-        val login = view?.content as? LoginItem ?: return null
+        val login = login(vaultId, itemId) ?: return null
         return login.totp?.let(TotpUri::parse)?.code(clock.nowEpochMillis() / 1000)
     }
 
     /** OS の候補から選ばれた 1 件([AutoFillIdentity.recordId])のワンタイムコード。形が違う識別子は null。 */
     fun oneTimeCode(recordId: String): String? =
         AutoFillIdentity.parse(recordId)?.let { (vaultId, itemId) -> oneTimeCode(vaultId, itemId) }
+
+    private class StoredLogin(val vaultId: String, val itemId: String, val item: LoginItem)
+
+    /**
+     * ログインの一覧: 保管庫のログインに、受け渡し領域の未取り込みの分を重ねる(ADR-018 改訂 判断 3)。新しいログインは足し、
+     * 更新は同じアイテムの値を置かれた値で差し替える(保存の直後から、この端末の自動入力は新しい値になる)。
+     * 閉じた後・DB が読めないときは空。受け渡し領域が読めないときは保管庫の値だけ。例外は投げない。
+     */
+    private fun logins(): List<StoredLogin> {
+        val byId = LinkedHashMap<String, StoredLogin>()
+        try {
+            for (v in items.list()) {
+                val login = v.content as? LoginItem ?: continue
+                byId[AutoFillIdentity.recordId(v.vaultId, v.itemId)] = StoredLogin(v.vaultId, v.itemId, login)
+            }
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        try {
+            for (p in passkeyHandoff.pendingLogins()) byId[AutoFillIdentity.recordId(p.vaultId, p.itemId)] = StoredLogin(p.vaultId, p.itemId, p.item)
+        } catch (e: Exception) {
+            // 保管庫の値だけで続ける
+        }
+        return byId.values.toList()
+    }
+
+    private fun login(vaultId: String, itemId: String): LoginItem? =
+        logins().firstOrNull { it.vaultId == vaultId && it.itemId == itemId }?.item
+
+    // ---- ログインの保存の提案(FR-047。ADR-018 改訂。iOS 26.2 以降) ----
+
+    /**
+     * 保存の依頼に対して、確認の画面が出すものを決める(何も置かない)。**生体の後に呼ぶ**。
+     * 更新の相手は、個人保管庫の、同じユーザー名で、開いているサイトに合う(`UrlMatch`)ログインだけ(共有の保管庫のログインは相手にしない。
+     * 同じサイト・ユーザー名でも個人保管庫へ新しく保存する)。ユーザー名が空・アプリからの保存は、相手を探さず新規。
+     */
+    fun planSaveLogin(request: SaveLoginRequest): SaveLoginPlan {
+        val new = newLoginFor(request) ?: return SaveLoginPlan.Invalid
+        val personal = try {
+            items.personalVaultId()
+        } catch (e: Exception) {
+            return SaveLoginPlan.Unavailable
+        }
+        if (session.isLocked) return SaveLoginPlan.Unavailable
+        val mine = logins().filter { it.vaultId == personal && it.item.username == new.username }
+        val url = new.url
+        val asNew = SaveLoginPlan.New(new.name, url ?: "", new.username, sameNameExists = url == null && mine.any { it.item.name == new.name })
+        if (url == null || new.username.isEmpty()) return asNew
+        val site = UrlMatch.parse(url) ?: return asNew
+        val matching = mine.filter { l -> l.item.url?.let { UrlMatch.matches(it, url) } == true }
+        if (matching.any { it.item.password == new.password }) return SaveLoginPlan.AlreadySaved
+        val targets = matching.map { l ->
+            SaveLoginTarget(
+                AutoFillIdentity.recordId(l.vaultId, l.itemId), l.item.name, l.item.username, l.item.url ?: "",
+                exactHost = UrlMatch.parse(l.item.url ?: "")?.host == site.host,
+            )
+        }.sortedWith(compareByDescending<SaveLoginTarget> { it.exactHost }.thenBy { it.name }.thenBy { it.recordId })
+        val exact = targets.filter { it.exactHost }
+        return when {
+            targets.isEmpty() -> asNew
+            exact.size == 1 -> SaveLoginPlan.Update(exact.single())
+            else -> SaveLoginPlan.Choose(targets, asNew)
+        }
+    }
+
+    /**
+     * 新しいログインとして受け渡し領域に置く(保存先は個人保管庫。本体が次に解錠したときにアイテムになる)。
+     * **生体で本人確認し、利用者が保存を承認した直後にだけ呼ぶ**。書き終えてから戻る。例外は投げない。
+     */
+    fun saveNewLogin(request: SaveLoginRequest): SaveLoginOutcome {
+        val item = newLoginFor(request) ?: return SaveLoginOutcome.Failed
+        return staging {
+            val (vaultId, itemId) = passkeyHandoff.stageLogin(item)
+            val recordId = AutoFillIdentity.recordId(vaultId, itemId)
+            SaveLoginOutcome.Saved(recordId, item.url?.let { AutoFillIdentity(recordId, it, item.username, hasOneTimeCode = false) })
+        }
+    }
+
+    /**
+     * 既存のログイン([SaveLoginTarget.recordId])のパスワードの更新を受け渡し領域に置く(変えるのはパスワードだけ)。
+     * **生体で本人確認し、利用者が更新を承認した直後にだけ呼ぶ**。相手が無い・個人保管庫のログインでないは [SaveLoginOutcome.Failed]。
+     */
+    fun saveLoginUpdate(recordId: String, password: String): SaveLoginOutcome {
+        val (vaultId, itemId) = AutoFillIdentity.parse(recordId) ?: return SaveLoginOutcome.Failed
+        if (password.isEmpty()) return SaveLoginOutcome.Failed
+        return staging {
+            if (passkeyHandoff.stageLoginUpdate(vaultId, itemId, password)) SaveLoginOutcome.Saved(recordId, null) else SaveLoginOutcome.Failed
+        }
+    }
+
+    private inline fun staging(block: () -> SaveLoginOutcome): SaveLoginOutcome = try {
+        block()
+    } catch (e: SessionLockedException) {
+        SaveLoginOutcome.Unavailable
+    } catch (e: NoPersonalVaultException) {
+        SaveLoginOutcome.Unavailable
+    } catch (e: VaultPermissionException) {
+        SaveLoginOutcome.Unavailable
+    } catch (e: Exception) {
+        SaveLoginOutcome.Failed // 規則に合わない・書けない
+    }
+
+    /**
+     * 依頼から、保存するログインの形を作る(ADR-018 改訂 判断 4)。ドメインは `https://<ドメイン>`、URL は読めればそのまま
+     * (読めなければ URL なし)、アプリは URL なし。名前は、URL があればそのホスト、無ければ表示名(無ければ識別子)。
+     * パスワードが空・規則に合わない(長すぎる)なら null。
+     */
+    private fun newLoginFor(r: SaveLoginRequest): LoginItem? {
+        if (r.password.isEmpty()) return null
+        val url = when (r.service) {
+            SaveLoginService.DOMAIN -> "https://" + r.identifier.trim()
+            SaveLoginService.URL -> r.identifier.trim()
+            SaveLoginService.APP -> null
+        }?.takeIf { UrlMatch.parse(it) != null }
+        val name = (url?.let { UrlMatch.parse(it)?.host } ?: r.displayName.trim().ifEmpty { r.identifier.trim() }).ifEmpty { return null }
+        val item = LoginItem(name, r.username, r.password, url)
+        return item.takeIf { gkx.domain.ItemSchema.validate(it).isEmpty() }
+    }
 
     // ---- パスキー(FR-017。ADR-019) ----
 

@@ -177,6 +177,16 @@ class SyncEngine(
     val status: StateFlow<SyncStatus> get() = _status
 
     /**
+     * 直近の同期でサーバーが知らせた、自分のアカウントの家族リカバリーの記録(復旧された時刻・取り消された時刻。どちらも Unix 秒)。
+     * まだ同期していない・復旧されたことが無い・この項目の無いサーバーは null。メモリの中だけ(同期のたびに読み直す)。
+     * 取り消しの時刻は、復旧の時刻があるときだけ意味を持つ。
+     */
+    var familyRecoveredAt: Long? = null
+        private set
+    var familyRecoveryUndoneAt: Long? = null
+        private set
+
+    /**
      * 1 回同期する。例外は投げない(キャンセルを除く): 内部の例外は [SyncStatus.Failed] に写す。
      * どの経路で抜けても状態は [SyncStatus.Syncing] のまま残らない(キャンセルなら同期前の状態へ戻す)。
      */
@@ -309,6 +319,8 @@ class SyncEngine(
             }
             cursor = page.cursor
             c.lastRosterVersion = page.rosterVersion
+            familyRecoveredAt = page.familyRecoveredAt
+            familyRecoveryUndoneAt = page.familyRecoveryUndoneAt.takeIf { page.familyRecoveredAt != null }
             if (!page.hasMore) {
                 finishPull(st, page, c)
                 return null

@@ -203,8 +203,9 @@ class PasskeyHandoffTest {
         val sharedVk = assertNotNull(d.session.vaultKeyFrom(d.db, SHARED))
         inbox.put(sharedVk, SHARED, uuid(11), newTestPasskey("shared.example"), 100)
         val personalVk = assertNotNull(d.session.vaultKeyFrom(d.db, d.personalVault))
-        val login = gkx.domain.LoginItem("ログイン", "u", "p", "https://login.example", "")
-        files.files[uuid(12) + ".json"] = sealedEntry(personalVk, d.personalVault, uuid(12), login)
+        // パスキーでもログインでもない中身(ログインは FR-047 から取り込む)
+        val note = gkx.domain.SecureNoteItem("メモ", "本文")
+        files.files[uuid(12) + ".json"] = sealedEntry(personalVk, d.personalVault, uuid(12), note)
         // 規則に合わないパスキーは封じる時点で断られる
         val valid = newTestPasskey("invalid.example")
         val invalid = PasskeyItem("", valid.relyingParty, valid.username, null, valid.userHandle, valid.credentialId, valid.privateKey, null)

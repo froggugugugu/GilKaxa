@@ -221,6 +221,15 @@ class FamilyRecoveryNotice(val memberId: String, val memberDisplayName: String?,
     fun remainingSeconds(elapsedSinceReadSeconds: Long): Long = (secondsUntilAvailable - elapsedSinceReadSeconds.coerceAtLeast(0)).coerceAtLeast(0)
 }
 
+/**
+ * 自分のアカウントの家族リカバリーの記録(同期が知らせる。30 日の取り消しの期限を過ぎた後も、要求の記録が消えた後も残る)。
+ * [undoneAt] が null なら「家族リカバリーで復旧されました」、非 null なら「復旧は取り消されました」(本人のほかの端末にも出す)。
+ * 取り消せるかどうかは `FamilyRecoveryStatus.undo` を見る(この記録は表示だけ)。時刻は Unix 秒。
+ */
+class FamilyRecoveryRecord(val recoveredAt: Long, val undoneAt: Long?) {
+    val isUndone: Boolean get() = undoneAt != null
+}
+
 /** 取り消せる完了(「家族リカバリーで復旧されました。心当たりが無ければ取り消せます」)。 */
 class RecoveryUndoView(val requestId: String, val completedAt: Long, val expiresAt: Long, val secondsLeft: Long)
 

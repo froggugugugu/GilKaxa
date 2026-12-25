@@ -29,6 +29,7 @@ import gkx.app.onboarding.OnboardingApi
 import gkx.app.recovery.FamilyRecoveryCompleted
 import gkx.app.recovery.FamilyRecoveryNewDevice
 import gkx.app.recovery.FamilyRecoveryOverview
+import gkx.app.recovery.FamilyRecoveryRecord
 import gkx.app.recovery.FamilyRecoverySetup
 import gkx.app.recovery.FamilyRecoveryStatus
 import gkx.app.recovery.FamilyRecoveryTicket
@@ -976,8 +977,22 @@ class UnlockedVault internal constructor(
 
     // ---- 家族リカバリー(FR-023。ADR-004 改訂)。見張り・停止・取り消しは `AppRuntime`(ロック中でも使える) ----
 
+    /**
+     * 自分のアカウントが家族リカバリーで復旧された記録(直近の同期の値。復旧されたことが無い・まだ同期していない・ロック中は null)。
+     * 同期の状態が変わるたびに読み直す。30 日を過ぎた後も「復旧されました」を出せ、取り消されていれば
+     * ([FamilyRecoveryRecord.isUndone])「復旧は取り消されました」を出す。
+     */
+    val familyRecoveryRecord: FamilyRecoveryRecord?
+        get() = if (isLocked) null else sync.familyRecoveredAt?.let { FamilyRecoveryRecord(it, sync.familyRecoveryUndoneAt) }
+
     /** 設定の画面の内容(自分の設定・選べる人・自分を承認者に選んでいる人)。 */
     suspend fun familyRecoveryOverview(): RecoveryResult<FamilyRecoveryOverview> = recovery?.overview() ?: noRecovery()
+
+    /**
+     * 導入の後半の案内(FR-031): 承認者の選択 → 自動入力の有効化 のうち、次に出す段。[autoFillEnabled] は OS に聞いた値。
+     * サーバーに設定を問い合わせる(通信できなければ承認者の段は `UNKNOWN` で、自動入力へ進める)。
+     */
+    suspend fun setupGuide(autoFillEnabled: Boolean): SetupGuide = SetupGuide.of(familyRecoveryOverview(), autoFillEnabled)
 
     /**
      * 承認者を決めて家族リカバリーを設定する(設定し直しも同じ)。今のマスターパスワードが要る。[secretKey] が空なら端末に置いた SK を使う。

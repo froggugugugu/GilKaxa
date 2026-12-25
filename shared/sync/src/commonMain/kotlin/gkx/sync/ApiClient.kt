@@ -85,6 +85,13 @@ class SyncPage(
     val restoreDeclared: Boolean,
     /** 名簿の今の版(無ければ 0)。保存している版より大きければ `GET /v1/members` を読む。 */
     val rosterVersion: Long = 0,
+    /**
+     * 自分のアカウントが最後に家族リカバリーで復旧された時刻(Unix 秒)。無い・この項目の無いサーバー・読めない値は null
+     * (任意の項目なので、形が違っても同期は止めない)。
+     */
+    val familyRecoveredAt: Long? = null,
+    /** その復旧が取り消された時刻(Unix 秒)。取り消されていない・無い・読めない値は null。 */
+    val familyRecoveryUndoneAt: Long? = null,
 )
 
 /** `GET /v1/vaults/{vault_id}/items` の 1 ページ(保管庫の現行の版。`item_id` の昇順)。 */
@@ -341,6 +348,8 @@ class ApiClient(
             changes, o.long("cursor"), o.bool("has_more"), o.long("head_seq"), members,
             o.nonNegative("restore_epoch"), o.restoreHex("restore_id"), o.bool("restore_declared"),
             if (o["roster_version"] == null) 0L else o.nonNegative("roster_version"),
+            familyRecoveredAt = (o["family_recovered_at"] as? Long)?.takeIf { it > 0 },
+            familyRecoveryUndoneAt = (o["family_recovery_undone_at"] as? Long)?.takeIf { it > 0 },
         )
     }
 

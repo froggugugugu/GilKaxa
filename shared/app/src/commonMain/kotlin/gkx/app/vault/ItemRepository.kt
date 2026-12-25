@@ -13,6 +13,7 @@ import gkx.domain.VaultAction
 import gkx.domain.VaultRole
 import gkx.domain.isCanonicalUuid
 import gkx.domain.withConflictOf
+import gkx.domain.LoginItem
 import gkx.domain.withTags
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
@@ -215,6 +216,34 @@ class ItemRepository(
         if (after.tags == before.tags) return false
         append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, after)
         return true
+    }
+
+    /** [applyStagedPassword] の結果。 */
+    internal enum class StagedUpdate { UPDATED, SAME, CREATED, UNREADABLE }
+
+    /**
+     * 拡張が受け渡し領域に置いた「ログインのパスワードの更新」を保管庫に書く(ADR-018 改訂 判断 5。時計では決めない):
+     * - いまの最新版がログインで、パスワードが同じ → 何も書かない([StagedUpdate.SAME])
+     * - パスワードが違う → いまの最新版を基に、パスワードだけを置かれた値にした新しい版を書く(ほかの端末の編集は残る。前の値は履歴に残る)
+     * - アイテムが削除されている → 新しいアイテムとして作る。端末にそのアイテムが無い → 同じ ID で作る
+     * - 最新版を開けない・ログインでない → 何もしない([StagedUpdate.UNREADABLE]。ファイルは残す)
+     * 自動で呼ばれるので、自動ロックの期限は延ばさない。
+     */
+    internal fun applyStagedPassword(vaultId: String, itemId: String, staged: LoginItem): StagedUpdate {
+        requireWritable(vaultId, VaultAction.WRITE, touch = false)
+        val latest = effectiveVersions(vaultId, itemId).lastOrNull()
+        if (latest == null) {
+            append(vaultId, itemId, version = 1, base = 0, kind = OutboxKind.ItemPut, content = staged)
+            return StagedUpdate.CREATED
+        }
+        if (latest.deleted) {
+            append(vaultId, newId(), version = 1, base = 0, kind = OutboxKind.ItemPut, content = staged)
+            return StagedUpdate.CREATED
+        }
+        val current = view(latest).content as? LoginItem ?: return StagedUpdate.UNREADABLE
+        if (current.password == staged.password) return StagedUpdate.SAME
+        update(vaultId, itemId, current.copy(password = staged.password), latest, keepTags = false)
+        return StagedUpdate.UPDATED
     }
 
     // ---- 衝突の両方保持(FR-024。写しを作るのは同期の ItemConflictCopier) ----

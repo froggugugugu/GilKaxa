@@ -4,6 +4,8 @@ import gkx.app.passkey.PasskeyInbox
 import gkx.app.passkey.PasskeyInboxEntry
 import gkx.crypto.Wipe
 import gkx.domain.ItemSchema
+import gkx.domain.ItemContent
+import gkx.domain.LoginItem
 import gkx.domain.PasskeyItem
 import gkx.domain.VaultKey
 import gkx.platform.Clock
@@ -12,6 +14,14 @@ import gkx.storage.LocalDb
 /** 受け渡し領域にあり、まだ保管庫のアイテムになっていないパスキー。[item] の秘密鍵は呼び出し側がゼロ化する。 */
 class PendingPasskey(val vaultId: String, val itemId: String, val item: PasskeyItem) {
     override fun toString(): String = "PendingPasskey($vaultId/$itemId)"
+}
+
+/**
+ * 受け渡し領域にあり、まだ保管庫に入っていないログイン(FR-047)。[isUpdate] が true なら、保管庫にあるアイテム [itemId] の
+ * 新しい値(パスワードの更新)。false なら新しいログイン。
+ */
+class PendingLogin(val vaultId: String, val itemId: String, val item: LoginItem, val isUpdate: Boolean) {
+    override fun toString(): String = "PendingLogin($vaultId/$itemId, update=$isUpdate)"
 }
 
 /**
@@ -71,19 +81,96 @@ class PasskeyHandoff(
     }
 
     /**
+     * 新しいログインを個人保管庫の鍵で封じて受け渡し領域に置き、(保管庫 ID, アイテム ID) を返す(FR-047。保管庫には書かない)。
+     * 失敗の例外は [stage] と同じ。
+     */
+    fun stageLogin(item: LoginItem): Pair<String, String> {
+        session.ensureUnlocked()
+        val errors = ItemSchema.validate(item)
+        require(errors.isEmpty()) { "ログインが規則に合わない: ${errors.size} 件" }
+        val vaultId = items.personalVaultId()
+        val vk = session.vaultKeyFrom(db, vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: $vaultId")
+        val itemId = newId()
+        inbox.putItem(vk, vaultId, itemId, 1, item, clock.nowEpochMillis() / 1000)
+        return vaultId to itemId
+    }
+
+    /**
+     * 個人保管庫のログイン [itemId] のパスワードの更新を受け渡し領域に置く(ADR-018 改訂 判断 3)。変えるのはパスワードだけで、
+     * ほかの項目は、いま見えている最新の値(未取り込みの更新があればその値)をそのまま入れる。版は「見えている最新の版 + 1」。
+     * まだ取り込まれていない新しいログインなら、版 1 のまま置き直す。相手が無い・削除済み・ログインでない・個人保管庫のものでないは false
+     * (何も置かない)。個人保管庫が無い・鍵が開けない・書けないは例外([stage] と同じ)。
+     */
+    fun stageLoginUpdate(vaultId: String, itemId: String, password: String): Boolean {
+        session.ensureUnlocked()
+        if (vaultId != items.personalVaultId()) return false
+        val vk = session.vaultKeyFrom(db, vaultId) ?: throw VaultPermissionException("保管庫の鍵が開けない: $vaultId")
+        val staged = pendingLogins().firstOrNull { it.itemId == itemId }
+        val stored = items.get(vaultId, itemId)
+        val (base, version) = when {
+            stored != null -> (staged?.item ?: stored.content as? LoginItem ?: return false) to stored.version + 1
+            staged != null && !staged.isUpdate -> staged.item to 1L
+            else -> return false
+        }
+        val next = base.copy(password = password)
+        require(ItemSchema.validate(next).isEmpty()) { "ログインが規則に合わない" }
+        inbox.putItem(vk, vaultId, itemId, version, next, clock.nowEpochMillis() / 1000)
+        return true
+    }
+
+    /**
+     * 受け渡し領域にあって、まだ保管庫に入っていないログイン(新規と更新。アイテム ID 順)。[importAll] が取り込めるものだけを返す
+     * (条件は [openImportableContent])。拡張は、これを保管庫の値に重ねて候補と値を出す(保存の直後から新しい値で自動入力できる)。
+     * 個人保管庫がまだ無い・その鍵が開けないときは空。
+     */
+    fun pendingLogins(): List<PendingLogin> {
+        session.ensureUnlocked()
+        val vaultId = try {
+            items.personalVaultId()
+        } catch (e: NoPersonalVaultException) {
+            return emptyList()
+        }
+        val entries = inbox.scan { isImported(vaultId, it) }.entries
+        if (entries.isEmpty()) return emptyList()
+        val vk = session.vaultKeyFrom(db, vaultId) ?: return emptyList()
+        return entries.mapNotNull { e ->
+            when (val c = openImportableContent(e, vaultId, vk)) {
+                is LoginItem -> PendingLogin(e.vaultId, e.itemId, c, e.isUpdate)
+                is PasskeyItem -> null.also { Wipe.wipe(c.privateKey) }
+                else -> null
+            }
+        }
+    }
+
+    /**
+     * 受け渡し領域の 1 件を「この端末の個人保管庫へ取り込めるもの」として開く。取り込めないものは null。
+     * 条件: 個人保管庫あて・個人保管庫の鍵で置かれた版として開ける・[ItemSchema.validate] に通る・中身が
+     * パスキー(新しいアイテムだけ)かログイン(新しいアイテムか更新)。拡張が重ねて読むのも、本体が取り込むのも、ここを通ったものだけ。
+     */
+    private fun openImportableContent(entry: PasskeyInboxEntry, personalVaultId: String, vk: VaultKey): ItemContent? {
+        if (entry.vaultId != personalVaultId) return null
+        val content = inbox.openContent(vk, entry) ?: return null
+        val ok = ItemSchema.validate(content).isEmpty() && when (content) {
+            is PasskeyItem -> !entry.isUpdate
+            is LoginItem -> true
+            else -> false
+        }
+        if (!ok) {
+            (content as? PasskeyItem)?.let { Wipe.wipe(it.privateKey) }
+            return null
+        }
+        return content
+    }
+
+    /**
      * 受け渡し領域の 1 件を「この端末の個人保管庫へ取り込めるパスキー」として開く。取り込めないものは null。
      * 拡張が候補に出す([pending])のも、本体が保管庫へ入れる([importAll])のも、ここを通ったものだけにする
      * (条件が食い違うと「本体は取り込まないのに拡張では使えるパスキー」ができ、同期されないまま端末と一緒に失われる)。
      * 条件: 個人保管庫あて・個人保管庫の鍵で開ける・中身がパスキー・[ItemSchema.validate] に通る。
      */
     private fun openImportable(entry: PasskeyInboxEntry, personalVaultId: String, vk: VaultKey): PasskeyItem? {
-        if (entry.vaultId != personalVaultId) return null
-        val item = inbox.open(vk, entry) ?: return null
-        if (ItemSchema.validate(item).isNotEmpty()) {
-            Wipe.wipe(item.privateKey)
-            return null
-        }
-        return item
+        if (entry.isUpdate) return null
+        return openImportableContent(entry, personalVaultId, vk) as? PasskeyItem
     }
 
     /**
@@ -136,15 +223,24 @@ class PasskeyHandoff(
         var imported = 0
         var remaining = scan.unreadable
         for (e in scan.entries) {
-            val item = openImportable(e, vaultId, vk)
-            if (item == null) {
-                remaining++
-                continue
-            }
-            try {
-                if (items.createWithId(vaultId, e.itemId, item)) imported++
-            } finally {
-                Wipe.wipe(item.privateKey)
+            when (val content = openImportableContent(e, vaultId, vk)) {
+                is PasskeyItem -> try {
+                    if (items.createWithId(vaultId, e.itemId, content)) imported++
+                } finally {
+                    Wipe.wipe(content.privateKey)
+                }
+                // ログインの更新(FR-047): 端末の DB に書けたらファイルを消す(送信待ちが引き継ぐ。ADR-018 改訂 判断 5)
+                is LoginItem -> if (e.isUpdate) {
+                    when (items.applyStagedPassword(vaultId, e.itemId, content)) {
+                        ItemRepository.StagedUpdate.UPDATED, ItemRepository.StagedUpdate.CREATED -> {
+                            imported++
+                            inbox.remove(e.itemId)
+                        }
+                        ItemRepository.StagedUpdate.SAME -> inbox.remove(e.itemId)
+                        ItemRepository.StagedUpdate.UNREADABLE -> remaining++
+                    }
+                } else if (items.createWithId(vaultId, e.itemId, content)) imported++
+                else -> remaining++
             }
         }
         return PendingPasskeyImport(imported, remaining)
