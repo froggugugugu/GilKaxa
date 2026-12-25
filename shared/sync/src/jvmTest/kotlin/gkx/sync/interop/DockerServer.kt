@@ -13,7 +13,11 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 
 /** Docker の実サーバー(gilkaxad)を一時ポート・一時ボリュームで起動する(T39)。tailscale は使わない。 */
 @OptIn(ExperimentalEncodingApi::class)
-class DockerServer private constructor(private val image: String) : AutoCloseable {
+class DockerServer private constructor(
+    private val image: String,
+    /** どの起動にも渡す環境変数(テスト用ビルドの `GILKAXA_TEST_CLOCK=1` など)。 */
+    private val baseEnv: Map<String, String> = emptyMap(),
+) : AutoCloseable {
     private val suffix = UUID.randomUUID().toString().take(8)
     private val container = "gkx-interop-$suffix"
     private var volume = "gkx-interop-$suffix"
@@ -77,7 +81,7 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
             "docker", "run", "-d", "--name", container, "-p", "127.0.0.1:$port:8443",
             "-e", "GILKAXA_LISTEN_ADDR=:8443", "-e", "GILKAXA_PUBLIC_HOST=127.0.0.1",
         )
-        env.forEach { (k, v) -> args += listOf("-e", "$k=$v") }
+        (baseEnv + env).forEach { (k, v) -> args += listOf("-e", "$k=$v") }
         args += listOf("-v", "$volume:/data", image)
         sh(60, *args.toTypedArray())
     }
@@ -189,9 +193,9 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
         private const val PY_IMAGE = "python:3.13.1-slim-bookworm"
 
         /** Docker とイメージが使えるなら null、使えないなら Skip の理由。 */
-        fun unavailableReason(): String? {
-            val image = System.getenv("GKX_INTEROP_IMAGE")
-            if (image.isNullOrEmpty()) return "GKX_INTEROP_IMAGE が無い(make interop-test がサーバーのイメージを作って渡す)"
+        fun unavailableReason(imageEnv: String = "GKX_INTEROP_IMAGE"): String? {
+            val image = System.getenv(imageEnv)
+            if (image.isNullOrEmpty()) return "$imageEnv が無い(make の結合のターゲットがサーバーのイメージを作って渡す)"
             val info = runCatching { exec(20, "docker", "info", "--format", "{{.ServerVersion}}") }.getOrNull()
                 ?: return "docker コマンドが無い・実行できない"
             if (info.first != 0) return "Docker デーモンに接続できない(docker info が失敗)"
@@ -203,6 +207,12 @@ class DockerServer private constructor(private val image: String) : AutoCloseabl
         }
 
         fun create(): DockerServer = DockerServer(checkNotNull(System.getenv("GKX_INTEROP_IMAGE")))
+
+        /** 時計を進める口のあるテスト用ビルド(ビルドタグ `gkxtest`)のイメージで起動する(T130。`make family-recovery-interop-test`)。 */
+        const val TEST_CLOCK_IMAGE_ENV = "GKX_FR_INTEROP_IMAGE"
+
+        fun createWithTestClock(): DockerServer =
+            DockerServer(checkNotNull(System.getenv(TEST_CLOCK_IMAGE_ENV)), mapOf("GILKAXA_TEST_CLOCK" to "1"))
 
         private fun exec(seconds: Long, vararg cmd: String): Pair<Int, String> {
             val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()

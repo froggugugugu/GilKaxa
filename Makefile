@@ -132,6 +132,9 @@ vectors-check:
 IOS_DIR   := apps/ios
 IOS_DEST  ?= platform=iOS Simulator,name=iPhone 17
 IOS_DD    ?= $(CURDIR)/$(IOS_DIR)/build/DerivedData
+# xcodebuild へ足す引数(ios-* と mac-* の両方)。XCODE_ARGS=GKX_SKIP_GRADLE=1 で、すでにある XCFramework を使い Gradle を回さない
+# (共通部をほかの人が編集している途中に Swift だけを確かめるとき。scripts/build-gkx-framework.sh)。-only-testing もここへ
+XCODE_ARGS ?=
 
 .PHONY: ios-xcframework ios-build ios-test ios-check
 
@@ -140,10 +143,10 @@ ios-xcframework:
 	$(IOS_DIR)/scripts/build-gkx-framework.sh Debug
 
 ios-build:
-	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' build
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' $(XCODE_ARGS) build
 
 ios-test:
-	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' test
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' $(XCODE_ARGS) test
 
 # ハードコード色・URL 手入力欄の検査(apps/ios のソース)+ Keychain の指定の検査(apps/ と shared/。ADR-022)
 ios-check:
@@ -161,10 +164,10 @@ MAC_SIGN ?= CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
 .PHONY: mac-build mac-test
 
 mac-build:
-	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) build
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) $(XCODE_ARGS) build
 
 mac-test:
-	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) test
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) $(XCODE_ARGS) test
 
 # --- CI(.github/workflows/ci.yml が呼ぶ。ロックファイルの再生成。差分の判定は CI 側の git diff --exit-code) ---
 CI_GRADLE_MODULES := crypto domain storage sync app platform testvectors
@@ -226,6 +229,28 @@ restore-interop-test:
 	if [ "$$left" != "0" ] || [ "$$vols" != "0" ]; then echo "restore-interop-test: コンテナ $$left 個・ボリューム $$vols 個が残った"; exit 1; fi; \
 	echo "restore-interop-test: OK ($$(grep -o 'tests="[0-9]*"' $(RESTORE_INTEROP_XML) | head -1))"
 
+# --- 家族リカバリーの結合検証(T130。Kotlin ↔ Docker の実 gilkaxad。tailscale なし) ---
+# 設定 → 対面の承認 → 48 時間 → 受け取り → 名簿で確かめる → 完了 → 取り消し、停止、無効化された本人の端末からの検知、
+# すり替えられた材料の拒否を通す。48 時間は、テスト用ビルド(ビルドタグ gkxtest。配布しない)の「時計を進める口」で進める。
+# コンテナ・ボリューム・一時ファイルはテストが片付ける(終わりに残りが無いことも確かめる)。Docker が無ければ理由を出して Skip(exit 0)
+FAMILY_INTEROP_IMAGE ?= gilkaxa-server:interop-gkxtest
+FAMILY_INTEROP_XML := shared/sync/build/test-results/jvmTest/TEST-gkx.sync.interop.FamilyRecoveryInteropTest.xml
+
+.PHONY: family-recovery-interop-test
+
+family-recovery-interop-test:
+	$(call require_server,family-recovery-interop-test)
+	@if ! docker info >/dev/null 2>&1; then echo "family-recovery-interop-test: Docker が使えないので Skip(実サーバーとの結合は Docker が要る)"; exit 0; fi; \
+	set -e; \
+	echo "== 1/2 サーバーのテスト用イメージを作る($(FAMILY_INTEROP_IMAGE)。ビルドタグ gkxtest)"; \
+	docker buildx build --load --build-arg GKX_BUILD_TAGS=gkxtest -t $(FAMILY_INTEROP_IMAGE) $(SERVER_DIR); \
+	echo "== 2/2 家族リカバリーの結合(実 gilkaxad)"; \
+	GKX_FR_INTEROP_IMAGE=$(FAMILY_INTEROP_IMAGE) ./gradlew :shared:sync:jvmTest --tests 'gkx.sync.interop.FamilyRecoveryInteropTest' --rerun-tasks -q || { echo "family-recovery-interop-test: 失敗"; exit 1; }; \
+	if [ ! -f $(FAMILY_INTEROP_XML) ] || grep -q '<skipped' $(FAMILY_INTEROP_XML); then echo "family-recovery-interop-test: 結合が Skip された(または結果が無い)"; exit 1; fi; \
+	left=$$(docker ps -aq --filter name=gkx-interop | wc -l | tr -d ' '); vols=$$(docker volume ls -q --filter name=gkx-interop | wc -l | tr -d ' '); \
+	if [ "$$left" != "0" ] || [ "$$vols" != "0" ]; then echo "family-recovery-interop-test: コンテナ $$left 個・ボリューム $$vols 個が残った"; exit 1; fi; \
+	echo "family-recovery-interop-test: OK ($$(grep -o 'tests="[0-9]*"' $(FAMILY_INTEROP_XML) | head -1))"
+
 # --- iOS の XCUITest(T55) ---
 # ios-uitest: 通信なし(DEBUG の起動引数 -gkxLoopback 1。プロセス内の模擬サーバーと本物の組み立て)で全シナリオ
 #   (導入・解錠と Face ID・アイテムの CRUD・オフライン → 復帰後の同期・管理者による端末の無効化)を通す。make ios-test にも含まれる
@@ -234,7 +259,7 @@ restore-interop-test:
 .PHONY: ios-uitest ios-uitest-server
 
 ios-uitest:
-	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' test \
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxa -destination '$(IOS_DEST)' -derivedDataPath '$(IOS_DD)' $(XCODE_ARGS) test \
 	  -only-testing:GilKaxaUITests/LoopbackUITests
 
 ios-uitest-server:

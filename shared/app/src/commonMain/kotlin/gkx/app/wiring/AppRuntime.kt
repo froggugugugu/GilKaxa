@@ -25,6 +25,21 @@ import gkx.app.onboarding.OnboardingResult
 import gkx.app.onboarding.PasswordUnlockUseCase
 import gkx.app.onboarding.RecoverUseCase
 import gkx.app.onboarding.RecoveryKit
+import gkx.app.onboarding.OnboardingApi
+import gkx.app.recovery.FamilyRecoveryCompleted
+import gkx.app.recovery.FamilyRecoveryNewDevice
+import gkx.app.recovery.FamilyRecoveryOverview
+import gkx.app.recovery.FamilyRecoverySetup
+import gkx.app.recovery.FamilyRecoveryStatus
+import gkx.app.recovery.FamilyRecoveryTicket
+import gkx.app.recovery.FamilyRecoveryWatch
+import gkx.app.recovery.PendingRecoveryStore
+import gkx.app.recovery.RecoveryApi
+import gkx.app.recovery.RecoveryApprovalPreview
+import gkx.app.recovery.RecoveryError
+import gkx.app.recovery.RecoveryResult
+import gkx.domain.RosterStatus
+import gkx.sync.SignedCaller
 import gkx.app.vault.FamilyMember
 import gkx.app.vault.SharingError
 import gkx.app.vault.SharingResult
@@ -170,6 +185,9 @@ class AppRuntime internal constructor(
     private var link: ServerLink? = null
     private var unlocked: UnlockedVault? = null
 
+    /** 導入済みの接続情報(未導入なら null)。家族リカバリーの見張りは、ロック中でもこれと端末鍵だけで動く。 */
+    private var account: AccountRecord? = record
+
     val state: StateFlow<AppState> get() = _state
 
     /** 今の状態([state] の値)。Swift から `StateFlow` を経由せずに読む。 */
@@ -233,6 +251,7 @@ class AppRuntime internal constructor(
             return AppResult.Err(e)
         }
         if (isClosed) return discard(AppError.InvalidState("closed"))
+        account = record
         val guard = try {
             restoreGuard(record.serverId, record.trustedAdminSignPk)
         } catch (e: IllegalArgumentException) {
@@ -275,12 +294,26 @@ class AppRuntime internal constructor(
                 ServerHealthMonitor(w.autoSyncOn, w.clock, { session.isLocked }) { members.serverHealth() },
             )
         }
+        val onboardingApi = OnboardingApi(link.transport, nonces, w.clock, CLIENT_PROTO, link.isPinFailure)
+        val recovery = FamilyRecoverySetup(
+            RecoveryApi(onboardingApi, signer), db, session, rosterSync, record.deviceId, record.serverId,
+            me = { onboardingApi.me(signer) },
+            serverAdminIds = { store.members.filter { it.role == "admin" }.map { it.id }.toSet() },
+            random = w.random, acceptKdf = w.acceptKdf,
+        )
         val vault = UnlockedVault(
             record.memberId, record.deviceId, if (role == InviteRole.ADMIN) MemberRole.ADMIN else MemberRole.MEMBER,
             session, items, engine, admin, seed, w.dispatcher,
             PasskeyHandoff(db, session, items, passkeyInboxAt(w.dataDirectory), w.clock),
             sharing,
             rosterMissing = { db.roster().version == 0L },
+            recovery = recovery,
+            savedSecretKey = { savedSecretKey(record.memberId) },
+            connectQrFor = { memberId ->
+                db.roster().members.firstOrNull { it.memberId == memberId && it.status == RosterStatus.ACTIVE.wire }?.let {
+                    RecoveryKit(record.serverUrl, record.fingerprint, record.serverId, memberId, "", "", record.trustedAdminSignPk.copyOf()).connectQrPayload()
+                }
+            },
         )
         vault.autoSync = w.autoSync?.let { timing ->
             AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { vault.syncNow().status }
@@ -349,6 +382,64 @@ class AppRuntime internal constructor(
         if (!isClosed) _state.value = AppState.Locked(UnlockGate(this, record))
     }
 
+    // ---- 家族リカバリーの見張り(ADR-004 改訂 判断 8。端末署名だけで足りる。ロック中でも使える) ----
+
+    private fun recoveryWatch(): FamilyRecoveryWatch? {
+        val record = account ?: return null
+        if (isClosed || !w.deviceKeys.contains(record.deviceId)) return null
+        val link = link ?: try {
+            w.links.open(record.serverUrl, record.fingerprint).also { link = it }
+        } catch (e: Exception) {
+            return null
+        }
+        val caller = SignedCaller(link.transport, RandomNonceSource(w.random), w.clock, CLIENT_PROTO, link.isPinFailure)
+        return FamilyRecoveryWatch(
+            RecoveryApi(caller, DeviceRequestSigner(record.deviceId, w.deviceKeys)), record.memberId, record.deviceId,
+            isAdmin = record.role == InviteRole.ADMIN,
+            displayNames = { db.roster().members.associate { it.memberId to it.displayName } },
+            acceptKdf = w.acceptKdf,
+        )
+    }
+
+    /**
+     * 家族リカバリーの要求の状態を読む。**起動時・前面への復帰・バックグラウンド更新で呼ぶ**(ロック中でも、同期が止まっていても、
+     * 端末が無効化された後でも呼べる。解錠は要らない)。`alert` が非 null なら、自分への要求が進行中(端末内の通知と「止める」を出す)。
+     * `undo` が非 null なら、自分のアカウントが家族リカバリーで復旧された(心当たりが無ければ [undoFamilyRecovery])。
+     * 未導入・端末鍵が無いときは [RecoveryError.NotEnrolled]。無効化された端末で見張る要求が無ければ [RecoveryError.DeviceRevoked]。
+     */
+    suspend fun familyRecoveryStatus(): RecoveryResult<FamilyRecoveryStatus> =
+        recoveryWatch()?.status() ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+
+    /** 復旧の要求を止める(本人・その要求の承認者・管理者)。ロック中でも、無効化された本人の端末からでも呼べる。 */
+    suspend fun cancelFamilyRecovery(requestId: String): RecoveryResult<Unit> =
+        recoveryWatch()?.cancel(requestId) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+
+    /**
+     * 家族リカバリーの完了を取り消す(30 日以内。復旧の前から有った端末だけ)。[oldPassword] は**復旧の前の**マスターパスワード。
+     * [secretKey] が空なら端末に置いた SK(復旧の前の SK)を使う。成功したら、資格情報は復旧の前に戻り、復旧で登録された端末は
+     * 無効になる。その後、パスワードを変え、復旧コードを作り直すよう案内する。
+     */
+    suspend fun undoFamilyRecovery(secretKey: String, oldPassword: String): RecoveryResult<Unit> {
+        val record = account ?: return RecoveryResult.Err(RecoveryError.NotEnrolled)
+        val sk = if (secretKey.isNotBlank()) secretKey else savedSecretKey(record.memberId) ?: return RecoveryResult.Err(RecoveryError.InvalidSecretKey)
+        return recoveryWatch()?.undo(sk, oldPassword) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+    }
+
+    internal fun newFamilyRecoveryNewDevice() = FamilyRecoveryNewDevice(
+        w.links.asConnector(w.clock, w.random), w.deviceKeys,
+        object : PendingRecoveryStore {
+            override fun save(text: String) = w.secretKeys.save(PENDING_RECOVERY_KEY, text)
+            override fun load(): String? = w.secretKeys.load(PENDING_RECOVERY_KEY)
+            override fun clear() = w.secretKeys.remove(PENDING_RECOVERY_KEY)
+        },
+        w.random, w.kdfParams, w.clock,
+    )
+
+    private companion object {
+        /** 始めた家族リカバリー(一時秘密鍵を含む)を、SK と同じ置き場(iOS は Keychain)に置くときの名前。 */
+        const val PENDING_RECOVERY_KEY = "family-recovery-pending"
+    }
+
     internal fun newEnrollUseCase() = EnrollUseCase(w.links.asConnector(w.clock, w.random), w.deviceKeys, w.random, w.kdfParams, w.clock)
 
     internal fun newDeviceEnrollUseCase() =
@@ -415,6 +506,48 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
         }
     }
 
+    // ---- 家族リカバリー(FR-023。パスワードもキットも無いとき。ADR-004 改訂) ----
+
+    private val familyRecovery: FamilyRecoveryNewDevice by lazy { rt.newFamilyRecoveryNewDevice() }
+
+    /**
+     * 家族リカバリーを始める。[connectQr] は、管理者か家族の端末が出した接続 QR(`UnlockedVault.connectQrForMember`)。
+     * 「復旧の QR」と照合の文字列を返す(通信はしない)。承認者の端末に QR を読んでもらい、照合の文字列を 2 台で見比べる。
+     * 始めた内容は端末に残る(アプリを開き直したら [pendingFamilyRecovery])。前に始めたものがあれば捨てて作り直す。
+     */
+    fun beginFamilyRecovery(connectQr: String): RecoveryResult<FamilyRecoveryTicket> {
+        if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return RecoveryResult.Err(RecoveryError.InvalidInput("not_enrolling"))
+        return familyRecovery.begin(connectQr)
+    }
+
+    /** 始めた家族リカバリー(無ければ null)。 */
+    fun pendingFamilyRecovery(): FamilyRecoveryTicket? = familyRecovery.pending()
+
+    /** 始めた家族リカバリーをやめる(承認済みの要求は、承認者か本人のほかの端末で止める)。 */
+    fun abandonFamilyRecovery() = familyRecovery.abandon()
+
+    /**
+     * 承認から 48 時間が過ぎた後に呼ぶ: 断片を受け取り、名簿で確かめ、**新しい**マスターパスワードで完了する。
+     * 成功したら接続情報と系統を保存して解錠中になり、新しいキット(新しい SK と新しい復旧コード)を返す。画面はキットの保存へ進む。
+     * まだ受け取れなければ [RecoveryError.NotAvailableYet](待機中・止められた・失効のどれかは区別できない)。
+     * 応答を失ったら [RecoveryError.CompletionUnconfirmed]。通信が戻ってからもう一度呼ぶと、完了の確認だけをやり直す。
+     */
+    suspend fun finishFamilyRecovery(newPassword: String, deviceName: String, enableBiometrics: Boolean): RecoveryResult<FamilyRecoveryDone> {
+        if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) return RecoveryResult.Err(RecoveryError.InvalidInput("not_enrolling"))
+        val done: FamilyRecoveryCompleted = when (val r = familyRecovery.finish(newPassword, deviceName)) {
+            is RecoveryResult.Err -> return r
+            is RecoveryResult.Ok -> r.value
+        }
+        if (rt.currentState !is AppState.NotEnrolled || rt.isClosed) {
+            done.account.wipe()
+            return RecoveryResult.Err(RecoveryError.InvalidInput("not_enrolling"))
+        }
+        return when (val r = rt.completeEnrollment(done.account, done.kit.secretKeyDisplay, enableBiometrics)) {
+            is AppResult.Ok -> RecoveryResult.Ok(FamilyRecoveryDone(r.value, done.kit))
+            is AppResult.Err -> RecoveryResult.Err(RecoveryError.InvalidInput("save_account"))
+        }
+    }
+
     /**
      * マスターパスワードを忘れたときの復旧(FR-009 / FR-014。`ops/recovery-password.md`)。キット(接続情報 QR・SK・復旧コード RC)と
      * **新しい**マスターパスワードで、この端末を新しく登録し、サーバーの資格情報を置き換える。旧パスワードも既存の端末も要らない。
@@ -452,6 +585,9 @@ class AppSetup internal constructor(private val rt: AppRuntime) {
         }
     }
 }
+
+/** 家族リカバリーの完了の結果。[kit] は新しいキット(古いキットは無効)。保存の確認まで画面で持つ。 */
+class FamilyRecoveryDone(val vault: UnlockedVault, val kit: RecoveryKit)
 
 /**
  * 導入済みでロック中のときの解錠の口。M1 の今回の実装はマスターパスワード + SK(サーバーの `/v1/me` で E_wrap を得て開く)。
@@ -544,7 +680,13 @@ class UnlockedVault internal constructor(
     private val passkeyHandoff: PasskeyHandoff,
     private val sharing: VaultSharing,
     private val rosterMissing: () -> Boolean,
+    /** 家族リカバリーの操作(組み立てない構成 = テストでは null。そのときは `RecoveryError.InvalidInput`)。 */
+    private val recovery: FamilyRecoverySetup? = null,
+    private val savedSecretKey: () -> String? = { null },
+    private val connectQrFor: (String) -> String? = { null },
 ) {
+    private fun <T> noRecovery(): RecoveryResult<T> = RecoveryResult.Err(RecoveryError.InvalidInput("recovery"))
+
     val isAdmin: Boolean get() = admin != null
 
     /** 自動同期(解錠の直後・書き込みの後・前面への復帰・接続の復帰・失敗の再試行)。ロックで止まる。 */
@@ -771,6 +913,38 @@ class UnlockedVault internal constructor(
         } catch (e: NoPersonalVaultException) {
             emptyList()
         }
+    }
+
+    // ---- 家族リカバリー(FR-023。ADR-004 改訂)。見張り・停止・取り消しは `AppRuntime`(ロック中でも使える) ----
+
+    /** 設定の画面の内容(自分の設定・選べる人・自分を承認者に選んでいる人)。 */
+    suspend fun familyRecoveryOverview(): RecoveryResult<FamilyRecoveryOverview> = recovery?.overview() ?: noRecovery()
+
+    /**
+     * 承認者を決めて家族リカバリーを設定する(設定し直しも同じ)。今のマスターパスワードが要る。[secretKey] が空なら端末に置いた SK を使う。
+     * 選んだ人が管理者(`ApproverCandidate.isServerAdmin`)なら、画面は呼ぶ前に注意を出す(禁止はしない)。
+     */
+    suspend fun setFamilyRecoveryApprover(approverMemberId: String, secretKey: String, masterPassword: String): RecoveryResult<FamilyRecoveryOverview> {
+        val sk = if (secretKey.isNotBlank()) secretKey else savedSecretKey() ?: return RecoveryResult.Err(RecoveryError.InvalidSecretKey)
+        return recovery?.configure(approverMemberId, sk, masterPassword) ?: noRecovery()
+    }
+
+    /** 家族リカバリーの設定をやめる。 */
+    suspend fun removeFamilyRecovery(): RecoveryResult<FamilyRecoveryOverview> = recovery?.remove() ?: noRecovery()
+
+    /** 承認者の端末: 復旧の QR を読み、承認の前に出す内容(本人の名前と照合の文字列)を返す。 */
+    suspend fun previewRecoveryApproval(recoveryQr: String): RecoveryResult<RecoveryApprovalPreview> = recovery?.previewApproval(recoveryQr) ?: noRecovery()
+
+    /** 承認者の端末: 承認して復旧の要求を始める(48 時間の待機が始まる)。照合の文字列を見比べ、本人が目の前に居ることを確かめてから呼ぶ。 */
+    suspend fun approveRecovery(recoveryQr: String): RecoveryResult<Unit> = recovery?.approve(recoveryQr) ?: noRecovery()
+
+    /**
+     * 家族リカバリーを始める人([memberId])の新しい端末に読ませる接続 QR(接続先・証明書の指紋・その人のメンバー ID・管理者署名公開鍵)。
+     * 秘密は入らない。名簿で `active` の人だけ(居なければ null)。ロック中は null。
+     */
+    fun connectQrForMember(memberId: String): String? = readOr(null) {
+        session.ensureUnlocked()
+        connectQrFor(memberId)
     }
 
     /** 書き込みに成功したら、少し待って同期する(続けて書けば 1 回にまとまる)。 */

@@ -90,7 +90,8 @@ class OnboardingApi(
     proto: Int = CLIENT_PROTO,
     isPinFailure: (Throwable) -> Boolean = { false },
 ) {
-    private val caller = SignedCaller(transport, nonces, clock, proto, isPinFailure)
+    /** 同じ接続の上で、別の口(家族リカバリー)のクライアントを作るために使う。 */
+    internal val caller = SignedCaller(transport, nonces, clock, proto, isPinFailure)
 
     /**
      * `GET /v1/hello`(認証・`X-GK-Proto` なし)。系統の識別子 `restore_*`(付録 B.3a)も契約どおり必須として読む
@@ -222,28 +223,13 @@ class OnboardingApi(
         val MEMBER_STATUSES = setOf("pending", "active", "disabled")
     }
 
-    private fun deviceJson(id: String, pk: ByteArray, name: String) =
-        "{\"id\":${Json.quote(id)},\"sign_pk\":${Json.quote(b64(pk))},\"name\":${Json.quote(name)}}"
+    private fun deviceJson(id: String, pk: ByteArray, name: String) = OnboardingJson.device(id, pk, name)
 
-    private fun credentialsJson(c: NewCredentials) = buildString {
-        append("{\"kdf_salt\":").append(Json.quote(b64(c.kdfSalt)))
-        append(",\"kdf_params\":").append(kdfParamsJson(c.kdfParams))
-        append(",\"account_auth_pk\":").append(Json.quote(b64(c.accountAuthPk)))
-        append(",\"e_wrap_personal_sk\":").append(Json.quote(b64(c.eWrapPersonalSk)))
-        c.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(Json.quote(b64(it))) }
-        append('}')
-    }
+    private fun credentialsJson(c: NewCredentials) = OnboardingJson.credentials(c)
 
-    private fun kdfParamsJson(p: KdfParams) = "{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${p.opsLimit},\"memlimit\":${p.memLimitBytes}}"
+    private fun kdfParamsJson(p: KdfParams) = OnboardingJson.kdfParamsJson(p)
 
-    private fun kdfParams(v: Any?): KdfParams {
-        val o = v.obj("kdf_params")
-        if (o.str("alg") != KdfParams.WIRE_ALG) throw JsonException("kdf_params.alg が未知")
-        val ops = o.long("opslimit")
-        val mem = o.long("memlimit")
-        if (ops < 1 || mem < 8192) throw JsonException("kdf_params が範囲外")
-        return KdfParams(ops.toULong(), mem)
-    }
+    private fun kdfParams(v: Any?): KdfParams = OnboardingJson.kdfParams(v)
 
     private fun salt(o: Map<String, Any?>): ByteArray =
         unb64(o.str("kdf_salt"))?.takeIf { it.size == 16 } ?: throw JsonException("kdf_salt は 16 バイトの Base64")
@@ -252,10 +238,7 @@ class OnboardingApi(
 
     private fun optionalBytes(o: Map<String, Any?>, k: String): ByteArray? = if (o[k] == null) null else bytes(o, k)
 
-    private fun member(v: Any?): MemberPublicInfo {
-        val m = v.obj("member")
-        return MemberPublicInfo(m.uuid("id"), m.enumStr("role", MEMBER_ROLES), m.str("personal_pk"), m.enumStr("status", MEMBER_STATUSES))
-    }
+    private fun member(v: Any?): MemberPublicInfo = OnboardingJson.member(v)
 
     private suspend fun <T> call(
         method: String,
@@ -265,4 +248,39 @@ class OnboardingApi(
         sendProto: Boolean,
         parse: (Map<String, Any?>) -> T,
     ): ApiResult<T> = caller.call(method, path, body, signer, sendProto, parse = parse) // 409(admin_exists など)は BadRequest(409, code)
+}
+
+/** 導入の API の JSON の形(端末・資格情報・KDF・メンバー)。家族リカバリーのクライアントも同じ形を使う。 */
+internal object OnboardingJson {
+    private val MEMBER_ROLES = setOf("admin", "member")
+    private val MEMBER_STATUSES = setOf("pending", "active", "disabled")
+
+    fun device(id: String, pk: ByteArray, name: String): String =
+        "{\"id\":${Json.quote(id)},\"sign_pk\":${Json.quote(b64(pk))},\"name\":${Json.quote(name)}}"
+
+    fun kdfParamsJson(p: KdfParams): String = "{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${p.opsLimit},\"memlimit\":${p.memLimitBytes}}"
+
+    fun credentials(c: NewCredentials): String = buildString {
+        append("{\"kdf_salt\":").append(Json.quote(b64(c.kdfSalt)))
+        append(",\"kdf_params\":").append(kdfParamsJson(c.kdfParams))
+        append(",\"account_auth_pk\":").append(Json.quote(b64(c.accountAuthPk)))
+        append(",\"e_wrap_personal_sk\":").append(Json.quote(b64(c.eWrapPersonalSk)))
+        c.adminSignWrap?.let { append(",\"admin_sign_wrap\":").append(Json.quote(b64(it))) }
+        append('}')
+    }
+
+    /** 形が違えば [JsonException]。 */
+    fun kdfParams(v: Any?): KdfParams {
+        val o = v.obj("kdf_params")
+        if (o.str("alg") != KdfParams.WIRE_ALG) throw JsonException("kdf_params.alg が未知")
+        val ops = o.long("opslimit")
+        val mem = o.long("memlimit")
+        if (ops < 1 || mem < 8192) throw JsonException("kdf_params が範囲外")
+        return KdfParams(ops.toULong(), mem)
+    }
+
+    fun member(v: Any?): MemberPublicInfo {
+        val m = v.obj("member")
+        return MemberPublicInfo(m.uuid("id"), m.enumStr("role", MEMBER_ROLES), m.str("personal_pk"), m.enumStr("status", MEMBER_STATUSES))
+    }
 }

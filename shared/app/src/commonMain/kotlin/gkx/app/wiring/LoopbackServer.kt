@@ -3,9 +3,15 @@ package gkx.app.wiring
 import gkx.app.common.Percent
 import gkx.app.common.b64
 import gkx.app.passkey.PasskeyAuthenticator
+import gkx.crypto.FamilyShares
 import gkx.crypto.KdfParams
+import gkx.crypto.SignedMessages
+import gkx.crypto.Signer
 import gkx.crypto.Wipe
 import gkx.domain.PasskeyItem
+import gkx.domain.RecoveryRequestAction
+import gkx.domain.RecoveryRequestRule
+import gkx.domain.RecoveryRequestState
 import gkx.domain.ServerWriteOutcome
 import gkx.domain.ServerWriteRule
 import gkx.sync.HttpRequestData
@@ -35,6 +41,11 @@ import gkx.sync.strOrNull
  * 規約バージョン: 2 と 1 を受ける(それ以外・欠落は 426)。版 1 の要求には共有の保管庫を見せない(同期は個人の保管庫の変更だけ、
  * 共有の保管庫のアイテムへの操作は 403 `not_member`、共有のための口は 426 `unsupported_proto`)。
  *
+ * 家族リカバリー(ADR-004 改訂): `GET`・`PUT`・`DELETE /v1/recovery/config` / `POST /v1/recovery/requests` / `GET /v1/recovery/status` /
+ * `POST /v1/recovery/requests/{id}/cancel`・`collect`・`complete` / `POST /v1/recovery/undo`。状態の遷移は `gkx.domain.RecoveryRequestRule`
+ * (ベクタ `family_recovery_state`)。48 時間の待機は [advanceClock] で進める。`current_auth_sig`・完了の署名・`old_auth_sig` は実際に検証する。
+ * 断片は平文で持つ(本物は `server_secret` 由来の鍵で封じる)。レート制限と通知メールは無い。
+ *
  * 本物のサーバーと違い、**端末署名を検証しない**(`X-GK-Device` だけで呼び出し元を決める)。暗文は保存して配るだけで、復号しない。
  * スレッド: 1 つの呼び出し元(メインスレッド)から使う。
  */
@@ -57,19 +68,44 @@ class LoopbackServer(
         val displayName: String,
         val role: String,
         val personalPk: String,
-        val accountAuthPk: String,
-        val eWrap: String,
-        val adminSignWrap: String?,
-        val kdfSalt: String,
-        val kdfOps: Long,
-        val kdfMem: Long,
+        var accountAuthPk: String,
+        var eWrap: String,
+        var adminSignWrap: String?,
+        var kdfSalt: String,
+        var kdfOps: Long,
+        var kdfMem: Long,
         var status: String,
         var approvalSig: String?,
+    ) {
+        /** 最後に家族リカバリーで復旧された時刻と、その復旧が取り消された時刻(同期の任意の項目)。 */
+        var familyRecoveredAt: Long? = null
+        var familyRecoveryUndoneAt: Long? = null
+    }
+
+    private class Device(val id: String, val memberId: String, val name: String, val createdAt: Long) {
+        var status: String = "active"
+        var revokedAt: Long? = null
+    }
+
+    private class RecoveryConfig(
+        val approverId: String, val version: Long, val shareSrv: ByteArray, val approverShare: String, val familyWrap: String,
+        val familyAuthPk: String, val createdAt: Long,
     )
 
-    private class Device(val id: String, val memberId: String, val name: String) {
-        var status: String = "active"
+    private class RecoveryRequest(
+        val id: String, val memberId: String, val approverId: String, val ephemeralPk: String, val handoffShare: String,
+        val startedBy: String, val requestedAt: Long,
+    ) {
+        var state: String = RecoveryRequestState.WAITING
+        var updatedAt: Long = requestedAt
+        var collectedAt: Long? = null
     }
+
+    /** 完了の前の資格情報の退避(30 日のあいだ取り消せる)。 */
+    private class RecoveryUndo(
+        val requestId: String, val memberId: String, val completedAt: Long, val accountAuthPk: String, val eWrap: String,
+        val adminSignWrap: String?, val kdfSalt: String, val kdfOps: Long, val kdfMem: Long,
+    )
 
     private class Wrap(val memberId: String, val generation: Long, val wrappedVk: String, val wrappedBy: String?)
 
@@ -99,6 +135,23 @@ class LoopbackServer(
     private var issued = 0
     private var rosterVersion = 0L
     private var rosterJson: String? = null
+    private val recoveryConfigs = HashMap<String, RecoveryConfig>() // 本人 -> 設定
+    private val recoveryConfigVersions = HashMap<String, Long>() // 本人 -> 使った最大の版(設定をやめても下がらない)
+    private val recoveryRequests = LinkedHashMap<String, RecoveryRequest>()
+    private val recoveryUndos = HashMap<String, RecoveryUndo>() // 本人 -> 退避
+
+    /** サーバーの時計(Unix 秒)。 */
+    var now: Long = 1_800_000_000L
+        private set
+
+    /** サーバーの時計を進める(家族リカバリーの 48 時間の待機・7 日の失効・30 日の取り消しの期限の確認用)。 */
+    fun advanceClock(seconds: Long) {
+        require(seconds >= 0) { "時計は戻せない" }
+        now += seconds
+    }
+
+    /** 家族リカバリーの要求の数(テストの確認用)。 */
+    val recoveryRequestCount: Int get() = recoveryRequests.size
 
     /** アイテムの版を受け付けた数(PUT と DELETE)。 */
     val itemWriteCount: Int get() = log.count { it.kind == "item" }
@@ -176,9 +229,26 @@ class LoopbackServer(
         val proto = r.headers["X-GK-Proto"]?.trim()?.toIntOrNull() ?: return protoErr("invalid_proto")
         if (proto !in MIN_PROTO..PROTO) return protoErr("unsupported_proto")
         if (path.startsWith("/v1/invites/") && path.endsWith("/redeem") && r.method == "POST") return redeem(r, path)
+        // 認証なしの口(新しい端末は、まだ登録されていない)
+        RECOVERY_REQUEST_PATH.find(path)?.let { m ->
+            val (id, action) = m.destructured
+            if (r.method == "POST" && action == "collect") return recoveryCollect(id)
+            if (r.method == "POST" && action == "complete") return recoveryComplete(id, r)
+        }
         val device = devices[r.headers["X-GK-Device"]] ?: return err(401, "bad_signature")
-        if (device.status != "active") return err(401, "device_revoked")
         val member = members.getValue(device.memberId)
+        if (device.status != "active") {
+            // 無効化された本人の端末の例外: 自分への進行中の要求を見る・止めるだけ
+            val watched = watchedByRevoked(device)
+            val cancel = RECOVERY_REQUEST_PATH.find(path)?.takeIf { r.method == "POST" && it.groupValues[2] == "cancel" }
+            return when {
+                watched.isEmpty() -> err(401, "device_revoked")
+                path == "/v1/recovery/status" && r.method == "GET" ->
+                    resp(200, "{\"now\":$now,\"incoming\":[${watched.joinToString(",") { requestJson(it) }}],\"approved\":[],\"family\":[],\"undo\":null}")
+                cancel != null -> watched.firstOrNull { it.id == cancel.groupValues[1] }?.let { cancelRequest(it) } ?: err(404, "not_found")
+                else -> err(401, "device_revoked")
+            }
+        }
         val item = ITEM_PATH.find(path)
         val sharing = path == "/v1/vaults" || VAULT_MEMBER_PATH.matches(path) || ROTATE_PATH.matches(path) || VAULT_ITEMS_PATH.matches(path) ||
             path == "/v1/admin/ownerless-vaults" || OWNER_PATH.matches(path)
@@ -198,6 +268,7 @@ class LoopbackServer(
                 admin(r, path, member)
             }
             sharing -> statusError(member) ?: sharing(r, path, member)
+            path.startsWith("/v1/recovery/") -> statusError(member) ?: recovery(r, path, member, device)
             else -> err(404, "not_found")
         }
     }
@@ -223,7 +294,7 @@ class LoopbackServer(
             o.strOrNull("admin_sign_wrap"), o.str("kdf_salt"), kp.long("opslimit"), kp.long("memlimit"), status,
             if (role == "admin") b64(ByteArray(64) { 9 }) else null,
         )
-        devices[dev.str("id")] = Device(dev.str("id"), id, dev.str("name"))
+        devices[dev.str("id")] = Device(dev.str("id"), id, dev.str("name"), now)
         invites.remove(token)
         val v = o["personal_vault"].obj("personal_vault")
         val vaultId = v.str("id")
@@ -308,7 +379,11 @@ class LoopbackServer(
         return resp(
             200,
             "{\"changes\":[${page.joinToString(",") { it.second }}],\"cursor\":$cursor,\"has_more\":$more,\"head_seq\":$seq," +
-                "\"restore_epoch\":0,\"restore_id\":\"$RESTORE_ID\",\"restore_declared\":false,\"members\":[],\"roster_version\":$rosterVersion}",
+                "\"restore_epoch\":0,\"restore_id\":\"$RESTORE_ID\",\"restore_declared\":false," +
+                "\"members\":[${members.values.joinToString(",") { memberJson(it) }}],\"roster_version\":$rosterVersion," +
+                "\"recovery_pending\":[${recoveryRequests.values.filter { inProgress(it) }.joinToString(",") {
+                    "{\"member_id\":\"${it.memberId}\",\"requested_at\":${it.requestedAt},\"available_at\":${it.requestedAt + RecoveryRequestState.WAIT_SECONDS}}"
+                }}],\"family_recovered_at\":${m.familyRecoveredAt ?: "null"},\"family_recovery_undone_at\":${m.familyRecoveryUndoneAt ?: "null"}}",
         )
     }
 
@@ -475,7 +550,7 @@ class LoopbackServer(
         if ((gkx.sync.Wire.unb64(meta)?.size ?: 0) < 40) return err(400, "bad_request")
         val remove = (o["remove_members"] as? List<*>).orEmpty().map { it as? String ?: return err(400, "bad_request") }
         val wraps = o["key_wraps"].list("key_wraps").map { it.obj("key_wrap") }.map { it.str("member_id") to it.strOrNull("wrapped_vk") }
-        if (wraps.any { !wrapOk(it.second) }) return err(400, "bad_request")
+        if (wraps.isEmpty() || wraps.any { !wrapOk(it.second) }) return err(400, "bad_request")
         if (from != v.generation) return err(409, "stale_key_generation", ",\"key_generation\":${v.generation}")
         if (v.owner in remove) return err(409, "owner_cannot_leave")
         if (remove.any { it !in v.roles }) return err(404, "not_found")
@@ -491,6 +566,255 @@ class LoopbackServer(
         for (id in v.roles.keys) append(vaultId, "membership", id)
         for (w in added) appendWrap(v, w)
         return resp(200, vaultJson(v))
+    }
+
+    // ---- 家族リカバリー(ADR-004 改訂) ----
+
+    private fun revokeDevice(d: Device) {
+        if (d.status != "active") return
+        d.status = "revoked"
+        d.revokedAt = now
+        // この端末が始めた進行中の要求は失効する
+        for (q in recoveryRequests.values.filter { it.startedBy == d.id && inProgress(it) }) endRequest(q, RecoveryRequestState.EXPIRED)
+    }
+
+    private fun effective(q: RecoveryRequest) = RecoveryRequestState.effective(q.state, q.requestedAt, now)
+    private fun inProgress(q: RecoveryRequest) = RecoveryRequestState.isInProgress(effective(q))
+
+    /** 要求を終わらせる。断片を渡した後なら、本人の設定も消す。 */
+    private fun endRequest(q: RecoveryRequest, state: String) {
+        q.state = state
+        q.updatedAt = now
+        if (q.collectedAt != null) recoveryConfigs.remove(q.memberId)
+    }
+
+    /** 時間で失効した要求を片付ける(断片を渡したまま失効したら設定も消える)。 */
+    private fun sweepRecovery() {
+        for (q in recoveryRequests.values) {
+            val stored = q.state
+            if ((stored == RecoveryRequestState.WAITING || stored == RecoveryRequestState.COLLECTED) && effective(q) == RecoveryRequestState.EXPIRED) {
+                endRequest(q, RecoveryRequestState.EXPIRED)
+            }
+        }
+        recoveryUndos.values.removeAll { now >= it.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS }
+    }
+
+    /** 無効化された端末が見張れる要求: 持ち主への進行中の要求で、無効化が要求の開始の 30 日前より後。 */
+    private fun watchedByRevoked(d: Device): List<RecoveryRequest> {
+        sweepRecovery()
+        val revokedAt = d.revokedAt ?: return emptyList()
+        return recoveryRequests.values.filter { it.memberId == d.memberId && inProgress(it) && revokedAt > it.requestedAt - REVOKED_WATCH_SECONDS }
+    }
+
+    private fun requestJson(q: RecoveryRequest) =
+        "{\"id\":\"${q.id}\",\"member_id\":\"${q.memberId}\",\"approver_member_id\":\"${q.approverId}\",\"state\":\"${effective(q)}\"," +
+            "\"requested_at\":${q.requestedAt},\"available_at\":${q.requestedAt + RecoveryRequestState.WAIT_SECONDS}," +
+            "\"expires_at\":${q.requestedAt + RecoveryRequestState.WAIT_SECONDS + RecoveryRequestState.COLLECT_WINDOW_SECONDS}," +
+            "\"updated_at\":${q.updatedAt},\"collected_at\":${q.collectedAt ?: "null"}}"
+
+    private fun configJson(memberId: String, c: RecoveryConfig) =
+        "{\"member_id\":\"$memberId\",\"approver_member_id\":\"${c.approverId}\",\"version\":${c.version},\"created_at\":${c.createdAt}}"
+
+    private fun configViewJson(memberId: String): String {
+        val mine = recoveryConfigs[memberId]
+        val approverFor = recoveryConfigs.filter { it.value.approverId == memberId }.toList().sortedBy { it.first }
+        return "{\"config\":${mine?.let { configJson(memberId, it) } ?: "null"},\"config_version\":${recoveryConfigVersions[memberId] ?: 0}," +
+            "\"approver_for\":[${approverFor.joinToString(",") { (id, c) ->
+                "{\"member_id\":\"$id\",\"version\":${c.version},\"approver_share\":\"${c.approverShare}\",\"created_at\":${c.createdAt}}"
+            }}]}"
+    }
+
+    /** 名簿に `active` で載っているか(名簿が無ければ false)。 */
+    private fun inRoster(vararg memberIds: String): Boolean {
+        val roster = rosterJson?.let { Json.parse(it).obj("roster") } ?: return false
+        val active = (roster["members"] as? List<*>).orEmpty().map { it.obj("member") }.filter { it.str("status") == "active" }.map { it.str("member_id") }
+        return memberIds.all { it in active }
+    }
+
+    private fun sized(s: String?, size: Int): ByteArray? = s?.let { gkx.sync.Wire.unb64(it) }?.takeIf { it.size == size }
+
+    private fun verifies(sigB64: String?, message: ByteArray, pkB64: String): Boolean {
+        val sig = sized(sigB64, 64) ?: return false
+        val pk = sized(pkB64, 32) ?: return false
+        return Signer.verify(sig, message, pk)
+    }
+
+    private fun recovery(r: HttpRequestData, path: String, caller: Member, device: Device): HttpResponseData {
+        sweepRecovery()
+        RECOVERY_REQUEST_PATH.find(path)?.let { m ->
+            if (r.method != "POST" || m.groupValues[2] != "cancel") return err(404, "not_found")
+            val q = recoveryRequests[m.groupValues[1]]
+            if (q == null || !(q.memberId == caller.id || q.approverId == caller.id || caller.role == "admin")) return err(404, "not_found")
+            return cancelRequest(q)
+        }
+        return when {
+            path == "/v1/recovery/config" && r.method == "GET" -> resp(200, configViewJson(caller.id))
+            path == "/v1/recovery/config" && r.method == "PUT" -> putRecoveryConfig(r, caller, device)
+            path == "/v1/recovery/config" && r.method == "DELETE" -> {
+                removeRecoveryConfig(caller.id)
+                resp(200, configViewJson(caller.id))
+            }
+            path == "/v1/recovery/requests" && r.method == "POST" -> startRecovery(r, caller, device)
+            path == "/v1/recovery/status" && r.method == "GET" -> {
+                val all = recoveryRequests.values
+                val recent = all.filter { it.requestedAt > now - RECENT_SECONDS }
+                val undo = recoveryUndos[caller.id]?.let { u ->
+                    "{\"request_id\":\"${u.requestId}\",\"completed_at\":${u.completedAt},\"expires_at\":${u.completedAt + RecoveryRequestState.UNDO_WINDOW_SECONDS}," +
+                        "\"kdf_salt\":\"${u.kdfSalt}\",\"kdf_params\":{\"alg\":\"${KdfParams.WIRE_ALG}\",\"opslimit\":${u.kdfOps},\"memlimit\":${u.kdfMem}}}"
+                }
+                resp(
+                    200,
+                    "{\"now\":$now,\"incoming\":[${recent.filter { it.memberId == caller.id }.joinToString(",") { requestJson(it) }}]," +
+                        "\"approved\":[${recent.filter { it.approverId == caller.id }.joinToString(",") { requestJson(it) }}]," +
+                        "\"family\":[${all.filter { inProgress(it) }.joinToString(",") {
+                            "{\"member_id\":\"${it.memberId}\",\"requested_at\":${it.requestedAt},\"available_at\":${it.requestedAt + RecoveryRequestState.WAIT_SECONDS}}"
+                        }}],\"undo\":${undo ?: "null"}}",
+                )
+            }
+            path == "/v1/recovery/undo" && r.method == "POST" -> undoRecovery(r, caller, device)
+            else -> err(404, "not_found")
+        }
+    }
+
+    /** 設定を消す(待機中の要求は失効する)。 */
+    private fun removeRecoveryConfig(memberId: String) {
+        recoveryConfigs.remove(memberId)
+        for (q in recoveryRequests.values.filter { it.memberId == memberId && inProgress(it) }) endRequest(q, RecoveryRequestState.EXPIRED)
+    }
+
+    private fun putRecoveryConfig(r: HttpRequestData, caller: Member, device: Device): HttpResponseData {
+        val o = body(r)
+        val version = o["version"] as? Long ?: return err(400, "bad_request")
+        val approverId = o.strOrNull("approver_member_id") ?: return err(400, "bad_request")
+        val shareSrv = sized(o.strOrNull("share_srv"), 32)
+        val approverShare = o.strOrNull("approver_share")
+        val familyWrap = o.strOrNull("family_wrap")
+        val authPk = o.strOrNull("family_auth_pk")
+        val wrapSize = if (caller.role == "admin") 104 else 72
+        if (version < 1 || approverId == caller.id || shareSrv == null || sized(approverShare, FamilyShares.APPROVER_SIZE) == null ||
+            sized(familyWrap, wrapSize) == null || sized(authPk, 32) == null
+        ) return err(400, "bad_request")
+        val msg = SignedMessages.familyRecoveryConfig(caller.id, device.id, version, approverId, o.str("share_srv"), approverShare!!, familyWrap!!, authPk!!)
+        if (!verifies(o.strOrNull("current_auth_sig"), msg, caller.accountAuthPk)) return err(403, "current_auth_invalid")
+        val approver = members[approverId] ?: return err(404, "not_found")
+        val current = recoveryConfigVersions[caller.id] ?: 0
+        if (version <= current) return err(409, "recovery_config_version_conflict", ",\"version\":$current")
+        if (approver.status != "active") return err(409, "member_not_active")
+        if (!inRoster(caller.id, approverId)) return err(409, "not_in_roster")
+        removeRecoveryConfig(caller.id)
+        val c = RecoveryConfig(approverId, version, shareSrv, approverShare, familyWrap, authPk, now)
+        recoveryConfigs[caller.id] = c
+        recoveryConfigVersions[caller.id] = version
+        return resp(200, configJson(caller.id, c))
+    }
+
+    private fun startRecovery(r: HttpRequestData, caller: Member, device: Device): HttpResponseData {
+        val o = body(r)
+        val id = o.strOrNull("id")
+        val memberId = o.strOrNull("member_id")
+        val epk = sized(o.strOrNull("ephemeral_pk"), 32)
+        if (id == null || !gkx.domain.isCanonicalUuid(id) || memberId == null || epk == null ||
+            sized(o.strOrNull("handoff_share"), FamilyShares.HANDOFF_SIZE) == null || epk.all { it == 0.toByte() }
+        ) return err(400, "bad_request")
+        val config = recoveryConfigs[memberId]
+        if (config == null || config.approverId != caller.id) return err(403, RecoveryRequestRule.NOT_APPROVER)
+        if (!inRoster(memberId, caller.id)) return err(409, "not_in_roster")
+        if (id in recoveryRequests) return err(409, "already_exists")
+        for (q in recoveryRequests.values.filter { it.memberId == memberId }) {
+            val out = RecoveryRequestRule.apply(q.state, q.requestedAt, now, RecoveryRequestAction.START)
+            if (!out.allowed) return err(if (out.error == RecoveryRequestRule.NOT_APPROVER) 403 else 409, out.error!!)
+        }
+        recoveryRequests[id] = RecoveryRequest(id, memberId, caller.id, o.str("ephemeral_pk"), o.str("handoff_share"), device.id, now)
+        return resp(201, requestJson(recoveryRequests.getValue(id)))
+    }
+
+    private fun cancelRequest(q: RecoveryRequest): HttpResponseData {
+        val out = RecoveryRequestRule.apply(q.state, q.requestedAt, now, RecoveryRequestAction.CANCEL)
+        if (!out.allowed) return err(409, out.error!!)
+        if (q.state != RecoveryRequestState.CANCELLED) endRequest(q, RecoveryRequestState.CANCELLED)
+        return resp(200, requestJson(q))
+    }
+
+    private fun recoveryCollect(id: String): HttpResponseData {
+        sweepRecovery()
+        val unavailable = err(404, RecoveryRequestRule.NOT_AVAILABLE)
+        val q = recoveryRequests[id] ?: return unavailable
+        val config = recoveryConfigs[q.memberId] ?: return unavailable
+        val member = members[q.memberId]?.takeIf { it.status == "active" } ?: return unavailable
+        val out = RecoveryRequestRule.apply(q.state, q.requestedAt, now, RecoveryRequestAction.COLLECT)
+        if (!out.allowed) return unavailable
+        val epk = sized(q.ephemeralPk, 32) ?: return unavailable
+        val seal = FamilyShares.sealServerShare(config.shareSrv, member.id, q.id, epk)
+        q.state = out.nextState
+        q.updatedAt = now
+        if (q.collectedAt == null) q.collectedAt = now
+        return resp(
+            200,
+            "{\"member_id\":\"${q.memberId}\",\"approver_member_id\":\"${q.approverId}\",\"approver_personal_pk\":\"${members.getValue(q.approverId).personalPk}\"," +
+                "\"ephemeral_pk\":\"${q.ephemeralPk}\",\"server_share\":\"${b64(seal)}\",\"handoff_share\":\"${q.handoffShare}\"," +
+                "\"family_wrap\":\"${config.familyWrap}\",\"roster\":${rosterJson ?: "null"}}",
+        )
+    }
+
+    private fun recoveryComplete(id: String, r: HttpRequestData): HttpResponseData {
+        sweepRecovery()
+        val bad = err(401, RecoveryRequestRule.BAD_SIGNATURE)
+        val o = body(r)
+        val dev = o["device"].obj("device")
+        val cred = o["credentials"].obj("credentials")
+        val rec = o["recovery"].obj("recovery")
+        val kp = cred["kdf_params"].obj("kdf_params")
+        val q = recoveryRequests[id] ?: return bad
+        if (o.strOrNull("member_id") != q.memberId) return bad
+        val config = recoveryConfigs[q.memberId] ?: return bad
+        val member = members.getValue(q.memberId)
+        if (!RecoveryRequestRule.apply(q.state, q.requestedAt, now, RecoveryRequestAction.COMPLETE).allowed) return bad
+        val credCanonical = SignedMessages.credentialsCanonical(
+            cred.str("kdf_salt"), KdfParams(kp.long("opslimit").toULong(), kp.long("memlimit")), cred.str("account_auth_pk"),
+            cred.str("e_wrap_personal_sk"), cred.strOrNull("admin_sign_wrap"),
+        )
+        val recCanonical = SignedMessages.recoveryCanonical(rec.str("recovery_wrap"), rec.str("recovery_auth_pk"))
+        val msg = SignedMessages.familyRecoveryComplete(q.memberId, q.id, dev.str("id"), dev.str("sign_pk"), credCanonical, recCanonical)
+        if (!verifies(o.strOrNull("signature"), msg, config.familyAuthPk)) return bad
+        if (member.status == "disabled") return err(403, "member_disabled")
+        if (dev.str("id") in devices) return err(409, "already_exists")
+        recoveryUndos[member.id] = RecoveryUndo(q.id, member.id, now, member.accountAuthPk, member.eWrap, member.adminSignWrap, member.kdfSalt, member.kdfOps, member.kdfMem)
+        member.accountAuthPk = cred.str("account_auth_pk")
+        member.eWrap = cred.str("e_wrap_personal_sk")
+        member.adminSignWrap = cred.strOrNull("admin_sign_wrap")
+        member.kdfSalt = cred.str("kdf_salt")
+        member.kdfOps = kp.long("opslimit")
+        member.kdfMem = kp.long("memlimit")
+        devices[dev.str("id")] = Device(dev.str("id"), member.id, dev.str("name"), now)
+        q.state = RecoveryRequestState.COMPLETED
+        q.updatedAt = now
+        member.familyRecoveredAt = now
+        member.familyRecoveryUndoneAt = null
+        recoveryConfigs.remove(member.id)
+        return resp(200, "{\"device_id\":\"${dev.str("id")}\",\"member\":${memberJson(member)}}")
+    }
+
+    private fun undoRecovery(r: HttpRequestData, caller: Member, device: Device): HttpResponseData {
+        val o = body(r)
+        val unavailable = err(404, "recovery_undo_not_available")
+        val u = recoveryUndos[caller.id] ?: return unavailable
+        // 復旧の時か後に登録された端末からは取り消せない
+        if (o.strOrNull("request_id") != u.requestId || device.createdAt >= u.completedAt) return unavailable
+        if (!verifies(o.strOrNull("old_auth_sig"), SignedMessages.familyRecoveryUndo(caller.id, u.requestId, device.id), u.accountAuthPk)) {
+            return err(403, "current_auth_invalid")
+        }
+        caller.accountAuthPk = u.accountAuthPk
+        caller.eWrap = u.eWrap
+        caller.adminSignWrap = u.adminSignWrap
+        caller.kdfSalt = u.kdfSalt
+        caller.kdfOps = u.kdfOps
+        caller.kdfMem = u.kdfMem
+        val revoked = devices.values.filter { it.memberId == caller.id && it.status == "active" && it.createdAt >= u.completedAt }
+        revoked.forEach { revokeDevice(it) }
+        removeRecoveryConfig(caller.id)
+        recoveryUndos.remove(caller.id)
+        caller.familyRecoveryUndoneAt = now
+        return resp(200, "{\"member\":${memberJson(caller)},\"revoked_device_ids\":[${revoked.joinToString(",") { "\"${it.id}\"" }}]}")
     }
 
     // ---- 管理 ----
@@ -600,7 +924,7 @@ class LoopbackServer(
                 d.status == "active" && d.memberId == caller.id &&
                     devices.values.count { it.memberId == caller.id && it.status == "active" } == 1 -> err(403, "last_active_device")
                 else -> {
-                    d.status = "revoked"
+                    revokeDevice(d)
                     resp(200, deviceJson(d))
                 }
             }
@@ -618,6 +942,13 @@ class LoopbackServer(
         private val VAULT_MEMBER_PATH = Regex("^/v1/vaults/([^/]+)/members/([^/]+)$")
         private val ROTATE_PATH = Regex("^/v1/vaults/([^/]+)/rotate$")
         private val OWNER_PATH = Regex("^/v1/admin/vaults/([^/]+)/owner$")
+        private val RECOVERY_REQUEST_PATH = Regex("^/v1/recovery/requests/([^/]+)/(cancel|collect|complete)$")
+
+        /** 無効化された端末が要求を見張れるのは、無効化が要求の開始の 30 日前より後のとき。 */
+        private const val REVOKED_WATCH_SECONDS = 30L * 24 * 3600
+
+        /** `status` の `incoming` / `approved` に入れる期間(直近 30 日)。 */
+        private const val RECENT_SECONDS = 30L * 24 * 3600
 
         /** 受ける規約バージョン(現行と一つ前)。 */
         private const val PROTO = 2

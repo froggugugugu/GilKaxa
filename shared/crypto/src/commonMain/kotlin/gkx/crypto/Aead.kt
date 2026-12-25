@@ -31,6 +31,7 @@ object Aad {
     private val EWRAP_PREFIX = "GKX-EWRAP-v1".encodeToByteArray()
     private val ADMINSIGN_PREFIX = "GKX-ADMINSIGN-v1".encodeToByteArray()
     private val RECOVERY_PREFIX = "GKX-RECOVERY-v1".encodeToByteArray()
+    private val FAMILY_PREFIX = "GKX-FAMILY-v1".encodeToByteArray()
 
     // ID は正規形の UUID(小文字 16 進・8-4-4-4-12)だけを受ける。大文字などの別表記を同じ ID として受けると
     // AD が単射でなくなる。暗号化の経路は例外(xxx)、復号の経路は null(xxxOrNull)で扱う。
@@ -49,6 +50,11 @@ object Aad {
     fun recovery(accountId: String): ByteArray = requireNotNull(recoveryOrNull(accountId)) { "accountId が正規形の UUID でない" }
 
     fun recoveryOrNull(accountId: String): ByteArray? = prefixed(RECOVERY_PREFIX, accountId)
+
+    /** `"GKX-FAMILY-v1" ‖ accountId(ASCII)`(family_wrap。ADR-004 改訂)。正規形でない ID は [IllegalArgumentException]。 */
+    fun family(accountId: String): ByteArray = requireNotNull(familyOrNull(accountId)) { "accountId が正規形の UUID でない" }
+
+    fun familyOrNull(accountId: String): ByteArray? = prefixed(FAMILY_PREFIX, accountId)
 
     private fun prefixed(prefix: ByteArray, accountId: String): ByteArray? =
         if (Uuid.isCanonical(accountId)) prefix + accountId.encodeToByteArray() else null

@@ -277,21 +277,7 @@ class ApiClient(
         return if (role in VAULT_ROLES || info.removed) info else null
     }
 
-    private fun parseRoster(o: Map<String, Any?>): gkx.domain.Roster {
-        val sig = o.bytes("sig")
-        if (sig.size != 64) throw JsonException("sig: 64 バイトが必要")
-        val version = o.long("version")
-        if (version < 1) throw JsonException("version は 1 以上")
-        val members = o["members"].list("members").map { x ->
-            val m = x.obj("member")
-            val pk = m.bytes("personal_pk")
-            if (pk.size != 32) throw JsonException("personal_pk: 32 バイトが必要")
-            // 未知の状態の人が居る名簿は、署名対象を組み立て直せない(検証できない)ので形の違反として扱う
-            val status = gkx.domain.RosterStatus.fromWire(m.str("status")) ?: throw JsonException("status: 未知の値")
-            gkx.domain.RosterMember(m.uuid("member_id"), pk, m.str("display_name"), status)
-        }
-        return gkx.domain.Roster(version, members, sig)
-    }
+    private fun parseRoster(o: Map<String, Any?>): gkx.domain.Roster = o.toRoster()
 
     private fun parsePutResult(o: Map<String, Any?>): PutResult {
         val r = PutResult(o.long("version"), o.long("seq"), o.long("created_at"))
@@ -366,4 +352,24 @@ class ApiClient(
         val MEMBER_STATUSES = setOf("pending", "active", "disabled")
         const val CODE_STALE_KEY_GENERATION = "stale_key_generation"
     }
+}
+
+/**
+ * 名簿(契約の `Roster`)の JSON を読む。形の検査だけを行い、署名は検証しない(検証は `Roster.verify`)。形が違えば [JsonException]。
+ * `GET /v1/members` と、家族リカバリーの `collect` の応答が使う。
+ */
+fun Map<String, Any?>.toRoster(): gkx.domain.Roster {
+    val sig = bytes("sig")
+    if (sig.size != 64) throw JsonException("sig: 64 バイトが必要")
+    val version = long("version")
+    if (version < 1) throw JsonException("version は 1 以上")
+    val members = this["members"].list("members").map { x ->
+        val m = x.obj("member")
+        val pk = m.bytes("personal_pk")
+        if (pk.size != 32) throw JsonException("personal_pk: 32 バイトが必要")
+        // 未知の状態の人が居る名簿は、署名対象を組み立て直せない(検証できない)ので形の違反として扱う
+        val status = gkx.domain.RosterStatus.fromWire(m.str("status")) ?: throw JsonException("status: 未知の値")
+        gkx.domain.RosterMember(m.uuid("member_id"), pk, m.str("display_name"), status)
+    }
+    return gkx.domain.Roster(version, members, sig)
 }

@@ -93,6 +93,67 @@ object SignedMessages {
             Hashes.sha256Hex((credentialsCanonical ?: "").encodeToByteArray()) + "\n" +
             Hashes.sha256Hex((recoveryCanonical ?: "").encodeToByteArray())).encodeToByteArray()
 
+    // ---- 家族リカバリー(ADR-004 改訂。ベクタ `family_recovery_complete`)。ID は正規形の UUID だけ(区切りの LF を混ぜさせない) ----
+
+    /**
+     * `PUT /v1/recovery/config` の `current_auth_sig` の対象: `"GKX-FRCONFIG-v1"`・member_id・端末 ID・版(10 進)・approver_member_id・
+     * `sha256hex(share_srv ‖ LF ‖ approver_share ‖ LF ‖ family_wrap ‖ LF ‖ family_auth_pk)` を LF でつなぐ(4 つは本文に入れた Base64 の文字列のまま)。
+     */
+    fun familyRecoveryConfig(
+        memberId: String,
+        deviceId: String,
+        version: Long,
+        approverMemberId: String,
+        shareSrvB64: String,
+        approverShareB64: String,
+        familyWrapB64: String,
+        familyAuthPkB64: String,
+    ): ByteArray {
+        requireUuids(memberId, deviceId, approverMemberId)
+        require(version >= 1) { "設定の版は 1 以上" }
+        val content = Hashes.sha256Hex("$shareSrvB64\n$approverShareB64\n$familyWrapB64\n$familyAuthPkB64".encodeToByteArray())
+        return "GKX-FRCONFIG-v1\n$memberId\n$deviceId\n$version\n$approverMemberId\n$content".encodeToByteArray()
+    }
+
+    /**
+     * 完了(`complete`)の署名対象: `"GKX-FRCOMPLETE-v1"`・member_id・request_id・device_id・device_sign_pk の Base64・
+     * sha256hex(資格情報の canonical)・sha256hex(復旧コードの canonical)を LF でつなぐ。署名鍵は `K_fr_auth`([FamilyRecovery.deriveKeys])。
+     */
+    fun familyRecoveryComplete(
+        memberId: String,
+        requestId: String,
+        deviceId: String,
+        deviceSignPkB64: String,
+        credentialsCanonical: String,
+        recoveryCanonical: String,
+    ): ByteArray {
+        requireUuids(memberId, requestId, deviceId)
+        return ("GKX-FRCOMPLETE-v1\n$memberId\n$requestId\n$deviceId\n$deviceSignPkB64\n" +
+            Hashes.sha256Hex(credentialsCanonical.encodeToByteArray()) + "\n" +
+            Hashes.sha256Hex(recoveryCanonical.encodeToByteArray())).encodeToByteArray()
+    }
+
+    /** 取り消し(`undo`)の `old_auth_sig` の対象: `"GKX-FRUNDO-v1"`・member_id・request_id・端末 ID を LF でつなぐ。署名鍵は復旧の前の account_auth 鍵。 */
+    fun familyRecoveryUndo(memberId: String, requestId: String, deviceId: String): ByteArray {
+        requireUuids(memberId, requestId, deviceId)
+        return "GKX-FRUNDO-v1\n$memberId\n$requestId\n$deviceId".encodeToByteArray()
+    }
+
+    /**
+     * 照合の文字列のもと: `SHA-256("GKX-FRVERIFY-v1\n" ‖ server_id ‖ "\n" ‖ member_id ‖ "\n" ‖ request_id ‖ "\n" ‖ 一時公開鍵(32 バイトの生値))`。
+     * 先頭 10 バイトを 256 語の表で引くのは呼び出し側(語の表は公開鍵の指紋と同じ)。
+     */
+    fun familyRecoveryVerifyDigest(serverId: String, memberId: String, requestId: String, ephemeralPk: ByteArray): ByteArray {
+        require(RestoreIds.isCanonical(serverId)) { "server_id が正規形でない" }
+        requireUuids(memberId, requestId)
+        require(ephemeralPk.size == 32) { "一時公開鍵は 32 バイト" }
+        return Hashes.sha256("GKX-FRVERIFY-v1\n$serverId\n$memberId\n$requestId\n".encodeToByteArray() + ephemeralPk)
+    }
+
+    private fun requireUuids(vararg ids: String) {
+        for (id in ids) require(Uuid.isCanonical(id)) { "ID が正規形の UUID でない" }
+    }
+
     /**
      * 復元の宣言の署名対象(ARCH 付録 B.3a。ベクタ `restore_declaration`):
      * `"GKX-RESTORE-v1\n" ‖ server_id ‖ "\n" ‖ restore_id ‖ "\n" ‖ base_restore_id ‖ "\n" ‖ head_seq ‖ "\n" ‖ declared_at`

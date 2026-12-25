@@ -11,7 +11,7 @@ val nativeOut = layout.projectDirectory.dir("native/out")
 
 // protocol/vectors の JSON を commonTest の Kotlin 定数へ変換する(iOS テストはリソースを読めないため)。
 // 正は JSON(手で編集しない。README の再生成手順に従う)。
-val vectorNames = listOf("e_wrap", "admin_sign_wrap", "item_aead", "seal", "request_signature", "enroll_signature", "recovery_wrap", "recover_signature", "credentials_change", "restore_declaration", "totp", "passkey", "vault_key_wrap_v2", "member_roster", "key_rotation")
+val vectorNames = listOf("e_wrap", "admin_sign_wrap", "item_aead", "seal", "request_signature", "enroll_signature", "recovery_wrap", "recover_signature", "credentials_change", "restore_declaration", "totp", "passkey", "vault_key_wrap_v2", "member_roster", "key_rotation", "family_recovery_wrap", "family_recovery_share", "family_recovery_complete")
 val generateVectorSources = tasks.register("generateVectorSources") {
     val srcDir = rootProject.layout.projectDirectory.dir("protocol/vectors")
     val outDir = layout.buildDirectory.dir("generated/vectors/commonTest/kotlin")
