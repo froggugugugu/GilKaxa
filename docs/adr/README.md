@@ -11,7 +11,7 @@
 | ADR-005 | [TOTP の HMAC-SHA1 とパスキーの ES256 は OS 標準 API を使う](ADR_005_os-crypto.md) | Accepted(TOTP は実装済み。パスキーは M2 で実装) |
 | ADR-006 | [API は JSON + base64 で表現する](ADR_006_api-json.md) | Accepted |
 | ADR-007 | [サーバーは Tailscale のサイドカーでだけ公開し、TLS は自己署名 + SPKI 固定にする](ADR_007_server-exposure.md) | Accepted(S-6 で iPhone から到達を確認) |
-| ADR-008 | [同期の競合はサーバー採番の版とベース版の比較で判定する](ADR_008_sync-conflict.md) | Accepted(2026-12-25 改訂: 409 は両方を残して利用者が選ぶ。削除が絡む 2 点は【仮定】人間の確認待ち) |
+| ADR-008 | [同期の競合はサーバー採番の版とベース版の比較で判定する](ADR_008_sync-conflict.md) | Accepted(2026-12-25 改訂: 409 は両方を残して利用者が選ぶ。削除が絡む 2 点も同日の人間の決定で確定) |
 | ADR-009 | [サーバーの DB は SQLite(WAL)と modernc.org/sqlite にする](ADR_009_server-db.md) | Accepted(S-5 で確定) |
 | ADR-010 | [バックアップは age の公開鍵宛てに暗号化する](ADR_010_backup-age.md) | Accepted |
 | ADR-011 | [メンバーの公開鍵は管理者の署名で信頼し、管理者は 1 家庭 1 人にする](ADR_011_member-trust.md) | Accepted(人間承認 A-01、2026-11-28) |

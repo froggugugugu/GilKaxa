@@ -45,7 +45,7 @@
 - 逆行の判定は `seq` を基準にする。版番号と `seq` の両方を見る(`protocol/vectors/rollback_detection.json`)。
 - 判定順は 権限(403)→ 存在(404)→ `base_version`(409)→ 鍵の世代(409 `stale_key_generation`)(`server/internal/service/item.go` と `shared/domain` の `VersionLedger` で同じ)。
 - 409(`base_version` の不一致)に当たった未送信の編集は、アプリの組み立てでは後勝ちで上書きせず、衝突の写し(別のアイテム。暗号文の中の `conflict_of` が元のアイテムの ID)として送り、利用者が `ItemRepository.resolveConflict` で選ぶ(ADR-008 改訂。`SyncEngine` の既定は後勝ちのままで、`AppRuntime` だけが `KeepBothOnConflict` と `ItemConflictCopier` を渡す)。
-- 削除が絡む 409 は黙って通さず「送れなかった変更」に回す: 最新が削除(tombstone)のアイテムに当たった変更は復活させない(理由 `deleted_on_server`。土台 0 の新規作成は 2026-12-25 の人間の決定。土台ありの編集は両方保持の組み立てだけで、【仮定】人間の確認待ち)。自分の削除が相手の編集に当たったら削除を通さない(理由 `edited_on_server`。【仮定】人間の確認待ち)。利用者が再送を選ぶと、最新の次の版として送る(ADR-008)。
+- 削除が絡む 409 は黙って通さず「送れなかった変更」に回す: 最新が削除(tombstone)のアイテムに当たった変更は復活させない(理由 `deleted_on_server`。土台ありの編集は両方保持の組み立てだけ)。自分の削除が相手の編集に当たったら削除を通さない(理由 `edited_on_server`)。利用者が再送を選ぶと、最新の次の版として送る(どれも 2026-12-25 の人間の決定。ADR-008)。
 - サーバーで時刻から状態が決まる読み取り(家族リカバリーの「受け取れる」・失効・取り消しの期限)は、store の注入時計 `store.Queries.Now()` を使う(`time.Now` を直接呼ばない)。
 - 時刻は Unix 秒の整数で持つ。
 
