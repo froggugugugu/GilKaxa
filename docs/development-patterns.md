@@ -166,6 +166,9 @@
 | 自分のコミットに、ほかの人の変更が紛れる(またはその逆) | 索引に載せた変更(`git mv` / `git add`)は、次に誰がコミットしても入る(同じ作業ツリーを複数のエージェントが使う) | コミットの前に `git diff --cached --stat` を見る |
 | シミュレータが見つからず `make ios-test` が始まらない | 新しい iOS のランタイムが入ると、`name=` の宛先は OS:latest を探して見つからない | 宛先は ID で指定する(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`) |
 | Chrome 拡張の入力がページで `ReferenceError` になる | `chrome.scripting.executeScript` は関数の本文だけを送る | `apps/extensions/chrome/fill.js` の関数は、外の名前(import・ファイルの上の定数)を参照しない |
+| Mac の無人のテストで、キットの PDF を書くところが 513(書き込みの権限が無い)で落ちることがある | `KitDocument.writePDF` は `.completeFileProtection`(ロック中は読めない保護)を付けて書く。Mac の画面がロックされているあいだは作れない(推測) | Mac のテストは保護なしで一時ファイルに書く(`MacOnboardingTests`)。本体の書き方は変えない |
+| Mac の画面の取得(スクリーンショット)に、ほかのウインドウや画面全体が写る | 画面全体や範囲の指定で撮っている | ウインドウ ID を指定して撮る(`screencapture -l <ウインドウ ID>`) |
+| QR の読み取りが、中身が空の QR で「読めた」として先へ進む | OS(CoreImage)は空の文字列の QR も検出して返す | 読み取り側で、空の文字列は「読めなかった」に倒す(`QRFileReader` の `nonEmpty`) |
 | Chrome 拡張の zip にファイルが入っていない | zip に入れるファイルは一覧で決めている | `apps/extensions/chrome/scripts/package.sh` の一覧に足す |
 
 ## 9. shared の規約

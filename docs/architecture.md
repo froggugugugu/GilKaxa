@@ -15,7 +15,7 @@
 - ログは `ops.NewLogger`(JSON)で出す。許可リスト(`server/internal/ops/logging.go` の `logAllowedKeys`)に無い属性は値を `[REDACTED]` に伏せる。新しい属性は許可リストに足す。
 - **共通部**: 組み立ての入口は `shared/app/.../gkx/app/wiring`。`AppFactory` が起動(libsodium → ローカル DB → 導入済みの判定。失敗は `LaunchException`)を行い `AppRuntime` を返す。`AppRuntime` は `AppState`(`NotEnrolled` / `Locked` / `Unlocked` / `Closed`)を持ち、解錠すると `UnlockedVault`(アイテム・同期・管理系のユースケースの束)になる。Swift にはここだけを公開する。
 - **iOS**: `apps/ios/GilKaxa/App/GilKaxaApp.swift` から `DI/AppContainer.swift` が `AppFactory` を呼ぶ。
-- **Mac**(作りかけ): ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj`。ADR-021)。共通部は同じ `GkxApp` を macOS(arm64)向けに取り込む。入口は iOS と同じ `GilKaxaApp`。`GilKaxaMac` は `apps/ios/GilKaxa/` と `apps/ios/Shared/` を、`GilKaxaMacTests` は `apps/ios/Tests/` と `apps/ios/MacTests/` を取り込む。OS の差は `GilKaxa/Theme/PlatformCompat.swift` と、ファイル単位の `#if os(...)` に寄せる(pbxproj の除外で分けない)。
+- **Mac**(作りかけ): ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj`。ADR-021)。共通部は同じ `GkxApp` を macOS(arm64)向けに取り込む。入口は iOS と同じ `GilKaxaApp`。`GilKaxaMac` は `apps/ios/GilKaxa/` と `apps/ios/Shared/` を、`GilKaxaMacTests` は `apps/ios/Tests/` と `apps/ios/MacTests/` を取り込む。OS の差は `GilKaxa/Theme/PlatformCompat.swift` と、ファイル単位の `#if os(...)` に寄せる(pbxproj の除外で分けない)。Mac だけのソースは `apps/ios/Mac/`: 本体は 3 ペイン(`ThreePaneView`。左 = 区分、中央 = 一覧か管理、右 = 詳細。一覧・詳細・管理・同期の画面は iOS と同じものを並べるだけで、並べ方の決まりは純粋な関数 `ThreePane` に置く)、導入の QR の読み取り(`MacQRScannerView` / `QRFileReader`)、キットの印刷と PDF の保存(`MacKitExport.swift`)。ロックのきっかけは `GilKaxa/Security/MacLockMonitor.swift`(ADR-022 (d))。
 - **Chrome 拡張**: `apps/extensions/chrome/service_worker.js`(MV3)。Mac アプリとネイティブメッセージングで話し、保管庫の中身を持たない(ADR-024・025)。
 
 ## ディレクトリ構成
@@ -43,6 +43,7 @@ shared/
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
 apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Sync / Admin / Security)。Tests/ と UITests/ を持つ
+├── Mac/                   # Mac だけのソース(3 ペイン・QR の読み取り・キットの印刷と PDF の保存)
 ├── MacTests/              # Mac 固有のテスト(ターゲット GilKaxaMacTests。Tests/ も同じターゲットに入る)
 apps/extensions/chrome/    # Chrome 拡張(MV3)。test/ と scripts/package.sh
 protocol/                  # openapi.yaml、vectors/(契約の一次情報)、native-messaging/(拡張と Mac アプリの電文の契約)
