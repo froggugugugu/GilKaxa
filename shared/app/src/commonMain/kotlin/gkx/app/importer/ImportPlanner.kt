@@ -5,6 +5,8 @@ import gkx.domain.CardNumber
 import gkx.domain.CreditCardItem
 import gkx.domain.ItemContent
 import gkx.domain.ItemSchema
+import gkx.domain.withConflictOf
+import gkx.domain.withTags
 import gkx.domain.LoginItem
 import gkx.domain.SecureNoteItem
 import gkx.domain.TotpUri
@@ -311,7 +313,7 @@ object ImportPlanner {
     }
 
     /** 内容がすべて同じものをまとめるキー(直列化した保存値。決定論的)。サイトとユーザー名のキーとは接頭辞で分ける。 */
-    private fun exactKey(content: ItemContent): String = "=" + ItemSchema.encode(content).decodeToString()
+    private fun exactKey(content: ItemContent): String = "=" + ItemSchema.encode(content.withTags(emptyList()).withConflictOf(null)).decodeToString() // 分類(タグ・衝突の印)は内容の同一に数えない
 
     /** まとめるキー(ログインで、ホストとユーザー名の両方があるときだけ)。 */
     private fun dedupeKey(content: ItemContent): String? {

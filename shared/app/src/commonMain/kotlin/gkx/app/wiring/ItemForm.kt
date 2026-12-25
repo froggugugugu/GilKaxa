@@ -8,6 +8,8 @@ import gkx.domain.DisplayField
 import gkx.domain.ItemContent
 import gkx.domain.ItemDisplay
 import gkx.domain.ItemSchema
+import gkx.domain.TagPath
+import gkx.domain.withTags
 import gkx.domain.LoginItem
 import gkx.domain.PasskeyItem
 import gkx.domain.SecureNoteItem
@@ -55,7 +57,7 @@ class ItemFormField(val field: String, val text: String, val isSecret: Boolean) 
  * `ItemContent` へは null として写す(往復すると `url = ""` と `url = null` の区別は消える)。
  * `toString` は中身を出さない(ログ混入の防止。ARCH §12.2)。
  */
-class ItemForm(
+class ItemForm private constructor(
     val kind: ItemFormKind,
     val name: String,
     val username: String,
@@ -72,7 +74,33 @@ class ItemForm(
     val cardHolder: String,
     /** カードのセキュリティコード。空文字は「無し」。 */
     val cardCode: String,
+    /** 階層タグ(FR-026。例 `銀行/メイン`)。保存のとき `TagPath` の正規形・重複なし・昇順にそろう。 */
+    val tags: List<String>,
+    /**
+     * タグを指定していない形(タグの引数が無い初期化子で作った)。この形での更新は、保存済みのタグを変えない
+     * (タグを運ばない画面から編集しても消えない)。新規作成ではタグなし。
+     */
+    internal val tagsUnspecified: Boolean,
 ) {
+    /** すべての項目とタグを持つ形。 */
+    constructor(
+        kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String, totp: String,
+        cardNumber: String, cardExpiry: String, cardHolder: String, cardCode: String, tags: List<String>,
+    ) : this(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode, tags, false)
+
+    /** タグを指定しない形(更新では保存済みのタグを保つ)。 */
+    constructor(
+        kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String, totp: String,
+        cardNumber: String, cardExpiry: String, cardHolder: String, cardCode: String,
+    ) : this(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode, emptyList(), true)
+
+    /** タグだけを替えた写し(タグを指定した形になる)。 */
+    fun withTags(tags: List<String>): ItemForm =
+        ItemForm(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode, tags, false)
+
+    /** 入力されたタグのうち、保存できないもの(長すぎる・制御文字)。空なら問題なし。空白だけ・`/` だけの入力は黙って捨てる。 */
+    fun invalidTags(): List<String> = tags.filter { t -> TagPath.normalize(t)?.let { !TagPath.isStored(it) } ?: false }
+
     /** ワンタイムコードの設定を持たない形(Kotlin/Native は既定引数を Swift に出さないので別に置く)。 */
     constructor(kind: ItemFormKind, name: String, username: String, password: String, url: String, notes: String, body: String) :
         this(kind, name, username, password, url, notes, body, "")
@@ -82,7 +110,9 @@ class ItemForm(
         this(kind, name, username, password, url, notes, body, totp, "", "", "", "")
 
     /** `ItemContent` へ写す(検証はしない)。 */
-    internal fun toContent(): ItemContent = when (kind) {
+    internal fun toContent(): ItemContent = untagged().withTags(tags)
+
+    private fun untagged(): ItemContent = when (kind) {
         // ワンタイムコードの設定は URI にそろえる(秘密のキーだけの入力も受ける)。読めない入力はそのまま渡し、検証で違反にする
         ItemFormKind.LOGIN -> LoginItem(
             name, username, password, url.ifEmpty { null }, notes.ifEmpty { null },
@@ -128,10 +158,11 @@ class ItemForm(
     override fun equals(other: Any?): Boolean =
         other is ItemForm && kind == other.kind && name == other.name && username == other.username && password == other.password &&
             url == other.url && notes == other.notes && body == other.body && totp == other.totp &&
-            cardNumber == other.cardNumber && cardExpiry == other.cardExpiry && cardHolder == other.cardHolder && cardCode == other.cardCode
+            cardNumber == other.cardNumber && cardExpiry == other.cardExpiry && cardHolder == other.cardHolder && cardCode == other.cardCode &&
+            tags == other.tags
 
     override fun hashCode(): Int =
-        listOf(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode).hashCode()
+        listOf(kind, name, username, password, url, notes, body, totp, cardNumber, cardExpiry, cardHolder, cardCode, tags).hashCode()
 
     override fun toString(): String = "ItemForm($kind, <redacted>)"
 
@@ -161,7 +192,9 @@ class ItemForm(
         /** 取り込みの計画が取り込むアイテム(計画の順)。確認画面で中身を見せるときに使う。 */
         fun ofPlan(plan: ImportPlan): List<ItemForm> = plan.items.map { of(it.content) }
 
-        internal fun of(content: ItemContent): ItemForm = when (content) {
+        internal fun of(content: ItemContent): ItemForm = untaggedOf(content).withTags(content.tags)
+
+        private fun untaggedOf(content: ItemContent): ItemForm = when (content) {
             is LoginItem -> login(content.name, content.username, content.password, content.url ?: "", content.notes ?: "", content.totp ?: "")
             is SecureNoteItem -> secureNote(content.name, content.body)
             is PasskeyItem -> ItemForm(ItemFormKind.PASSKEY, content.name, content.username, "", content.relyingParty, "", "")

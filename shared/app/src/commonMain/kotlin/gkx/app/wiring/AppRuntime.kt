@@ -49,6 +49,8 @@ import gkx.app.vault.ConflictChoice
 import gkx.app.vault.ItemConflict
 import gkx.app.vault.ItemConflictCopier
 import gkx.app.vault.ItemNotFoundException
+import gkx.app.search.ItemSearchIndex
+import gkx.app.vault.TrashedItem
 import gkx.app.vault.ItemPayloadRebaser
 import gkx.app.vault.ItemRepository
 import gkx.app.vault.ItemView
@@ -321,6 +323,7 @@ class AppRuntime internal constructor(
                     RecoveryKit(record.serverUrl, record.fingerprint, record.serverId, memberId, "", "", record.trustedAdminSignPk.copyOf()).connectQrPayload()
                 }
             },
+            serverUrl = record.serverUrl,
         )
         vault.autoSync = w.autoSync?.let { timing ->
             AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { vault.syncNow().status }
@@ -691,6 +694,8 @@ class UnlockedVault internal constructor(
     private val recovery: FamilyRecoverySetup? = null,
     private val savedSecretKey: () -> String? = { null },
     private val connectQrFor: (String) -> String? = { null },
+    /** 接続先の URL(接続登録 QR の値。秘密ではない)。 */
+    val serverUrl: String = "",
 ) {
     private fun <T> noRecovery(): RecoveryResult<T> = RecoveryResult.Err(RecoveryError.InvalidInput("recovery"))
 
@@ -706,6 +711,12 @@ class UnlockedVault internal constructor(
 
     /** 今の同期の状態(平坦な形)。 */
     val currentSyncStatus: SyncStatusInfo get() = SyncStatusInfo.of(sync.status.value)
+
+    /**
+     * 今の同期の状態に対する、つながらないときの案内(FR-030。「Tailscale を開く」を出すか)。[deviceOnline] は端末の回線の有無
+     * (iOS は `NetworkMonitor`)。
+     */
+    fun connectionHint(deviceOnline: Boolean): ConnectionHint = currentSyncStatus.connectionHint(serverUrl, deviceOnline)
 
     /** 同期の状態の変化をコールバックで受け取る(最初に現在の値が届く)。不要になったら [Watch.cancel]。 */
     fun watchSyncStatus(onChange: (SyncStatusInfo) -> Unit): Watch = sync.status.watch(dispatcher) { onChange(SyncStatusInfo.of(it)) }
@@ -792,8 +803,23 @@ class UnlockedVault internal constructor(
 
     /** 新しい版として保存する。削除済み・存在しなければ [AppError.NotFound]。 */
     fun updateItem(vaultId: String, itemId: String, form: ItemForm): AppResult<Unit> = write(form) {
-        items.update(vaultId, itemId, form.toContent())
+        items.update(vaultId, itemId, form.toContent(), keepTags = form.tagsUnspecified)
     }.afterWrite()
+
+    // ---- 階層タグと検索(FR-026。端末の中だけで行う。サーバーに問い合わせない) ----
+
+    /**
+     * タグだけを付け替える(どの種類でも。パスキーも)。入力は正規形にそろえる(`" 銀行 / メイン"` → `銀行/メイン`)。
+     * いまと同じなら `Ok(false)`。保存できないタグ(長すぎる・多すぎる)は `InvalidItem`。
+     */
+    fun setItemTags(vaultId: String, itemId: String, tags: List<String>): AppResult<Boolean> =
+        guarded { items.setTags(vaultId, itemId, tags) }.afterWrite()
+
+    /**
+     * 検索の索引(いまの一覧から作る。メモリの中だけ)。同期の状態が変わったら作り直す。打鍵ごとの検索は
+     * [ItemSearchIndex.search] を呼ぶ(復号し直さない)。ロック中は空の索引。
+     */
+    fun searchIndex(): ItemSearchIndex = ItemSearchIndex(listItems())
 
     /** 削除する(削除の版を積む。履歴は残る)。 */
     fun deleteItem(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.delete(vaultId, itemId) }.afterWrite()
@@ -886,6 +912,19 @@ class UnlockedVault internal constructor(
         }
         written
     }.also { if (it is AppResult.Ok && it.value > 0) autoSync?.requestSoon() }
+
+    /** ゴミ箱(FR-025): 削除から 30 日以内のアイテム(新しい削除が先頭)。ロック中は空。 */
+    fun trash(): List<TrashedItem> = readOr(emptyList()) { items.trash() }
+
+    /** ゴミ箱のアイテムを元の保管庫へ戻す。ゴミ箱に無ければ `NotFound`、見るだけの保管庫は `ReadOnly`、内容を開けなければ `Unreadable`。 */
+    fun restoreFromTrash(vaultId: String, itemId: String): AppResult<Unit> = guarded { items.restoreFromTrash(vaultId, itemId) }.afterWrite()
+
+    /**
+     * 履歴の版に戻す([itemHistory] の `ItemView.version`)。その版の内容が新しい版になり、あいだの版は履歴に残る。
+     * いまと同じ内容なら何も書かず `Ok(false)`。
+     */
+    fun restoreItemVersion(vaultId: String, itemId: String, version: Long): AppResult<Boolean> =
+        guarded { items.restoreVersion(vaultId, itemId, version) }.afterWrite()
 
     /**
      * 選択を待っている衝突(FR-024): 同じ版からの別々の編集がぶつかり、あとから届いた側の編集が「写し」として残っているもの。

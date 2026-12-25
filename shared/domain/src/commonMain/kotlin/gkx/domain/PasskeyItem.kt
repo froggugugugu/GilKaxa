@@ -21,6 +21,7 @@ class PasskeyItem(
     /** 作成日時(Unix 秒)。分からなければ null。 */
     val createdAt: Long? = null,
     override val conflictOf: String? = null,
+    override val tags: List<String> = emptyList(),
 ) : ItemContent {
     val userHandle: ByteArray = userHandle.copyOf()
     val credentialId: ByteArray = credentialId.copyOf()
@@ -31,7 +32,7 @@ class PasskeyItem(
     override fun equals(other: Any?): Boolean =
         other is PasskeyItem && name == other.name && relyingParty == other.relyingParty && username == other.username &&
             displayName == other.displayName && userHandle.contentEquals(other.userHandle) && credentialId.contentEquals(other.credentialId) &&
-            privateKey.contentEquals(other.privateKey) && createdAt == other.createdAt && conflictOf == other.conflictOf
+            privateKey.contentEquals(other.privateKey) && createdAt == other.createdAt && conflictOf == other.conflictOf && tags == other.tags
 
     override fun hashCode(): Int = listOf(name, relyingParty, username, displayName, credentialId.contentHashCode(), createdAt).hashCode()
 

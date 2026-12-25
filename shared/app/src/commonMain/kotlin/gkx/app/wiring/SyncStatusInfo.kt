@@ -26,6 +26,33 @@ enum class SyncStatusKind {
     FAILED,
 }
 
+/** つながらないときに利用者へ出す案内(FR-030)。 */
+enum class ConnectionHint {
+    NONE,
+
+    /** サーバーが Tailscale の中に居て届かない。「Tailscale を開く」を出す(Tailscale が切れている・入っていない見込み)。 */
+    OPEN_TAILSCALE,
+}
+
+/**
+ * 接続先が Tailscale の名前(`*.ts.net`)かどうか。ホストの末尾だけで決める(大文字小文字は区別しない。末尾の `.` は無視)。
+ * `ts.net` そのもの・`evil-ts.net`・URL として読めない文字列は false。
+ */
+fun isTailscaleServer(serverUrl: String): Boolean {
+    val rest = serverUrl.substringAfter("://", "")
+    if (rest.isEmpty()) return false
+    val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }.substringAfterLast('@')
+    val host = authority.substringBefore(':').trimEnd('.').lowercase()
+    return host.endsWith(".ts.net") && host.length > ".ts.net".length
+}
+
+/**
+ * 通信の失敗(名前を引けない・届かない・時間切れ)に対する案内。サーバーが応答した失敗(4xx・5xx・429)、指紋の不一致、
+ * 端末そのものがオフライン([deviceOnline] = false。iOS は `NetworkMonitor`)のときは出さない(Tailscale を開いても直らない)。
+ */
+fun connectionHintForNetworkFailure(serverUrl: String, deviceOnline: Boolean): ConnectionHint =
+    if (deviceOnline && isTailscaleServer(serverUrl)) ConnectionHint.OPEN_TAILSCALE else ConnectionHint.NONE
+
 /** 「更新が必要」の向き。 */
 enum class UpdateTarget {
     /** 「アプリの更新が必要」(このアプリが古い)。 */
@@ -64,6 +91,14 @@ class SyncStatusInfo(
     override fun hashCode(): Int = listOf(kind, lastSyncedAtMillis, rejected, deferred, rollbackReason, updateTarget, serverProto, minProto, detail).hashCode()
 
     override fun toString(): String = "SyncStatusInfo($kind)"
+
+    /**
+     * 同期がつながらないときの案内(FR-030)。[SyncStatusKind.OFFLINE] のうち通信そのものの失敗(`network_error`)だけが対象で、
+     * サーバーが応答した一時的な失敗(`rate_limited`・`server_error_…`)には出さない。
+     */
+    fun connectionHint(serverUrl: String, deviceOnline: Boolean): ConnectionHint =
+        if (kind == SyncStatusKind.OFFLINE && detail == gkx.sync.SignedCaller.NETWORK_ERROR) connectionHintForNetworkFailure(serverUrl, deviceOnline)
+        else ConnectionHint.NONE
 
     companion object {
         /** サーバーが無効化された端末に返す 401 のコード(`protocol/openapi.yaml`)。 */

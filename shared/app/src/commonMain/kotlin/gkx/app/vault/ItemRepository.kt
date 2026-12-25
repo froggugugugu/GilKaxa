@@ -13,6 +13,7 @@ import gkx.domain.VaultAction
 import gkx.domain.VaultRole
 import gkx.domain.isCanonicalUuid
 import gkx.domain.withConflictOf
+import gkx.domain.withTags
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
 import gkx.storage.LocalDb
@@ -103,6 +104,25 @@ class PreRestoreVersionNotFoundException(id: Long) : NoSuchElementException("印
  */
 class ItemConflict(val vaultId: String, val originalItemId: String, val original: ItemView?, val copies: List<ItemView>)
 
+/**
+ * ゴミ箱の 1 件(FR-025): 最新の版が削除のアイテム。[last] は削除の直前の内容(開けなければ `content` が null。削除の版しか
+ * 端末に無ければ [last] が null で、戻せない)。[deletedAt] は削除の時刻(Unix 秒)、[expiresAt] はゴミ箱から消える時刻
+ * (削除から [ItemRepository.TRASH_RETENTION_SECONDS])。
+ */
+class TrashedItem(
+    val vaultId: String,
+    val itemId: String,
+    val last: ItemView?,
+    val deletedAt: Long,
+    val deletedBy: String,
+    val expiresAt: Long,
+    /** 削除がまだサーバーに届いていない。 */
+    val isPending: Boolean,
+) {
+    /** 「元の保管庫へ戻す」を出せるか。 */
+    val canRestore: Boolean get() = last?.content != null
+}
+
 /** 衝突の選び方。 */
 enum class ConflictChoice {
     /** 元のアイテム(先に届いた編集)を残す。写しは削除する(写しの履歴には残る)。 */
@@ -168,13 +188,33 @@ class ItemRepository(
     }
 
     /** 編集する(新しい版として積む)。削除済み・存在しないときは [ItemNotFoundException]。 */
-    fun update(vaultId: String, itemId: String, content: ItemContent) {
+    fun update(vaultId: String, itemId: String, content: ItemContent, keepTags: Boolean = false) {
         requireWritable(vaultId, VaultAction.WRITE)
         val latest = effectiveVersions(vaultId, itemId).lastOrNull()
         if (latest == null || latest.deleted) throw ItemNotFoundException(vaultId, itemId)
+        update(vaultId, itemId, content, latest, keepTags)
+    }
+
+    private fun update(vaultId: String, itemId: String, new: ItemContent, latest: ItemVersionRecord, keepTags: Boolean) {
+        val before = view(latest).content
+        val content = if (keepTags && before != null) new.withTags(before.tags) else new
         // 衝突の写しを編集しても、印は外さない(外すのは resolveConflict だけ。画面の入力欄は印を運ばない)
-        val carried = if (content.conflictOf == null) view(latest).content?.conflictOf?.let { content.withConflictOf(it) } ?: content else content
+        val carried = if (content.conflictOf == null) before?.conflictOf?.let { content.withConflictOf(it) } ?: content else content
         append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, carried)
+    }
+
+    /**
+     * タグだけを付け替える(FR-026。どの種類でも。パスキーも)。ほかの項目は変えない。[tags] は `TagPath` の正規形にそろえる。
+     * いまと同じなら何もしない(false)。無い・削除済み・開けないアイテムは [ItemNotFoundException]、保存できないタグは [IllegalArgumentException]。
+     */
+    fun setTags(vaultId: String, itemId: String, tags: List<String>): Boolean {
+        requireWritable(vaultId, VaultAction.WRITE)
+        val latest = effectiveVersions(vaultId, itemId).lastOrNull()?.takeIf { !it.deleted } ?: throw ItemNotFoundException(vaultId, itemId)
+        val before = view(latest).content ?: throw ItemNotFoundException(vaultId, itemId)
+        val after = before.withTags(tags)
+        if (after.tags == before.tags) return false
+        append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, after)
+        return true
     }
 
     // ---- 衝突の両方保持(FR-024。写しを作るのは同期の ItemConflictCopier) ----
@@ -372,6 +412,70 @@ class ItemRepository(
         return if (i == index) v else v.copy(authorMember = versions[i].authorMember, updatedAt = versions[i].createdAt)
     }
 
+    // ---- ゴミ箱と履歴からの復元(FR-025) ----
+
+    /**
+     * ゴミ箱: 削除から [TRASH_RETENTION_SECONDS] 以内のアイテム(新しい削除が先頭)。期限は端末の時計で数える(表示の規則。
+     * 版の順序の判定には使わない)。同期のたびに読み直されるので、自動ロックの期限は延ばさない。
+     */
+    fun trash(vaultId: String? = null): List<TrashedItem> {
+        session.ensureUnlocked()
+        val now = nowSeconds()
+        val vaults = if (vaultId != null) listOf(vaultId) else db.listVaults().map { it.id }
+        return vaults.flatMap { v ->
+            db.latestItems(v).map { it.itemId }.sorted().mapNotNull { id ->
+                val versions = effectiveVersions(v, id)
+                val tomb = versions.lastOrNull()?.takeIf { it.deleted } ?: return@mapNotNull null
+                val expires = tomb.createdAt + TRASH_RETENTION_SECONDS
+                if (expires <= now) return@mapNotNull null
+                TrashedItem(v, id, lastContentBeforeDelete(versions), tomb.createdAt, tomb.authorMember, expires, isPending = tomb.seq == null)
+            }
+        }.sortedWith(compareByDescending<TrashedItem> { it.deletedAt }.thenBy { it.itemId })
+    }
+
+    /** 最後の削除でない版のうち、開ける直近のもの(無ければ、開けない直近のもの。削除の版しか無ければ null)。 */
+    private fun lastContentBeforeDelete(versions: List<ItemVersionRecord>): ItemView? {
+        var unreadable: ItemView? = null
+        for (r in versions.asReversed()) {
+            if (r.deleted) continue
+            val v = view(r)
+            if (v.content != null) return v
+            if (unreadable == null) unreadable = v
+        }
+        return unreadable
+    }
+
+    /**
+     * ゴミ箱のアイテムを元の保管庫へ戻す: 削除の直前の内容を、削除の次の版として書く(履歴はつながったまま)。
+     * ゴミ箱に無い(削除されていない・端末に無い)なら [ItemNotFoundException]、内容を開けなければ [VaultPermissionException]。
+     * 期限を過ぎていても、端末に内容が残っていれば戻せる(表示から外れているだけ)。
+     */
+    fun restoreFromTrash(vaultId: String, itemId: String) {
+        requireWritable(vaultId, VaultAction.WRITE)
+        val versions = effectiveVersions(vaultId, itemId)
+        val tomb = versions.lastOrNull()?.takeIf { it.deleted } ?: throw ItemNotFoundException(vaultId, itemId)
+        val content = lastContentBeforeDelete(versions)?.content ?: throw VaultPermissionException("保管庫の鍵が開けない: 削除の前の版を読めない")
+        append(vaultId, itemId, tomb.version + 1, tomb.version, OutboxKind.ItemPut, content)
+    }
+
+    /**
+     * 履歴の版 [version] に戻す: その版の内容を、最新版の次の版として書く(あいだの版は履歴に残る)。アイテムが削除済みなら、
+     * 削除の次の版として戻る。その版が無い・削除の版なら [ItemNotFoundException]、開けなければ [VaultPermissionException]。
+     * いまの最新版と同じ内容なら何もしない(false)。衝突の写しの印は、いまの最新版のものを保つ。
+     */
+    fun restoreVersion(vaultId: String, itemId: String, version: Long): Boolean {
+        requireWritable(vaultId, VaultAction.WRITE)
+        val versions = effectiveVersions(vaultId, itemId)
+        val latest = versions.lastOrNull() ?: throw ItemNotFoundException(vaultId, itemId)
+        val target = versions.firstOrNull { it.version == version && !it.deleted } ?: throw ItemNotFoundException(vaultId, itemId)
+        val old = view(target).content ?: throw VaultPermissionException("保管庫の鍵が開けない: この版を読めない")
+        val current = if (latest.deleted) null else view(latest).content
+        val content = old.withConflictOf(if (latest.deleted) old.conflictOf else current?.conflictOf)
+        if (current != null && sameContent(current, content)) return false
+        append(vaultId, itemId, latest.version + 1, latest.version, OutboxKind.ItemPut, content)
+        return true
+    }
+
     /** 恒久的に拒否されて送れなかった変更(キューに残っている)。古い順。 */
     fun rejectedChanges(): List<RejectedChange> =
         db.outbox.all().filter { it.lastError != null }.map {
@@ -540,6 +644,11 @@ class ItemRepository(
         }?.id ?: throw NoPersonalVaultException()
 
     // ---- 内部 ----
+
+    companion object {
+        /** ゴミ箱に残す期間(30 日。Q-03)。 */
+        const val TRASH_RETENTION_SECONDS: Long = 30L * 24 * 60 * 60
+    }
 
     private fun nowSeconds(): Long = clock.nowEpochMillis() / 1000
 

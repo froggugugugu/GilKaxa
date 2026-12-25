@@ -21,6 +21,57 @@ sealed interface ItemContent {
      * ふつうのアイテムは null。暗号文の中にだけ置く(サーバーには見えない)。利用者がどちらを残すか選ぶと、写しは消えるか、印が外れる。
      */
     val conflictOf: String?
+
+    /**
+     * 階層タグ(FR-026)。保存値は [TagPath] の正規形(区切りは `/`。例 `銀行/メイン`)で、重複なし・昇順。暗号文の中にだけ置く
+     * (サーバーには見えない)。
+     */
+    val tags: List<String>
+}
+
+/** タグだけを替えた写し([tags] は [TagPath.normalizeAll] でそろえる。ほかの保存値は変えない)。 */
+fun ItemContent.withTags(tags: List<String>): ItemContent {
+    val t = TagPath.normalizeAll(tags)
+    return when (this) {
+        is LoginItem -> copy(tags = t)
+        is SecureNoteItem -> copy(tags = t)
+        is CreditCardItem -> copy(tags = t)
+        is PasskeyItem -> PasskeyItem(name, relyingParty, username, displayName, userHandle, credentialId, privateKey, createdAt, conflictOf, t)
+    }
+}
+
+/**
+ * 階層タグの書式(FR-026)。タグは `/` で区切った 1 つ以上の段(例 `銀行/メイン`)。フォルダと違い、1 つのアイテムに幾つでも付く。
+ * 正規形: 各段の前後の空白を除き、空の段を捨てて `/` でつなぐ(`" 銀行 / メイン/"` → `銀行/メイン`)。大文字小文字は区別する。
+ */
+object TagPath {
+    const val SEPARATOR: Char = '/'
+
+    /** 1 つのタグの長さの上限(正規形の文字数)。 */
+    const val MAX_LENGTH: Int = 128
+
+    /** 1 つのアイテムに付けられるタグの数の上限。 */
+    const val MAX_TAGS: Int = 32
+
+    /** 正規形にする。段が 1 つも残らなければ null。 */
+    fun normalize(input: String): String? =
+        input.split(SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(SEPARATOR.toString()).ifEmpty { null }
+
+    /** 保存できる形か(正規形で、長さが上限内で、制御文字を含まない)。 */
+    fun isStored(tag: String): Boolean =
+        tag.length <= MAX_LENGTH && normalize(tag) == tag && tag.none { it.isISOControl() } && isWellFormedUtf16(tag)
+
+    /** 入力の一覧を保存値にそろえる(正規形・重複なし・昇順。空になった入力は捨てる)。 */
+    fun normalizeAll(tags: List<String>): List<String> = tags.mapNotNull(::normalize).distinct().sorted()
+
+    /** 親の段(`銀行/メイン` → `銀行`)。最上位なら null。 */
+    fun parent(tag: String): String? = tag.substringBeforeLast(SEPARATOR, "").ifEmpty { null }
+
+    /** 最後の段(`銀行/メイン` → `メイン`)。 */
+    fun leaf(tag: String): String = tag.substringAfterLast(SEPARATOR)
+
+    /** [tag] が [ancestor] そのものか、その下の階層か(`銀行/メイン` は `銀行` の下。`銀行口座` は違う)。 */
+    fun isUnder(tag: String, ancestor: String): Boolean = tag == ancestor || tag.startsWith(ancestor + SEPARATOR)
 }
 
 /** 衝突の印だけを替えた写し(ほかの保存値は変えない)。 */
@@ -28,7 +79,7 @@ fun ItemContent.withConflictOf(itemId: String?): ItemContent = when (this) {
     is LoginItem -> copy(conflictOf = itemId)
     is SecureNoteItem -> copy(conflictOf = itemId)
     is CreditCardItem -> copy(conflictOf = itemId)
-    is PasskeyItem -> PasskeyItem(name, relyingParty, username, displayName, userHandle, credentialId, privateKey, createdAt, itemId)
+    is PasskeyItem -> PasskeyItem(name, relyingParty, username, displayName, userHandle, credentialId, privateKey, createdAt, itemId, tags)
 }
 
 data class LoginItem(
@@ -40,6 +91,7 @@ data class LoginItem(
     /** ワンタイムコードの設定(`otpauth://totp/...` の URI。[TotpUri] で読む)。無ければ null。 */
     val totp: String? = null,
     override val conflictOf: String? = null,
+    override val tags: List<String> = emptyList(),
 ) : ItemContent {
     override val type: ItemType get() = ItemType.LOGIN
     override fun toString(): String = "LoginItem(<redacted>)"
@@ -49,6 +101,7 @@ data class SecureNoteItem(
     override val name: String,
     val body: String,
     override val conflictOf: String? = null,
+    override val tags: List<String> = emptyList(),
 ) : ItemContent {
     override val type: ItemType get() = ItemType.SECURE_NOTE
     override fun toString(): String = "SecureNoteItem(<redacted>)"
@@ -67,6 +120,7 @@ data class CreditCardItem(
     val code: String? = null,
     val notes: String? = null,
     override val conflictOf: String? = null,
+    override val tags: List<String> = emptyList(),
 ) : ItemContent {
     override val type: ItemType get() = ItemType.CREDIT_CARD
     override fun toString(): String = "CreditCardItem(<redacted>)"
@@ -99,7 +153,9 @@ enum class OpenFailure {
  *               "private_key":B64(PKCS#8 の DER。ADR-019),"created_at":N?}
  * credit_card: {"type":"credit_card","name":S,"number":S(数字のみ),"expiry":"YYYY-MM"?,"holder":S?,"code":S?,"notes":S?}
  * ```
- * どの種類にも任意の `"conflict_of":UUID`(衝突の写しの印。元のアイテムの ID。FR-024)が最後に付く。
+ * どの種類にも、任意の `"tags":[S,…]`(階層タグ。[TagPath] の正規形・重複なし・昇順。空なら出さない。FR-026)と、
+ * 任意の `"conflict_of":UUID`(衝突の写しの印。元のアイテムの ID。FR-024)が、この順で最後に付く。
+ * 版([CURRENT])は上げていない: 古いビルドは 2 つのキーを読み飛ばし、編集して保存すると落とす(秘密の値は失わない)。
  * 未知のキーは読み飛ばす(前方互換。再保存すると落ちる【仮定】)。直列化は決定論的(上記のキー順、null の任意項目は出さない)。
  */
 object ItemSchema {
@@ -125,6 +181,9 @@ object ItemSchema {
         if (content.name.isBlank()) errors += "name が空"
         limit("name", content.name, MAX_NAME)
         if (content.conflictOf?.let { isCanonicalUuid(it) } == false) errors += "conflict_of が UUID でない"
+        if (content.tags.size > TagPath.MAX_TAGS) errors += "tags が多すぎる(最大 ${TagPath.MAX_TAGS})"
+        if (content.tags.any { !TagPath.isStored(it) }) errors += "tags の書式が正しくない(最大 ${TagPath.MAX_LENGTH} 文字)"
+        if (content.tags != content.tags.distinct().sorted()) errors += "tags が重複なし・昇順でない"
         when (content) {
             is LoginItem -> {
                 limit("username", content.username, MAX_FIELD)
@@ -189,6 +248,7 @@ object ItemSchema {
                 content.createdAt?.let { fields["created_at"] = JsonNumber(it.toString()) }
             }
         }
+        if (content.tags.isNotEmpty()) fields["tags"] = JsonArray(content.tags.map(::JsonString))
         content.conflictOf?.let { fields["conflict_of"] = JsonString(it) }
         return Json.stringify(JsonObject(fields)).encodeToByteArray()
     }
@@ -223,6 +283,12 @@ object ItemSchema {
         val name = str("name") ?: return bad
         val (conflictOf, conflictOk) = optStr("conflict_of")
         if (!conflictOk) return bad
+        // 並びと空白は読むときにそろえる。文字列でない要素・長すぎるタグは、捨てずに「読めない」にする(黙って落とすと、再保存で利用者のタグが消える)
+        val tags = when (val v = obj.fields["tags"]) {
+            null, JsonNull -> emptyList()
+            is JsonArray -> TagPath.normalizeAll(v.items.map { (it as? JsonString)?.value ?: return bad })
+            else -> return bad
+        }
         val content: ItemContent = when (str("type")) {
             ItemType.LOGIN.wire -> {
                 val (url, urlOk) = optStr("url")
@@ -237,16 +303,17 @@ object ItemSchema {
                     notes = notes,
                     totp = totp,
                     conflictOf = conflictOf,
+                    tags = tags,
                 )
             }
-            ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad, conflictOf = conflictOf)
+            ItemType.SECURE_NOTE.wire -> SecureNoteItem(name = name, body = str("body") ?: return bad, conflictOf = conflictOf, tags = tags)
             ItemType.CREDIT_CARD.wire -> {
                 val (expiry, expiryOk) = optStr("expiry")
                 val (holder, holderOk) = optStr("holder")
                 val (code, codeOk) = optStr("code")
                 val (notes, notesOk) = optStr("notes")
                 if (!expiryOk || !holderOk || !codeOk || !notesOk) return bad
-                CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes, conflictOf = conflictOf)
+                CreditCardItem(name = name, number = str("number") ?: return bad, expiry = expiry, holder = holder, code = code, notes = notes, conflictOf = conflictOf, tags = tags)
             }
             ItemType.PASSKEY.wire -> {
                 val (displayName, displayOk) = optStr("display_name")
@@ -266,6 +333,7 @@ object ItemSchema {
                     privateKey = ItemBytes.decode(str("private_key") ?: return bad) ?: return bad,
                     createdAt = createdAt,
                     conflictOf = conflictOf,
+                    tags = tags,
                 )
             }
             else -> return bad
