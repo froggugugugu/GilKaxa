@@ -77,6 +77,7 @@
 - サーバーのテストで名簿を作るときは `t121RosterOf`(`server/internal/api/vaults_test.go`)を使う(名簿はメンバーの表と照合される)。
 - 認証の例外(`RequireRecoveryWatch`)を使う経路を足すときは、`TestDecisionRevokedDeviceMayWatchAndCancelOnly` の負例にも足す。サーバーで NaCl を import してよいのは `internal/auth/family_seal.go` だけ(`TestNoNaClOrLibsodiumInDeps`)。
 - Mac: `make mac-test`(署名なし。Keychain・App Group・Touch ID の実際の挙動は確かめられない)。Chrome 拡張: `make ext-test`(node のテスト)。
+- Mac のテストは利用者の Mac の上で動く(シミュレータが無い)。テストのホストとして起動したアプリは本物の組み立てを作らない(`DebugLaunch.isHostingTests`。`GilKaxaApp` は画面を出さず、OS の候補ストアにも触れない)。テストのホストでの既定の置き場は一時ディレクトリ(`AppContainer.legacyDataDirectory`)。実物の Keychain を使うテストは最初に `TestKeychain.requireUsable()` を呼ぶ(署名なしの Mac では Skip。iOS では常に通る)。`MacHostSafetyTests` が確かめる。
 - ローカル DB の移行のテスト(`shared/storage` の `SchemaMigrationTest`)は、古い版の DB を、その版のコミット済みの DDL の写しで作る(今のスキーマから列を引いて再現しない)。
 - サーバーの時計を進める結合(`make family-recovery-interop-test`)は、端末側の署名の時刻も同じだけ進める(進めないと端末署名が時刻のずれで拒まれる)。iOS の 48 時間の XCUITest は Loopback の `LoopbackServer.advanceClock` で行う(実サーバーの配布するバイナリには時計を進める口が無いので通らない)。
 - 応答を書き換えるテストで公開鍵を文字列置換すると、同じ応答の名簿の中の同じ値まで変わる。JSON のキーごと置き換える。
@@ -157,6 +158,10 @@
 | iOS のビルドが libsodium の `.a` が無くて失敗する | 共通部に macosArm64 を足したので、iOS のビルドでも `macos-arm64-static` の libsodium が要る | `shared/crypto/native/build-libsodium.sh`(引数なしで 4 ターゲット) |
 | iOS と macOS のネイティブのテストが互いの後始末で落ちる | 同じ Gradle のビルドで両方のテストが走る | テスト用の後始末の Gradle タスクを 2 つのターゲットで共用しない |
 | macOS で Keychain の項目がログイン Keychain に入る | SecItem に `kSecUseDataProtectionKeychain` を付けていない | すべての SecItem の問い合わせに付ける(iOS は無視する。ADR-022)。`tools/check-keychain.sh`(`make ios-check`)が検査する |
+| 署名なしの Mac のビルド・テストが、利用者の共有の置き場(`~/Library/Group Containers/…`)に触れる | macOS の `containerURL(forSecurityApplicationGroupIdentifier:)` は、エンタイトルメントが無くても場所を返す(iOS は nil) | 使う前に署名のエンタイトルメントを確かめる(`SharedContainer.hasAppGroupEntitlement`。無ければ nil を返す) |
+| 署名なしの Mac のビルドで Keychain への書き込みが -34018 になる・「使えるか」の判定が誤る | data protection keychain にはエンタイトルメントが要る。読むだけの問い合わせは署名なしでも「見つからない」を返すので、読めたかどうかでは判定できない | 使えるかは署名のエンタイトルメントで判定する(`TestKeychain.requireUsable`。項目を作って試さない) |
+| `make ios-check` が、DEBUG の中のはずの `LoopbackServer` の参照を検出する | `apps/ios/scripts/check-ios-rules.sh` は `#elseif DEBUG && os(macOS)` を DEBUG の中と認識しない | `#if DEBUG` の中で `#if os(...)` に分ける |
+| OS ごとの差を pbxproj の除外(ターゲットごとのファイルの出し入れ)で分けて、どのファイルがどちらに入るか追えなくなる | 除外はプロジェクトファイルの中にしか現れない | ファイル単位の `#if os(...)` と `Theme/PlatformCompat.swift` に寄せる |
 | 自分のコミットに、ほかの人の変更が紛れる(またはその逆) | 索引に載せた変更(`git mv` / `git add`)は、次に誰がコミットしても入る(同じ作業ツリーを複数のエージェントが使う) | コミットの前に `git diff --cached --stat` を見る |
 | シミュレータが見つからず `make ios-test` が始まらない | 新しい iOS のランタイムが入ると、`name=` の宛先は OS:latest を探して見つからない | 宛先は ID で指定する(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`) |
 | Chrome 拡張の入力がページで `ReferenceError` になる | `chrome.scripting.executeScript` は関数の本文だけを送る | `apps/extensions/chrome/fill.js` の関数は、外の名前(import・ファイルの上の定数)を参照しない |

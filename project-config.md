@@ -146,6 +146,7 @@ make ios-devices / ios-spike-s3 / ios-spike-s2   # 実機(H4)のスパイク S-3
 # Mac アプリ(apps/ios の GilKaxaMac ターゲット。署名なし。MAC_DEST / MAC_DD / MAC_SIGN で変えられる)
 make mac-build                    # xcodebuild build(既定の宛先は platform=macOS,arch=arm64)
 make mac-test                     # xcodebuild test(署名なしではエンタイトルメントが付かない。Keychain・App Group・Touch ID の実際の挙動は確かめられない)
+make mac-test XCODE_ARGS=GKX_SKIP_GRADLE=1  # 既存の XCFramework を使い Gradle を回さない(ios-* / mac-* で共通。共通部の今の変更は入らない)
 
 # Chrome 拡張(apps/extensions/chrome。node と zip だけ)
 make ext-test                     # node --test
