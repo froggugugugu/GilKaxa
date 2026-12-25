@@ -38,7 +38,7 @@ make vectors-gen         # テストベクタの再生成
 make vectors-check       # ベクタの一致・スキーマ・別経路での再検証
 make interop-test        # Go の署名を Kotlin が検証し、その逆も行う + Docker の実 gilkaxad との結合(Docker が無ければ Skip)
 make restore-interop-test # 復元後の再同期の結合(復元の宣言・攻撃 4 通り・家全体の被災。Docker が無ければ Skip)
-make family-recovery-interop-test # 家族リカバリーの結合(設定 → 承認 → 48 時間 → 完了 → 取り消し・停止・無効化された端末の検知・材料のすり替え。時計はテスト用ビルド gkxtest の口で進める。Docker が無ければ Skip)
+make family-recovery-interop-test # 家族リカバリーの結合(設定 → 承認 → 48 時間 → 完了 → 取り消し・停止・無効化された端末の検知・材料のすり替え・2 回の復旧の取り消し・無効化された端末からの取り消し・30 日の削除・封じ直しの元の更新者。時計はテスト用ビルド gkxtest の口で進める。Docker が無ければ Skip)
 make ios-xcframework     # shared/app を XCFramework(GkxApp)に書き出す
 make ios-build           # xcodebuild build(IOS_DEST 既定は iPhone 17 シミュレータ)
 make ios-test            # xcodebuild test(XCODE_ARGS=GKX_SKIP_GRADLE=1 で、XCFramework を作り直さず既存のものでビルド・テストする。共通部が編集の途中のとき用。共通部の今の変更は入らない。ios-* と mac-* で共通)

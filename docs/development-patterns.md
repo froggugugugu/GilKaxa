@@ -80,6 +80,7 @@
 - Mac のテストは利用者の Mac の上で動く(シミュレータが無い)。テストのホストとして起動したアプリは本物の組み立てを作らない(`DebugLaunch.isHostingTests`。`GilKaxaApp` は画面を出さず、OS の候補ストアにも触れない)。テストのホストでの既定の置き場は一時ディレクトリ(`AppContainer.legacyDataDirectory`)。実物の Keychain を使うテストは最初に `TestKeychain.requireUsable()` を呼ぶ(署名なしの Mac では Skip。iOS では常に通る)。`MacHostSafetyTests` が確かめる。
 - ローカル DB の移行のテスト(`shared/storage` の `SchemaMigrationTest`)は、古い版の DB を、その版のコミット済みの DDL の写しで作る(今のスキーマから列を引いて再現しない)。
 - サーバーの時計を進める結合(`make family-recovery-interop-test`)は、端末側の署名の時刻も同じだけ進める(進めないと端末署名が時刻のずれで拒まれる)。iOS の 48 時間の XCUITest は Loopback の `LoopbackServer.advanceClock` で行う(実サーバーの配布するバイナリには時計を進める口が無いので通らない)。
+- 30 日の削除(古い世代の版・ゴミ箱)の結合は、保存してある版を古くして起動し直すことで起こす(`DockerServer.restartWithAgedItemVersions`)。削除ジョブは起動の直後と 1 時間ごとにしか走らず、テスト用の時計は起動のたびに戻るので、時計を進めても起きない
 - 応答を書き換えるテストで公開鍵を文字列置換すると、同じ応答の名簿の中の同じ値まで変わる。JSON のキーごと置き換える。
 - Loopback の同期は `members` を返す(`LoopbackServer`)。同期の応答にメンバーが居ない前提のテストは見直す。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
