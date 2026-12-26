@@ -91,6 +91,7 @@ struct ItemListContent: View {
                     .accessibilityIdentifier("items.restoreBanner")
                 }
             }
+            ApproverReminderSection()
             if model.showsConflictsEntry {
                 Section {
                     if selection != nil {

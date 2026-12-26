@@ -108,6 +108,9 @@ final class CredentialIdentitySync {
         return SystemCredentialIdentityStore()
     }
 
+    /// 設定アプリで GilKaxa が自動入力に選ばれているか(導入の後半の案内が Kotlin に渡す)。
+    func isEnabled() async -> Bool { await store.isEnabled() }
+
     /// 前の反映が終わってから次を行う(順序が入れ替わらないようにする)。
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {
         let previous = running

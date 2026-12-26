@@ -35,11 +35,14 @@ struct RootView: View {
         case .onboarding: OnboardingView()
         case .locked: UnlockView()
         case .unlocked:
-            #if os(macOS)
-            ThreePaneView() // Mac は 3 ペイン(apps/ios/Mac/ThreePaneView.swift)
-            #else
-            MainView()
-            #endif
+            Group {
+                #if os(macOS)
+                ThreePaneView() // Mac は 3 ペイン(apps/ios/Mac/ThreePaneView.swift)
+                #else
+                MainView()
+                #endif
+            }
+            .modifier(SetupGuideHost(coordinator: container.setupGuide))
         case .deviceKeyMissing: DeviceKeyMissingView()
         }
     }

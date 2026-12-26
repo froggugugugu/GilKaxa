@@ -33,7 +33,10 @@ enum ItemsBackend {
     }
 
     static func syncModel(for container: AppContainer) -> SyncStatusViewModel {
-        SyncStatusViewModel(source: syncSource(for: container) ?? ManualSyncSource(.neverSynced), gateway: gateway(for: container))
+        SyncStatusViewModel(source: syncSource(for: container) ?? ManualSyncSource(.neverSynced), gateway: gateway(for: container)) { [weak container] in
+            guard let container, let vault = container.unlockedVault, !vault.isLocked else { return false }
+            return vault.connectionHint(deviceOnline: container.isDeviceOnline) == .openTailscale
+        }
     }
 
     #if DEBUG

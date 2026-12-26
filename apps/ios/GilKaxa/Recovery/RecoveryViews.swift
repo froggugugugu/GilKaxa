@@ -191,6 +191,8 @@ struct FamilyRecoveryView: View {
 
     var body: some View {
         FamilyRecoveryContent(model: RecoverySetupViewModel(gateway: RecoveryBackend.setup(for: container)), watch: container.recoveryWatch)
+            // 承認者を決めたら、導入の後半の案内と一覧の入口を読み直す
+            .onDisappear { Task { await container.setupGuide.refresh() } }
     }
 }
 

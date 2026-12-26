@@ -678,4 +678,47 @@ final class LoopbackUITests: XCTestCase {
         detail.toggleReveal()
         XCTAssertEqual(detail.password.wait().label, "from-the-second-device")
     }
+
+    // MARK: 導入の後半の案内(FR-031)
+
+    /// 承認待ちで導入を終える → 案内が出る(承認者はまだ選べない。自動入力が次の段)→ あとで → 承認された後の解錠で、一覧の上に承認者の入口。
+    func testSetupGuideAfterOnboardingAndApproverReminderOnceApproved() {
+        app.terminate()
+        app = AppLauncher.launch(.loopback, setupGuide: true)
+        let panel = LoopbackPanel(app: app)
+        var invite = ""
+        panel.with {
+            $0.family("father", until: "father")
+            invite = $0.familyText("invite", prefix: "gkx://invite?")
+        }
+        let onboarding = OnboardingScreen(app: app)
+        onboarding.waitForInviteStep()
+        onboarding.useInvite(invite)
+        onboarding.submitPassword(password, displayName: "子", deviceName: "子の iPhone")
+        let kit = onboarding.readKit()
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        onboarding.finish()
+
+        // 導入の直後の案内。承認待ちなので承認者は選べず、次の段は自動入力
+        let note = app.element("setup.approver.note").wait(UIWait.slow, "導入の直後に案内が出る").label
+        XCTAssertTrue(note.contains("承認を待っています"), note)
+        XCTAssertFalse(app.buttons["setup.approver.choose"].exists)
+        XCTAssertTrue(app.buttons["setup.autofill.open"].exists, "自動入力がオフなら、設定アプリを開く段が出る")
+        app.buttons["setup.close"].tap()
+        let items = ItemsScreen(app: app)
+        items.list.wait()
+        XCTAssertFalse(app.buttons["items.approverReminder"].exists, "選べないあいだは入口を出さない")
+
+        // 承認された後に解錠し直すと、一覧の上に入口が出て、家族リカバリーの設定へ進める
+        panel.with { $0.family("approveMember", until: "approved") }
+        let unlock = UnlockScreen(app: app)
+        unlock.lockByBackgrounding()
+        unlock.unlockWithPassword(secretKey: kit.secretKey, password: password)
+        let reminder = app.buttons["items.approverReminder"]
+        reminder.wait(UIWait.slow, "承認者を選べるようになったら入口が出る")
+        reminder.tap()
+        app.element("recovery.current.none").wait(UIWait.slow)
+    }
 }

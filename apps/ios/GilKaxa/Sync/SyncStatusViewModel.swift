@@ -83,14 +83,20 @@ final class SyncStatusViewModel: ObservableObject {
     /// 画面に出す操作の失敗。
     @Published var actionError: String?
 
+    /// 「Tailscale を開く」を出すか。判定は Kotlin(`UnlockedVault.connectionHint`)。状態が変わるたびに聞き直す。
+    @Published private(set) var showsTailscaleHint = false
+
     private let source: SyncStatusSource
     private let gateway: ItemsGateway
+    private let tailscaleHint: () -> Bool
     private var token: SyncWatchToken?
 
-    init(source: SyncStatusSource, gateway: ItemsGateway) {
+    init(source: SyncStatusSource, gateway: ItemsGateway, tailscaleHint: @escaping () -> Bool = { false }) {
         self.source = source
         self.gateway = gateway
+        self.tailscaleHint = tailscaleHint
         self.state = source.current
+        self.showsTailscaleHint = tailscaleHint()
     }
 
     var presentation: SyncPresentation { SyncPresentation.make(state) }
@@ -102,6 +108,7 @@ final class SyncStatusViewModel: ObservableObject {
             guard let self else { return }
             self.state = s
             self.isSyncing = (s == .syncing)
+            self.showsTailscaleHint = self.tailscaleHint()
             self.reloadLists()
         }
     }

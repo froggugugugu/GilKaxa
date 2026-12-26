@@ -19,6 +19,8 @@ enum DebugLaunch {
 
     static var loopbackEnabled: Bool { UserDefaults.standard.bool(forKey: "gkxLoopback") }
     static var freshDataEnabled: Bool { UserDefaults.standard.bool(forKey: "gkxFreshData") }
+    /// `-gkxSkipSetupGuide 1`: 導入の後半の案内を出さない(XCUITest の既定。案内のシナリオだけ外す)。
+    static var skipSetupGuide: Bool { UserDefaults.standard.bool(forKey: "gkxSkipSetupGuide") }
 
     /// `-gkxLoopback 1` のときだけ作る(プロセスに 1 つ)。
     @MainActor static let loopback: LoopbackHarness? = loopbackEnabled ? LoopbackHarness() : nil
@@ -106,6 +108,13 @@ final class LoopbackHarness: ObservableObject {
         stagedPasskey = "\(stagedPasskeys):\(id)"
     }
 
+    /// 相手役(プロセス内のほかの端末)の組み立て。無操作の自動ロックは実質かけない(遅い実行で、相手役が途中でロックされないように)。
+    private func peerFactory(_ label: String) -> AppFactory {
+        let factory = AppFactory(dataDirectory: DebugLaunch.newDataDirectory(label), loopback: server)
+        factory.autoLockAfterMillis = 30 * 24 * 60 * 60 * 1000 // 48 時間の待機を進めるシナリオより長く
+        return factory
+    }
+
     func issueInvite(role: String) { lastInvite = server.issueInvite(role: role); refresh() }
 
     /// 主の端末(AppContainer)に接続の復帰を知らせる口。本物の端末では `NetworkMonitor`(経路の変化)が呼ぶ。
@@ -131,7 +140,7 @@ final class LoopbackHarness: ObservableObject {
         guard secondRuntime == nil else { return }
         secondStatus = "enrolling"
         do {
-            let runtime = try AppFactory(dataDirectory: DebugLaunch.newDataDirectory("second"), loopback: server).launch()
+            let runtime = try peerFactory("second").launch()
             secondRuntime = runtime
             guard let setup = (runtime.currentState as? AppStateNotEnrolled)?.setup else { secondStatus = "error:state"; return }
             let backend = LiveOnboardingBackend(setup: setup)
@@ -206,7 +215,7 @@ final class LoopbackHarness: ObservableObject {
     private var otherNewDevice: LiveRecoveryNewDeviceBackend?
 
     private func enroll(invite: String, name: String, label: String) async -> (AppRuntime, UnlockedVault)? {
-        guard let runtime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory(label), loopback: server).launch(),
+        guard let runtime = try? peerFactory(label).launch(),
               let setup = (runtime.currentState as? AppStateNotEnrolled)?.setup else { return nil }
         let backend = LiveOnboardingBackend(setup: setup)
         guard await backend.scanInvite(invite) == nil,
@@ -250,7 +259,7 @@ final class LoopbackHarness: ObservableObject {
     func startRecovery(ofMember memberId: String?) async {
         familyStatus = "working"
         guard let father, let memberId, let qr = father.connectQrForMember(memberId: memberId) else { familyStatus = "error:connectQr"; return }
-        guard let runtime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory("recovering"), loopback: server).launch(),
+        guard let runtime = try? peerFactory("recovering").launch(),
               let setup = (runtime.currentState as? AppStateNotEnrolled)?.setup else { familyStatus = "error:newDevice"; return }
         let backend = LiveRecoveryNewDeviceBackend(setup: setup)
         guard case .success(let ticket) = backend.begin(connectQr: qr) else { familyStatus = "error:begin"; return }
@@ -315,7 +324,7 @@ final class LoopbackHarness: ObservableObject {
             familyStatus = "error:configure \(f)"; return
         }
         guard let qr = main.connectQrForMember(memberId: child.memberId),
-              let newRuntime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory("helped-new"), loopback: server).launch(),
+              let newRuntime = try? peerFactory("helped-new").launch(),
               let setup = (newRuntime.currentState as? AppStateNotEnrolled)?.setup else { familyStatus = "error:newDevice"; return }
         let backend = LiveRecoveryNewDeviceBackend(setup: setup)
         guard case .success(let ticket) = backend.begin(connectQr: qr) else { familyStatus = "error:begin"; return }

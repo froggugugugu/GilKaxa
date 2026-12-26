@@ -100,6 +100,41 @@ final class AppContainer: ObservableObject, SessionLocker {
         return KotlinRecoveryWatchGateway(runtime: runtime)
     }
 
+    /// 端末に使える経路があるか(同期の「Tailscale を開く」の案内の判定に渡す)。
+    var isDeviceOnline: Bool { network?.isOnline ?? true }
+
+    /// 導入の後半の案内(承認者の選択 → 自動入力の有効化。FR-031)。次の段は Kotlin が決める。
+    private(set) lazy var setupGuide = SetupGuideCoordinator(enabled: Self.setupGuideEnabled) { [weak self] in self?.setupGuideGateway() }
+    private var wasNotEnrolled = false
+
+    private static var setupGuideEnabled: Bool {
+        #if DEBUG
+        return !DebugLaunch.skipSetupGuide
+        #else
+        return true
+        #endif
+    }
+
+    private func setupGuideGateway() -> SetupGuideGateway? {
+        guard let vault = unlockedVault else { return nil }
+        return KotlinSetupGuideGateway(vault: vault) { [identities] in await identities.isEnabled() }
+    }
+
+    /// 導入を終えた直後(未導入 → 解錠中)は案内を出す。それ以外の解錠では読み直すだけ(一覧の入口用)。解錠中でなくなったら消す。
+    private func updateSetupGuide(for state: AppState) {
+        switch state {
+        case is AppStateNotEnrolled:
+            wasNotEnrolled = true
+            setupGuide.clear()
+        case is AppStateUnlocked:
+            let justEnrolled = wasNotEnrolled
+            wasNotEnrolled = false
+            Task { if justEnrolled { await setupGuide.startAfterOnboarding() } else { await setupGuide.refresh() } }
+        default:
+            setupGuide.clear()
+        }
+    }
+
     /// 家族リカバリーの状態を読み直す(失敗しても画面は止めない)。
     func refreshRecoveryWatch() {
         Task { await recoveryWatch.refresh() }
@@ -152,6 +187,7 @@ final class AppContainer: ObservableObject, SessionLocker {
             MainActor.assumeIsolated {
                 self?.router.apply(state)
                 self?.syncCredentialIdentities(for: state)
+                self?.updateSetupGuide(for: state)
                 self?.refreshRecoveryWatch()
             }
         }
@@ -201,6 +237,7 @@ final class AppContainer: ObservableObject, SessionLocker {
         applyAutoLockSetting()
         app?.runtime?.onForeground()
         refreshRecoveryWatch()
+        if unlockedVault != nil { Task { await setupGuide.refresh() } }
     }
 
     #if os(macOS)

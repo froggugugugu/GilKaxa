@@ -80,6 +80,7 @@ struct SyncStatusDetailContent: View {
     private let isAdmin: Bool
     @State private var discarding: RejectedChangeModel?
     @State private var showRestore = false
+    @State private var tailscaleFailed = false
 
     init(model: SyncStatusViewModel, gateway: ItemsGateway, isAdmin: Bool = false) {
         _model = StateObject(wrappedValue: model)
@@ -112,6 +113,22 @@ struct SyncStatusDetailContent: View {
                         Label("復元の宣言へ進む", systemImage: Theme.Symbol.verified)
                     }
                     .accessibilityIdentifier("sync.restoreDeclaration")
+                }
+                if model.showsTailscaleHint {
+                    Text("Tailscale の接続が切れているかもしれません。Tailscale を開いて接続をオンにしてから、もう一度同期してください。")
+                        .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                        .accessibilityIdentifier("sync.tailscale.note")
+                    Button {
+                        TailscaleApp.open { opened in tailscaleFailed = !opened }
+                    } label: {
+                        Label("Tailscale を開く", systemImage: "arrow.up.forward.app")
+                    }
+                    .accessibilityIdentifier("sync.tailscale.open")
+                    if tailscaleFailed {
+                        Text("Tailscale を開けませんでした。Tailscale のアプリを自分で開いてください。")
+                            .font(.footnote).foregroundStyle(Theme.Palette.warning)
+                            .accessibilityIdentifier("sync.tailscale.failed")
+                    }
                 }
                 if p.canSyncNow {
                     Button {

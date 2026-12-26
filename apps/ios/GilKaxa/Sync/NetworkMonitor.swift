@@ -24,6 +24,9 @@ final class NetworkMonitor {
 
     func stop() { monitor.cancel() }
 
+    /// 端末に使える経路があるか。まだ分からないあいだは true(「Tailscale を開く」の案内の判定に渡す)。
+    var isOnline: Bool { wasSatisfied ?? true }
+
     /// 経路の状態の変化(テストから直接呼ぶ)。最初の通知は基準にするだけで、知らせない。
     func update(satisfied: Bool) {
         defer { wasSatisfied = satisfied }

@@ -18,13 +18,15 @@ enum AppLauncher {
     /// 毎回新しいデータディレクトリで起動する(前のテストのデータを持ち込まない)。
     /// `-gkxAutoLockSeconds 0`: 背面に移ったらすぐロックする(解錠のシナリオでロックを再現する。DEBUG の口が設定に書く)。
     /// [extra] は、そのシナリオだけの DEBUG の起動引数(例: `-gkxSelfCheck bad`)。
-    static func launch(_ mode: LaunchMode, extra: [String] = []) -> XCUIApplication {
+    /// [setupGuide] が false(既定)なら、導入の直後の案内を出さない(`-gkxSkipSetupGuide 1`。案内のシナリオだけ true にする)。
+    static func launch(_ mode: LaunchMode, extra: [String] = [], setupGuide: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         var args = ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-gkxAutoLockSeconds", "0"]
         switch mode {
         case .loopback: args += ["-gkxLoopback", "1"]
         case .realServer: args += ["-gkxFreshData", "1"]
         }
+        if !setupGuide { args += ["-gkxSkipSetupGuide", "1"] }
         app.launchArguments = args + extra
         app.launch()
         return app
