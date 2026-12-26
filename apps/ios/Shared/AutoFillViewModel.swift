@@ -149,6 +149,46 @@ enum AutoFillUnlockResult {
 /// 置き場を開いて生体で解錠する口(本番は `KotlinAutoFillBackend`)。
 protocol AutoFillBackend {
     func unlock() async -> AutoFillUnlockResult
+    /// 進行中の `unlock()` を取り下げる(OS の生体の確認を閉じ、鍵を読まずに `.cancelled` で終わらせる)。
+    /// 依頼そのものが無くなったとき(Mac の Chrome 拡張の要求の切断・取り消し・時間切れ)に呼ぶ。以後の `unlock()` も開かない。
+    func cancel()
+}
+
+extension AutoFillBackend {
+    func cancel() {}
+}
+
+/// `unlock()` の取り下げの印と、いま出している生体の確認(`KotlinAutoFillBackend` が持つ)。
+final class AutoFillUnlockCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var onCancel: (() -> Void)?
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+
+    /// 取り下げのときに呼ぶ処理(生体の確認を閉じる)を預ける。すでに取り下げ済みなら預からずに false。
+    func begin(onCancel work: @escaping () -> Void) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !cancelled else { return false }
+        onCancel = work
+        return true
+    }
+
+    func end() {
+        lock.lock(); onCancel = nil; lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let work = onCancel
+        onCancel = nil
+        lock.unlock()
+        work?()
+    }
 }
 
 @MainActor

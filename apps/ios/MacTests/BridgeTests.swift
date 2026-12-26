@@ -30,6 +30,8 @@ private final class StubBackend: AutoFillBackend {
     /// 生体の画面が出ているあいだ(`unlock` が返るまで)を作る。
     var gate: CheckedContinuation<Void, Never>?
     var holds = false
+    var cancels = 0
+    func cancel() { cancels += 1 }
     init(_ results: AutoFillUnlockResult...) { self.results = results }
     func unlock() async -> AutoFillUnlockResult {
         calls += 1
@@ -123,10 +125,12 @@ final class BridgeMessagesTests: XCTestCase {
         for name in try Self.examples(prefix: "valid-response-") { bodies.append(try NativeHostTests.example(name)) }
         // 改行で式の末尾をすり抜けない・大文字・末尾の `/`・長すぎる origin
         let id = "0f8b4c1e-2a7d-4e5b-9c3a-6d1f0b2a4c8e"
-        for origin in ["https://example.com\n", "https://Example.com", "https://example.com/", "file:///etc/passwd", "https://" + String(repeating: "a", count: 300)] {
+        for origin in ["https://example.com\n", "https://example.com\r", "https://example.com\u{2028}", "https://example.com\u{2029}", "https://example.com\u{85}", "\nhttps://example.com", "https://example.com\nhttps://evil.example", "https://Example.com", "https://example.com/", "file:///etc/passwd", "https://" + String(repeating: "a", count: 300)] {
             bodies.append(try JSONSerialization.data(withJSONObject: ["version": 1, "type": "fill", "requestId": id, "origin": origin]))
         }
-        bodies.append(try JSONSerialization.data(withJSONObject: ["version": 1, "type": "fill", "requestId": id + "\n", "origin": "https://example.com"]))
+        for suffix in ["\n", "\u{2028}", "\u{85}"] {
+            bodies.append(try JSONSerialization.data(withJSONObject: ["version": 1, "type": "fill", "requestId": id + suffix, "origin": "https://example.com"]))
+        }
         for body in bodies {
             guard case .rejected(let answer) = BridgeMessages.parse(body) else { XCTFail(String(decoding: body, as: UTF8.self)); continue }
             XCTAssertEqual(json(answer)?["code"] as? String, "invalid_request")
@@ -163,6 +167,25 @@ final class BridgeMessagesTests: XCTestCase {
         XCTAssertEqual(Set(try XCTUnwrap(defs["fill"]?["required"] as? [String])), ["version", "type", "requestId", "origin"])
         let codes = Set(try XCTUnwrap(defs["requestError"]?["properties"] as? [String: [String: Any]])["code"]?["enum"] as? [String] ?? [])
         XCTAssertEqual(codes, ["cancelled", "no_match", "not_ready", "busy"])
+    }
+
+    func testPatternMustMatchTheWholeString() {
+        XCTAssertTrue(BridgeMessages.matches("https://example.com", BridgeMessages.originPattern))
+        for tail in ["\n", "\r", "\r\n", "\u{2028}", "\u{2029}", "\u{85}", "\u{0B}", "\u{0C}"] {
+            XCTAssertFalse(BridgeMessages.matches("https://example.com" + tail, BridgeMessages.originPattern), "末尾の行の区切り \(Array(tail.unicodeScalars))")
+        }
+    }
+
+    func testHostShownToTheUserIsCutFromTheValidatedOriginAsIs() {
+        func host(_ origin: String) -> String { BridgeRequest(requestId: "", origin: origin).host }
+        XCTAssertEqual(host("https://login.example.com"), "login.example.com")
+        XCTAssertEqual(host("https://login.example.com:8443"), "login.example.com")
+        XCTAssertEqual(host("http://localhost:3000"), "localhost")
+        XCTAssertEqual(host("https://[::1]:8443"), "[::1]")
+        XCTAssertEqual(host("https://[2001:db8::1]"), "[2001:db8::1]")
+        // 国際化ドメインは punycode のまま(見た目の似た文字に戻さない)
+        XCTAssertEqual(host("https://xn--pple-43d.com"), "xn--pple-43d.com")
+        XCTAssertEqual(host("https://xn--eckwd4c7c.xn--zckzah:443"), "xn--eckwd4c7c.xn--zckzah")
     }
 
     func testFieldsOverTheContractLimitAreNotSent() {
@@ -406,6 +429,97 @@ final class BridgeCoordinatorTests: XCTestCase {
         XCTAssertEqual(vault.askedSites, [], "開いても候補を読まない")
     }
 
+    func testEveryEndingWithdrawsTheBiometricPrompt() async throws {
+        // 取り消し・切断・時間切れ・承認のどれで終わっても、OS の生体の確認を取り下げる(出たままにしない)
+        let endings: [(String, (BridgeApprovalModel, () -> Void) -> Void)] = [
+            ("取り消し", { model, _ in model.cancel() }),
+            ("切断", { _, disconnected in disconnected() }),
+        ]
+        for (name, end) in endings {
+            let vault = StubVault()
+            vault.list = [candidate("a", name: "銀行", user: "taro")]
+            let backend = StubBackend(.unlocked(vault))
+            backend.holds = true // 生体の確認が出たまま
+            let c = coordinator(backend)
+            let disconnected = send(c, fill())
+            let model = try XCTUnwrap(presenter.current)
+            await until { backend.gate != nil }
+            XCTAssertEqual(backend.cancels, 0, name)
+            end(model, disconnected)
+            XCTAssertEqual(backend.cancels, 1, name)
+            backend.gate?.resume()
+            await until { vault.closed == 1 }
+            XCTAssertEqual(vault.askedSites, [], name)
+            clock += 10
+        }
+        let vault = StubVault()
+        vault.list = [candidate("a", name: "銀行", user: "taro")]
+        let backend = StubBackend(.unlocked(vault))
+        backend.holds = true
+        let c = coordinator(backend, timeout: 0.05)
+        send(c, fill())
+        await until { backend.cancels == 1 } // 時間切れ
+        backend.gate?.resume()
+        await until { vault.closed == 1 }
+    }
+
+    func testScreenLockCancelsThePendingRequestAndDropsWhatWasOpened() async throws {
+        let vault = StubVault()
+        vault.list = [candidate("a", name: "銀行", user: "taro")]
+        vault.values = ["v1/a": AutoFillValue(username: "taro", password: "pw-a")]
+        let c = coordinator(StubBackend(.unlocked(vault)))
+        let workspace = NotificationCenter(), distributed = NotificationCenter()
+        let service = BridgeService()
+        service.configure(start: { true }, stop: {}, cancelActive: { c.cancelActive() })
+        service.watchLock(workspaceCenter: workspace, distributedCenter: distributed)
+        defer { service.stop() }
+
+        let all: [(NotificationCenter, Notification.Name)] =
+            MacLockMonitor.workspaceLockNotifications.map { (workspace, $0) } + [(distributed, MacLockMonitor.screenIsLocked)]
+        XCTAssertEqual(all.count, 4)
+        for (center, name) in all {
+            answers = []
+            send(c, fill())
+            let model = try XCTUnwrap(presenter.current, name.rawValue)
+            await until { model.state == .choose }
+            let closedBefore = vault.closed
+            center.post(name: name, object: nil)
+            XCTAssertEqual(answers, [["version": 1, "type": "error", "requestId": requestId, "code": "cancelled"]], name.rawValue)
+            XCTAssertEqual(vault.closed, closedBefore + 1, "開いた保管庫を閉じる")
+            XCTAssertEqual(model.candidates, [], "候補を捨てる")
+            XCTAssertNil(presenter.current)
+            model.select(vault.list[0])
+            XCTAssertEqual(answers.count, 1)
+            clock += 10
+        }
+        XCTAssertEqual(vault.askedValues, [])
+        // 進行中の要求が無いときの通知では、何も起きない
+        answers = []
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(answers, [])
+    }
+
+    func testAfterNoMatchOrNotReadyTheNextRequestGetsBusyBriefly() async throws {
+        let empty = StubVault()
+        for backend in [StubBackend(.unlocked(empty)), StubBackend(.needsApp)] {
+            answers = []
+            let shownBefore = presenter.shown.count
+            let c = coordinator(backend)
+            send(c, fill())
+            await until { !self.answers.isEmpty }
+            XCTAssertTrue(["no_match", "not_ready"].contains(answers[0]["code"] as? String ?? ""))
+            clock += 0.5
+            send(c, fill())
+            XCTAssertEqual(answers.last?["code"] as? String, "busy", "すぐの次は受けない(パネルを出し続けさせない)")
+            XCTAssertEqual(presenter.shown.count, shownBefore + 1)
+            clock += 0.6 // 合わせて 1.1 秒
+            send(c, fill())
+            XCTAssertEqual(presenter.shown.count, shownBefore + 2, "短い待ち時間の後は受け付ける")
+            await until { self.answers.count == 3 }
+            clock += 10
+        }
+    }
+
     func testMalformedRequestsAreAnsweredWithoutAPanel() {
         let c = coordinator(StubBackend(.needsApp))
         send(c, Data("{}".utf8))
@@ -497,7 +611,11 @@ final class BridgeListenerTests: XCTestCase {
         let fd = try XCTUnwrap(BridgeWire.connect(path: path))
         defer { close(fd) }
         XCTAssertFalse(BridgePeer.isOurHelper(fd: fd))
+        XCTAssertFalse(BridgePeer.isOurApp(fd: fd))
+        XCTAssertEqual(BridgePeer.appIdentifier, "app.gilkaxa.ios")
         XCTAssertEqual(BridgePeer.helperIdentifier, "app.gilkaxa.ios.nativehost")
+        XCTAssertTrue(BridgePeer.isPlainIdentifier("app.gilkaxa.ios.nativehost"))
+        for bad in ["", "a\" or anchor apple", "a b", "あ", "a\nb"] { XCTAssertFalse(BridgePeer.isPlainIdentifier(bad), bad) }
     }
 
     func testWhenThePeerDisconnectsTheAppIsTold() throws {
@@ -512,6 +630,32 @@ final class BridgeListenerTests: XCTestCase {
         wait(for: [received], timeout: 5)
         close(fd)
         wait(for: [told], timeout: 5)
+    }
+
+    func testARequestThatTricklesInIsClosedAtTheDeadline() throws {
+        let before = BridgeListener.requestTimeout
+        BridgeListener.requestTimeout = 1
+        defer { BridgeListener.requestTimeout = before }
+        var calls = 0
+        _ = try listen { _, respond in calls += 1; respond(Data("x".utf8)); return {} }
+        let fd = try XCTUnwrap(BridgeWire.connect(path: path))
+        defer { close(fd) }
+        // 1 バイトずつ、期限より短い間隔で送り続ける(読み取りごとの時間切れには掛からない)
+        let bytes = [UInt8](BridgeWire.frame(try NativeHostTests.example("valid-request-fill.json")))
+        let started = Date()
+        var closedByPeer = false
+        for byte in bytes.prefix(12) {
+            var b = byte
+            if write(fd, &b, 1) != 1 { closedByPeer = true; break }
+            usleep(300_000)
+        }
+        var wait = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        var one: UInt8 = 0
+        let got = read(fd, &one, 1)
+        XCTAssertTrue(closedByPeer || got == 0, "期限で閉じられている")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 6)
+        XCTAssertEqual(calls, 0)
     }
 
     func testStoppingRemovesTheSocketFile() throws {
@@ -594,5 +738,44 @@ final class BridgeListenerTests: XCTestCase {
         Task { result = await task.result; done.fulfill() }
         wait(for: [done], timeout: timeout)
         return try XCTUnwrap(result).get()
+    }
+}
+
+// MARK: - 受け口の状態(始められないときに黙らない)
+
+@MainActor
+final class BridgeServiceTests: XCTestCase {
+    func testWhenListeningCannotStartItSaysSoAndKeepsRetrying() async {
+        let service = BridgeService()
+        XCTAssertEqual(service.state, .off)
+        service.start() // 組み立てていなければ何もしない
+        XCTAssertEqual(service.state, .off)
+
+        var attempts = 0
+        var stops = 0
+        service.configure(start: { attempts += 1; return attempts >= 3 }, stop: { stops += 1 }, cancelActive: {}, retryAfter: 0.02)
+        service.start()
+        XCTAssertEqual(service.state, .failed, "黙って諦めない")
+        XCTAssertEqual(attempts, 1)
+        await until("試し直して始まる") { service.state == .listening }
+        XCTAssertEqual(attempts, 3)
+        service.start() // 始まった後は、もう試さない
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(attempts, 3)
+        service.stop()
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(service.state, .off)
+    }
+
+    func testRetryNowFromTheSettingsScreen() {
+        let service = BridgeService()
+        var ok = false
+        service.configure(start: { ok }, stop: {}, cancelActive: {}, retryAfter: 600)
+        service.start()
+        XCTAssertEqual(service.state, .failed)
+        ok = true
+        service.start() // 設定の「再試行」
+        XCTAssertEqual(service.state, .listening)
+        service.stop()
     }
 }

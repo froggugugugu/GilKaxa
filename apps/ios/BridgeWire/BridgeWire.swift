@@ -60,9 +60,10 @@ enum BridgeWire {
         case broken
     }
 
-    static func readFrame(fd: Int32, limit: Int) -> Frame {
+    /// `deadline` があれば、枠の全体がその時刻までに届かなければ `.broken`。
+    static func readFrame(fd: Int32, limit: Int, deadline: Date? = nil) -> Frame {
         var header = [UInt8](repeating: 0, count: 4)
-        switch readFully(fd: fd, into: &header) {
+        switch readFully(fd: fd, into: &header, deadline: deadline) {
         case 0: return .closed
         case 4: break
         default: return .broken
@@ -70,7 +71,7 @@ enum BridgeWire {
         let length = Int(header[0]) | Int(header[1]) << 8 | Int(header[2]) << 16 | Int(header[3]) << 24
         guard length <= limit else { return .tooLarge }
         var body = [UInt8](repeating: 0, count: length)
-        guard readFully(fd: fd, into: &body) == length else { return .broken }
+        guard readFully(fd: fd, into: &body, deadline: deadline) == length else { return .broken }
         return .body(Data(body))
     }
 
@@ -93,10 +94,15 @@ enum BridgeWire {
     }
 
     /// 読めたバイト数(先頭で閉じていれば 0、途中で切れれば途中までの数)。
-    private static func readFully(fd: Int32, into buffer: inout [UInt8]) -> Int {
+    private static func readFully(fd: Int32, into buffer: inout [UInt8], deadline: Date?) -> Int {
         var offset = 0
         let count = buffer.count
         while offset < count {
+            if let deadline {
+                let left = deadline.timeIntervalSinceNow
+                var waiting = [pollfd(fd: fd, events: Int16(POLLIN), revents: 0)]
+                guard left > 0, poll(&waiting, 1, Int32(min(left * 1000, 60_000).rounded(.up))) > 0 else { break }
+            }
             let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + offset, count - offset) }
             if n < 0 && errno == EINTR { continue }
             guard n > 0 else { break }

@@ -42,7 +42,7 @@ final class BridgeApprovalModel: ObservableObject {
     }
 
     /// 画面に出す相手(origin のホスト。表示だけに使い、照合には使わない)。
-    var host: String { URLComponents(string: request.origin)?.host ?? request.origin }
+    var host: String { request.host }
     /// 暗号化されていない接続(`http:`)か。
     var isInsecure: Bool { request.origin.hasPrefix("http://") }
 
@@ -108,6 +108,7 @@ final class BridgeApprovalModel: ObservableObject {
         guard !finished else { return }
         finished = true
         timer?.cancel()
+        backend.cancel() // OS の生体の確認が出ていれば取り下げる(通った後でも鍵を読ませない)
         vault?.close() // 鍵をゼロ化する
         vault = nil
         candidates = []
@@ -129,14 +130,16 @@ final class BridgeCoordinator {
     private let presenter: BridgePanelPresenting
     private let timeout: TimeInterval
     private let cooldown: TimeInterval
+    private let shortCooldown: TimeInterval
     private let now: () -> Date
     private var active: BridgeApprovalModel?
     private var busyUntil: Date?
 
     init(
         backend: @escaping (BridgeRequest) -> AutoFillBackend, presenter: BridgePanelPresenting,
-        timeout: TimeInterval = 120, cooldown: TimeInterval = 3, now: @escaping () -> Date = Date.init
+        timeout: TimeInterval = 120, cooldown: TimeInterval = 3, shortCooldown: TimeInterval = 1, now: @escaping () -> Date = Date.init
     ) {
+        self.shortCooldown = shortCooldown
         self.backend = backend
         self.presenter = presenter
         self.timeout = timeout
@@ -167,6 +170,11 @@ final class BridgeCoordinator {
         return { [weak model] in model?.abandon() }
     }
 
+    /// 進行中の要求を取り消す(画面のロック・スリープ・ユーザーの切り替え)。開いた保管庫と候補を捨て、`cancelled` を返す。
+    func cancelActive() {
+        active?.cancel()
+    }
+
     private func finished(_ request: BridgeRequest, _ outcome: BridgeApprovalModel.Outcome, respond: (Data) -> Void) {
         active = nil
         presenter.close()
@@ -175,7 +183,9 @@ final class BridgeCoordinator {
             respond(BridgeMessages.credential(for: request, username: value.username, password: value.password)
                 ?? BridgeMessages.error(.notReady, for: request))
         case .error(let code):
-            if code == .cancelled { busyUntil = now().addingTimeInterval(cooldown) }
+            // 承認されずに終わった後は、しばらく次を受けない(パネルを出して前面を奪い続けさせない)。
+            // 開けない・合うログインが無いときは短く(利用者がアプリを開いて解錠し直すのを妨げない)
+            busyUntil = now().addingTimeInterval(code == .cancelled ? cooldown : shortCooldown)
             respond(BridgeMessages.error(code, for: request))
         case .abandoned:
             busyUntil = now().addingTimeInterval(cooldown)

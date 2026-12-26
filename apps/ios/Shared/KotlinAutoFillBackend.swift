@@ -15,6 +15,10 @@ struct KotlinAutoFillBackend: AutoFillBackend {
     var authenticator: BiometricAuthenticating = LAContextAuthenticator()
     var store: BiometricSecretStore = KeychainSecretStore()
     var reason = "保管庫を解錠して自動入力します"
+    /// 取り下げの印(`cancel()`)。backend ごとに 1 つ。
+    let cancellation = AutoFillUnlockCancellation()
+
+    func cancel() { cancellation.cancel() }
 
     func unlock() async -> AutoFillUnlockResult {
         guard let dir = directory(), let ready = Self.measured("DB を開く", { AutoFillReader.companion.open(dataDirectory: dir.path) }) as? AutoFillOpenResultReady else { return .needsApp }
@@ -28,7 +32,13 @@ struct KotlinAutoFillBackend: AutoFillBackend {
         let context = LAContext()
         context.localizedFallbackTitle = "" // パスワードでの解錠は本体でだけ行う
         context.localizedReason = reason
-        switch await authenticator.authenticate(reason: reason, context: context) {
+        // 取り下げられたら、OS の生体の確認を閉じる。すでに取り下げ済みなら、確認を出さない
+        guard cancellation.begin(onCancel: { context.invalidate() }) else { reader.close(); return .cancelled }
+        defer { cancellation.end() }
+        let authenticated = await authenticator.authenticate(reason: reason, context: context)
+        // 生体が通っていても、待っているあいだに取り下げられていたら鍵を読まない
+        guard !cancellation.isCancelled else { reader.close(); return .cancelled }
+        switch authenticated {
         case .success: break
         case .cancelled: reader.close(); return .cancelled
         case .unavailable: reader.close(); return .needsApp
@@ -37,6 +47,7 @@ struct KotlinAutoFillBackend: AutoFillBackend {
         let store = self.store
         let read = await Task.detached { Self.measured("生体の口から読む", { store.read(account: account, context: context) }) }.value
         context.invalidate()
+        guard !cancellation.isCancelled else { reader.close(); return .cancelled }
         switch read {
         case .data(let data):
             guard let parts = SecretPayload.decode(data),

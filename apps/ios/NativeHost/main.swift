@@ -43,16 +43,22 @@ func enclosingApp() -> URL? {
 
 /// アプリの受け口につなぐ。待ち受けが無ければ本体を起動して、受け口ができるまで待つ(10 秒まで)。
 func connectToApp() -> Int32? {
+    // テスト用のソケット(DEBUG だけ)は相手を確かめない。本番のソケットは、相手が本体(同じ Team の署名)のときだけ使う
     if let path = testSocketPath() { return BridgeWire.connect(path: path) }
     guard let path = BridgeWire.socketPath() else { return nil }
-    if let fd = BridgeWire.connect(path: path) { return fd }
+    func connectVerified() -> Int32? {
+        guard let fd = BridgeWire.connect(path: path) else { return nil }
+        guard BridgePeer.isOurApp(fd: fd) else { close(fd); return nil }
+        return fd
+    }
+    if let fd = connectVerified() { return fd }
     guard let app = enclosingApp() else { return nil }
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.addsToRecentItems = false
     NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: nil)
     for _ in 0..<50 {
         usleep(200_000)
-        if let fd = BridgeWire.connect(path: path) { return fd }
+        if let fd = connectVerified() { return fd }
     }
     return nil
 }

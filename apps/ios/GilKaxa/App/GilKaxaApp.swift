@@ -10,7 +10,7 @@ struct GilKaxaApp: App {
     #if os(macOS)
     init() {
         // Chrome 拡張の受け口(ADR-023)。署名なしのビルドとテストのホストでは始まらない
-        BridgeService.startIfPossible()
+        BridgeService.shared.startIfPossible()
     }
     #endif
 

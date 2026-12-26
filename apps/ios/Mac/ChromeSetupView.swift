@@ -9,8 +9,20 @@ struct ChromeSetupView: View {
         pickFolder: ChromeSetupView.pickChromeFolder
     )
 
+    @ObservedObject private var bridge = BridgeService.shared
+
     var body: some View {
         Form {
+            if bridge.state == .failed {
+                Section {
+                    Label("Chrome からの依頼を受け付けられません。GilKaxa をもう 1 つ開いていたら、閉じてください。", systemImage: Theme.Symbol.failure)
+                        .foregroundStyle(Theme.Palette.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chrome.bridgeFailed")
+                    Button("再試行") { bridge.start() }.accessibilityIdentifier("chrome.bridgeRetry")
+                }
+            }
             Section {
                 Text("Chrome の拡張「GilKaxa」から、このアプリで承認したパスワードを入力できるようにします。Chrome のフォルダを選ぶと、そこに連携の設定を 1 つ書きます。")
                     .fixedSize(horizontal: false, vertical: true)

@@ -9,6 +9,16 @@ struct BridgeRequest: Equatable {
     let requestId: String
     /// `http:` / `https:` の origin(拡張がブラウザから得た値)。
     let origin: String
+
+    /// 画面と OS の確認の文に出すホスト。検査済みの origin の文字列から、そのまま切り出す
+    ///(国際化ドメインは punycode のまま出す。見た目の似た文字に戻さない)。
+    var host: String {
+        var rest = Substring(origin)
+        if let scheme = rest.range(of: "://") { rest = rest[scheme.upperBound...] }
+        if rest.hasPrefix("["), let close = rest.firstIndex(of: "]") { return String(rest[...close]) }
+        if let colon = rest.lastIndex(of: ":") { rest = rest[..<colon] }
+        return String(rest)
+    }
 }
 
 enum BridgeErrorCode: String {
@@ -82,10 +92,11 @@ enum BridgeMessages {
     static let requestIdPattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
     static let originPattern = #"^https?://(\[[0-9a-f:.]+\]|[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?)(:[0-9]{1,5})?$"#
 
-    private static func matches(_ text: String, _ pattern: String) -> Bool {
-        // `$` が末尾の改行の前にも合うので、改行を含むものは先に落とす
-        guard !text.unicodeScalars.contains(where: { $0 == "\n" || $0 == "\r" }) else { return false }
-        return text.range(of: pattern, options: .regularExpression) != nil
+    /// 式が文字列の全体に一致するか。`$` は末尾の行の区切り(改行・U+2028・U+0085 など)の手前にも合うので、
+    /// 一致した範囲が文字列全体であることを確かめる。
+    static func matches(_ text: String, _ pattern: String) -> Bool {
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return false }
+        return range == text.startIndex..<text.endIndex
     }
 
     /// JSON の整数(真偽値と小数は整数として扱わない)。

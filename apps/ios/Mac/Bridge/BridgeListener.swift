@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 // Chrome 拡張の中継ヘルパーからの接続の受け口(ADR-023 (a))。UNIX ドメインソケット(モード 0600)で待ち受け、
 // 接続元を確かめ、要求の枠を 1 つ読んで渡し、応答の枠を 1 つ返して閉じる。中身は読まない・記録しない。
@@ -17,8 +16,8 @@ final class BridgeListener {
 
     /// 同時につなげる数(承認は 1 件ずつで、ほかは `busy` をすぐ返して閉じる。それを超える接続は受けない)。
     static let maxConnections = 8
-    /// 要求の枠を待つ時間(秒)と、応答を待つ時間の上限(秒。承認の期限 120 秒より長い)。
-    static let requestTimeout = 5
+    /// 要求の枠の全体が届くまでの期限(秒。テストで短くする)と、応答を待つ時間の上限(秒。承認の期限 120 秒より長い)。
+    static var requestTimeout = 5
     static let responseTimeout: TimeInterval = 150
 
     init(path: String, isAllowedPeer: @escaping (Int32) -> Bool, handler: @escaping Handler) {
@@ -51,8 +50,10 @@ final class BridgeListener {
             while true {
                 let peer = accept(fd, nil, nil)
                 if peer < 0 {
-                    if errno == EINTR { continue }
-                    return // 待ち受けを閉じた
+                    // 待ち受けを閉じた(`stop()`)ときだけ終わる。一時的な失敗(開けるファイルの数の上限など)では止めない
+                    if errno == EBADF || errno == EINVAL { return }
+                    if errno != EINTR { usleep(100_000) }
+                    continue
                 }
                 guard let self, self.reserve() else { close(peer); continue }
                 Thread.detachNewThread {
@@ -89,8 +90,10 @@ final class BridgeListener {
         guard isAllowedPeer(peer) else { return }
         var wait = timeval(tv_sec: Self.requestTimeout, tv_usec: 0)
         setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
-        // 上限を超える・途中で切れた枠は、受け付けずに閉じる
-        guard case .body(let body) = BridgeWire.readFrame(fd: peer, limit: BridgeWire.maxRequestBytes) else { return }
+        setsockopt(peer, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size)) // 読まない相手に応答を書き続けない
+        // 上限を超える・途中で切れた・期限までに届ききらない枠は、受け付けずに閉じる(少しずつ送って接続を占め続けさせない)
+        let due = Date().addingTimeInterval(TimeInterval(Self.requestTimeout))
+        guard case .body(let body) = BridgeWire.readFrame(fd: peer, limit: BridgeWire.maxRequestBytes, deadline: due) else { return }
 
         let exchange = Exchange()
         let handler = self.handler
@@ -142,40 +145,4 @@ final class BridgeListener {
             work?()
         }
     }
-}
-
-/// 接続元が GilKaxa の中継ヘルパーか(同じ Team の署名で、識別子がヘルパーのもの)を、接続の監査トークンで確かめる。
-/// 署名なしのビルドでは自分の Team が分からないので、誰も通さない。
-enum BridgePeer {
-    static var helperIdentifier: String { (Bundle.main.bundleIdentifier ?? "app.gilkaxa.ios") + ".nativehost" }
-
-    static func isOurHelper(fd: Int32) -> Bool {
-        guard let team = ownTeamIdentifier else { return false }
-        var token = audit_token_t()
-        var length = socklen_t(MemoryLayout<audit_token_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else { return false }
-        let tokenData = Data(bytes: &token, count: MemoryLayout<audit_token_t>.size)
-        var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: tokenData] as CFDictionary, [], &code) == errSecSuccess,
-              let code
-        else { return false }
-        let text = "anchor apple generic and identifier \"\(helperIdentifier)\" and certificate leaf[subject.OU] = \"\(team)\""
-        var requirement: SecRequirement?
-        guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
-    }
-
-    /// このアプリの署名の Team ID(署名なし・その場かぎりの署名では nil)。
-    static let ownTeamIdentifier: String? = {
-        var me: SecCode?
-        guard SecCodeCopySelf([], &me) == errSecSuccess, let me else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(me, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
-        var info: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
-              !team.isEmpty, team.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII })
-        else { return nil }
-        return team
-    }()
 }

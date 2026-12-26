@@ -47,16 +47,53 @@ private final class StubAuthenticator: BiometricAuthenticating {
     var result: BiometricAuthResult = .success
     func canEvaluate() -> Bool { enrolled }
     func domainState() -> Data? { enrolled ? Data([1]) : nil }
-    func authenticate(reason: String, context: LAContext) async -> BiometricAuthResult { result }
+    /// 生体の確認が出ているあいだに起きること(テストが取り下げを差し込む)。
+    var whileAsking: (() -> Void)?
+    var asked = 0
+    func authenticate(reason: String, context: LAContext) async -> BiometricAuthResult {
+        asked += 1
+        whileAsking?()
+        return result
+    }
 }
 
 private final class DictionaryStore: BiometricSecretStore {
     var items: [String: Data] = [:]
     var readOverride: BiometricSecretRead?
+    var reads = 0
     func exists(account: String) -> Bool { items[account] != nil }
     func write(_ data: Data, account: String) -> Bool { items[account] = data; return true }
-    func read(account: String, context: LAContext) -> BiometricSecretRead { readOverride ?? items[account].map { .data($0) } ?? .invalidated }
+    func read(account: String, context: LAContext) -> BiometricSecretRead {
+        reads += 1
+        return readOverride ?? items[account].map { .data($0) } ?? .invalidated
+    }
     func delete(account: String) { items[account] = nil }
+}
+
+/// 取り下げの印(`AutoFillUnlockCancellation`)。
+final class AutoFillUnlockCancellationTests: XCTestCase {
+    func testCancelRunsThePendingWorkOnceAndRefusesLaterUnlocks() {
+        let c = AutoFillUnlockCancellation()
+        var closed = 0
+        XCTAssertTrue(c.begin { closed += 1 })
+        XCTAssertFalse(c.isCancelled)
+        c.cancel()
+        c.cancel()
+        XCTAssertEqual(closed, 1, "生体の確認を閉じるのは 1 回")
+        XCTAssertTrue(c.isCancelled)
+        XCTAssertFalse(c.begin { closed += 1 }, "取り下げた後は始めない")
+        XCTAssertEqual(closed, 1)
+    }
+
+    func testAfterTheUnlockEndedCancelDoesNotTouchTheOldPrompt() {
+        let c = AutoFillUnlockCancellation()
+        var closed = 0
+        XCTAssertTrue(c.begin { closed += 1 })
+        c.end()
+        c.cancel()
+        XCTAssertEqual(closed, 0)
+        XCTAssertTrue(c.isCancelled)
+    }
 }
 
 /// 自動入力拡張の画面の状態(T111)。生体が通るまで候補も値も出さない。
@@ -440,6 +477,20 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         forPasskey.close()
         XCTAssertEqual(forPasskey.registerPasskey(newRequest), .unavailable, "閉じた後は作らない")
         XCTAssertNil(forPasskey.passkeyAssertion(recordId: staged, request: request), "閉じた後は署名しない")
+
+        // 取り下げ(依頼が無くなった): 生体が通っていても鍵を読まない。取り下げた後は、生体の確認も出さない
+        let withdrawn = KotlinAutoFillBackend(directory: { self.dir }, authenticator: auth, store: store)
+        let readsBefore = store.reads, askedBefore = auth.asked
+        auth.whileAsking = { withdrawn.cancel() } // 確認が出ているあいだに取り下げ、そのあと生体は「成功」を返す
+        guard case .cancelled = await withdrawn.unlock() else { return XCTFail("取り下げたら開かない") }
+        XCTAssertEqual(auth.asked, askedBefore + 1)
+        XCTAssertEqual(store.reads, readsBefore, "鍵を読まない")
+        auth.whileAsking = nil
+        guard case .cancelled = await withdrawn.unlock() else { return XCTFail("取り下げた後も開かない") }
+        XCTAssertEqual(auth.asked, askedBefore + 1, "生体の確認を出さない")
+        XCTAssertEqual(store.reads, readsBefore)
+        guard case .unlocked(let stillWorks) = await backend.unlock() else { return XCTFail("ほかの backend には影響しない") }
+        stillWorks.close()
 
         // 生体の失敗・取り消し・未登録・無効化: 値に届かない
         auth.result = .failed
