@@ -35,7 +35,7 @@
 - 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
 - 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
 - 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
-- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。`-gkxSpikeS4 <件数>` は S-4 の計測の用意(合成のログインを App Group の `GilKaxa-S4` に作る。そのあいだ DEBUG の拡張はそこを読む。本体を普通に起動すると片付く。`docs/spikes/S-4.md`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。`-gkxDemoItems 1` は、解錠なしで画面を確かめるための見本(メモリ上の口。アイテム・保管庫・家族リカバリー)で、`-gkxDemoRecovery alert|undo` を足すと「自分への要求が進んでいる」「取り消せる完了が 2 件ある」の見本になる。Loopback の操作パネルの `debug.loopback.family.*` は、家族(父 = 管理者)と別の端末の役をプロセス内で動かす(招待・承認・復旧の開始と承認・48 時間の時計)。`-gkxSpikeS4 <件数>` は S-4 の計測の用意(合成のログインを App Group の `GilKaxa-S4` に作る。そのあいだ DEBUG の拡張はそこを読む。本体を普通に起動すると片付く。`docs/spikes/S-4.md`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
 
 ---
 
@@ -167,6 +167,11 @@
 | 自分のコミットに、ほかの人の変更が紛れる(またはその逆) | 索引に載せた変更(`git mv` / `git add`)は、次に誰がコミットしても入る(同じ作業ツリーを複数のエージェントが使う) | コミットの前に `git diff --cached --stat` を見る |
 | シミュレータが見つからず `make ios-test` が始まらない | 新しい iOS のランタイムが入ると、`name=` の宛先は OS:latest を探して見つからない | 宛先は ID で指定する(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`) |
 | Chrome 拡張の入力がページで `ReferenceError` になる | `chrome.scripting.executeScript` は関数の本文だけを送る | `apps/extensions/chrome/fill.js` の関数は、外の名前(import・ファイルの上の定数)を参照しない |
+| XCUITest で、List の行の中の `Menu` の項目が見つからない | 行の中のメニューの項目は、開いても要素として見つからない | 行の中に `Menu` を置かず、sheet で選ばせる(別の保管庫へ移す先は sheet の一覧にした) |
+| XCUITest で、画面の下のボタンを押した後の失敗の表示が見つからない | 失敗を `Form` の先頭に出すと、画面の外の行になり要素が作られない | 失敗は、押したボタンのそばに出す |
+| `fullScreenCover(isPresented:)` を閉じても、画面が前の状態のまま | `fullScreenCover(isPresented:)` に渡しただけの `@State` は、変わっても body を読み直さない | `onDismiss` で読み直す |
+| 覆いを閉じた直後に出すはずの別の覆いが出ない | 覆いが閉じるのと同時に、別の覆いを出そうとしている | 同時に出さない。根の画面の置き換えで出す(家族リカバリーの完了の直後の、新しいキットの保存の画面。`RootView` の `RecoveryOverlay`) |
+| XCUITest で、Form の `.pickerStyle(.inline)` の選択肢が見つからない | 選択肢は Button として現れる(セルや静的なテキストではない) | `buttons[...]` で探す |
 | Mac の無人のテストで、キットの PDF を書くところが 513(書き込みの権限が無い)で落ちることがある | `KitDocument.writePDF` は `.completeFileProtection`(ロック中は読めない保護)を付けて書く。Mac の画面がロックされているあいだは作れない(推測) | Mac のテストは保護なしで一時ファイルに書く(`MacOnboardingTests`)。本体の書き方は変えない |
 | Mac の画面の取得(スクリーンショット)に、ほかのウインドウや画面全体が写る | 画面全体や範囲の指定で撮っている | ウインドウ ID を指定して撮る(`screencapture -l <ウインドウ ID>`) |
 | QR の読み取りが、中身が空の QR で「読めた」として先へ進む | OS(CoreImage)は空の文字列の QR も検出して返す | 読み取り側で、空の文字列は「読めなかった」に倒す(`QRFileReader` の `nonEmpty`) |

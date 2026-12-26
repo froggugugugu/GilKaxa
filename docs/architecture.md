@@ -42,7 +42,7 @@ shared/
 ├── app/                   # L4。onboarding / vault / admin / importer / search(検索とタグの索引)/ recovery(家族リカバリー)がユースケース。device / common / passkey はユースケースではない共有の土台。wiring が組み立ての入口(Swift への公開面)
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
-apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Sync / Admin / Security)。Tests/ と UITests/ を持つ
+apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Vaults / Recovery / Sync / Admin / Security)。Tests/ と UITests/ を持つ
 ├── Mac/                   # Mac だけのソース(3 ペイン・QR の読み取り・キットの印刷と PDF の保存)
 ├── MacTests/              # Mac 固有のテスト(ターゲット GilKaxaMacTests。Tests/ も同じターゲットに入る)
 apps/extensions/chrome/    # Chrome 拡張(MV3)。test/ と scripts/package.sh
