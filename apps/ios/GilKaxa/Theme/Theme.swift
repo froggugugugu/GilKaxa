@@ -56,6 +56,8 @@ enum Theme {
         static let memberDisabled = "person.fill.xmark"
         /// 再読み込み・再送
         static let reload = "arrow.clockwise"
+        /// 「保管庫を管理」(iOS のメニューと Mac の左のペインで同じ)。
+        static let manageVaults = "square.stack.3d.up"
         /// ログインのウェブサイトを Safari で開く。
         static let openWebsite = "safari"
     }

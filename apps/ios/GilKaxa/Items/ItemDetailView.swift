@@ -118,6 +118,7 @@ struct ItemDetailContent: View {
                 }
             }
             ItemVaultSection(summary: d.summary) { router.closeDetail() }
+            ItemTagsSection(itemId: d.summary.itemId, gateway: model.gatewayForRestore) { model.reload() }
             if model.fields.contains(where: \.isSecret) {
                 Section {
                     Button(model.revealSecrets ? "秘密を伏せる" : "秘密を表示する",

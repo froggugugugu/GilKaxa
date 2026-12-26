@@ -195,7 +195,7 @@ final class LoopbackHarness: ObservableObject {
     @Published private(set) var familyStatus = "none"
     /// 父(管理者)が出した招待(名簿を検証できる本物の招待。`server.issueInvite` の member 招待では共有も家族リカバリーも使えない)。
     @Published private(set) var familyInvite = ""
-    /// 子の新しい端末に読ませる接続 QR。
+    /// 子の新しい端末に読ませる承認者の QR。
     @Published private(set) var familyConnectQr = ""
 
     private static let familyPassword = "family recovery password 1"
@@ -271,7 +271,7 @@ final class LoopbackHarness: ObservableObject {
         }
     }
 
-    /// 父(管理者)と子(メンバー)の家を作り、子が父を承認者に選ぶ。子の新しい端末に読ませる接続 QR を出す。
+    /// 父(管理者)と子(メンバー)の家を作り、子が父を承認者に選ぶ。子の新しい端末に読ませる承認者の QR を出す。
     func stageFamily() async {
         await createFather()
         guard let father, !familyInvite.isEmpty else { return }
@@ -452,7 +452,7 @@ private struct LoopbackDebugPanel: View {
                     .accessibilityIdentifier("debug.loopback.family.finishOther")
                     Button("父と子の家を作り、子が父を承認者にする") { Task { await harness.stageFamily() } }
                         .accessibilityIdentifier("debug.loopback.family.stage")
-                    Text(harness.familyConnectQr.isEmpty ? "(接続 QR なし)" : harness.familyConnectQr)
+                    Text(harness.familyConnectQr.isEmpty ? "(承認者の QR なし)" : harness.familyConnectQr)
                         .font(.caption.monospaced()).lineLimit(2)
                         .accessibilityIdentifier("debug.loopback.family.connectQr")
                     Button("父が、この端末の始めた復旧を承認する") { Task { await harness.fatherApprovesRecovery(startedBy: container.app?.runtime) } }

@@ -482,7 +482,7 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertEqual(result, "finish=notAvailableYet")
     }
 
-    /// 新しい端末: 接続 QR → 復旧の QR と照合の語 → 承認から 48 時間は完了できない → 過ぎたら新しいパスワードで完了し、新しいキットを保存するまで進めない。
+    /// 新しい端末: 承認者の QR → 復旧の QR と照合の語 → 承認から 48 時間は完了できない → 過ぎたら新しいパスワードで完了し、新しいキットを保存するまで進めない。
     func testFamilyRecoveryOnANewDeviceWaits48HoursThenSavesANewKit() {
         let panel = LoopbackPanel(app: app)
         var connectQr = ""
@@ -584,5 +584,44 @@ final class LoopbackUITests: XCTestCase {
         restore.waitForDisappearance()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         items.row(named: "捨てる銀行").wait(UIWait.slow)
+    }
+
+    // MARK: タグと検索(FR-026)
+
+    /// 詳細でタグを付ける → 一覧のメニューでタグで絞る → タグでも検索に当たる。
+    func testTagAnItemThenFilterByTagAndSearchByTag() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        var edit = items.add()
+        edit.fillLogin(name: "タグの銀行", username: "hanako", password: "pw-1", url: "https://bank.example")
+        edit.save()
+        edit = items.add()
+        edit.fillLogin(name: "タグなしの通販", username: "taro", password: "pw-2", url: "https://shop.example")
+        edit.save()
+
+        _ = items.open(named: "タグの銀行")
+        app.buttons["detail.tags.edit"].tapVisible(in: app)
+        app.textFields["tags.input"].replaceText("お金/銀行", in: app)
+        app.buttons["tags.save"].tap()
+        app.element("detail.tag.お金/銀行").wait(UIWait.slow, "付けたタグが詳細に出る")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // メニューの「タグ」で絞る(上のタグを選ぶと、下のタグが付いたものも出る)
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["タグ"].wait().tap()
+        app.buttons["お金(1)"].wait().tap()
+        items.row(named: "タグの銀行").wait()
+        XCTAssertFalse(items.row(named: "タグなしの通販").exists, "タグの無いアイテムは出ない")
+
+        app.buttons["items.menu"].tap()
+        app.buttons["タグ"].wait().tap()
+        app.buttons["すべてのタグ"].wait().tap()
+        items.row(named: "タグなしの通販").wait()
+
+        // タグも検索の対象
+        items.search("お金")
+        items.row(named: "タグの銀行").wait()
+        XCTAssertFalse(items.row(named: "タグなしの通販").exists)
+        items.clearSearch()
     }
 }

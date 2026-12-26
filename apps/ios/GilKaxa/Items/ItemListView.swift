@@ -7,13 +7,15 @@ struct ItemListView: View {
     var kindFilter: ItemKind?
     /// 保管庫での絞り込み(Mac の 3 ペインの左の選択。nil なら、iOS は一覧の「保管庫」のメニューで選ぶ)。
     var vaultFilter: String?
+    /// タグでの絞り込み(Mac の 3 ペインの左の選択。nil なら、iOS は一覧のメニューで選ぶ)。
+    var tagFilter: String?
     /// 行の選択(Mac の 3 ペイン。nil なら iOS と同じく、行を押すと詳細へ進む)。
     var selection: Binding<String?>?
 
     var body: some View {
         ItemListContent(
             model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), care: ItemCareBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
-            vaults: VaultsBackend.gateway(for: container), kindFilter: kindFilter, vaultFilter: vaultFilter, selection: selection
+            vaults: VaultsBackend.gateway(for: container), kindFilter: kindFilter, vaultFilter: vaultFilter, tagFilter: tagFilter, selection: selection
         )
     }
 }
@@ -32,9 +34,11 @@ struct ItemListContent: View {
     private let vaultsGateway: VaultsGateway?
     private let kindFilter: ItemKind?
     private let fixedVault: String?
+    private let fixedTag: String?
     private let selection: Binding<String?>?
 
-    init(model: ItemListViewModel, vaults: VaultsGateway? = nil, kindFilter: ItemKind? = nil, vaultFilter: String? = nil, selection: Binding<String?>? = nil) {
+    init(model: ItemListViewModel, vaults: VaultsGateway? = nil, kindFilter: ItemKind? = nil, vaultFilter: String? = nil, tagFilter: String? = nil, selection: Binding<String?>? = nil) {
+        fixedTag = tagFilter
         _model = StateObject(wrappedValue: model)
         vaultsGateway = vaults
         self.kindFilter = kindFilter
@@ -59,7 +63,11 @@ struct ItemListContent: View {
     var body: some View {
         let rows = model.filtered(kind: kindFilter, vaultId: vaultId)
         list(rows: rows)
-            .onAppear { reloadVaults() }
+            .onAppear {
+                reloadVaults()
+                if selection != nil { model.tag = fixedTag }
+            }
+            .onChange(of: fixedTag) { _, now in model.tag = now }
             .onChange(of: model.items) { _, _ in reloadVaults() } // 同期で保管庫が増減したら、一覧と一緒に読み直す
     }
 
@@ -152,9 +160,9 @@ struct ItemListContent: View {
             }
         }
         .accessibilityIdentifier("items.list")
-        .navigationTitle(kindFilter?.title ?? currentVault?.title ?? "アイテム")
+        .navigationTitle(kindFilter?.title ?? currentVault?.title ?? model.tag ?? "アイテム")
         // 検索欄はタイトルの下に常に出す。iOS 26 の既定(画面下に浮かぶ検索)だと、下端の同期の帯(RootView)と重なって押せない
-        .searchable(text: $model.query, placement: .itemListSearch, prompt: "タイトル・URL・ユーザー名")
+        .searchable(text: $model.query, placement: .itemListSearch, prompt: "タイトル・URL・ユーザー名・タグ")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("追加", systemImage: "plus") { showNewItem = true }
@@ -195,14 +203,25 @@ extension ItemListContent {
                     }
                 }
             }
-            Button("保管庫を管理", systemImage: "square.stack.3d.up") { router.push(.vaults) }
+            if !model.tagTree.isEmpty {
+                Picker("タグ", selection: $model.tag) {
+                    Text("すべてのタグ").tag(nil as String?)
+                    ForEach(TagNodeModel.flatten(model.tagTree)) { n in
+                        // 階層は字下げで出す(メニューの中に入れ子は作らない)
+                        Text(String(repeating: "  ", count: n.depth) + "\(n.name)(\(n.count))").tag(n.path as String?)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("items.menu.tags")
+            }
+            Button("保管庫を管理", systemImage: Theme.Symbol.manageVaults) { router.push(.vaults) }
                 .accessibilityIdentifier("items.menu.vaults")
             Button("家族リカバリー", systemImage: "person.2.badge.key") { router.push(.familyRecovery) }
                 .accessibilityIdentifier("items.menu.familyRecovery")
             Button("ゴミ箱", systemImage: "trash") { router.push(.trash) }
                 .accessibilityIdentifier("items.menu.trash")
         } label: {
-            Label("メニュー", systemImage: vaultId == nil ? "ellipsis.circle" : "ellipsis.circle.fill")
+            Label("メニュー", systemImage: vaultId == nil && model.tag == nil ? "ellipsis.circle" : "ellipsis.circle.fill")
         }
         .accessibilityIdentifier("items.menu")
     }

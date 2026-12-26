@@ -17,7 +17,7 @@ enum UpdatedByText {
 @MainActor
 final class ItemListViewModel: ObservableObject {
     @Published private(set) var items: [ItemSummary] = []
-    @Published var query = ""
+    @Published var query = "" { didSet { if query != oldValue { refilter() } } }
     @Published private(set) var restoreMarkedCount = 0
     /// 「パスワード変更を促す一覧」の件数(0 なら入口を出さない)。
     @Published private(set) var passwordReviewCount = 0
@@ -45,21 +45,20 @@ final class ItemListViewModel: ObservableObject {
     /// 検索中は一覧の上の入口を隠す。
     var showsConflictsEntry: Bool { conflictCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// 検索の絞り込み。空白で区切った語がすべて、タイトル・URL・ユーザー名のどれかに含まれる(大文字小文字・全半角を区別しない)。
-    var filtered: [ItemSummary] { items.filter { Self.matches($0, query: query) } }
+    /// 検索とタグで絞った結果。当たり方と並びは Kotlin の索引が決める(Swift で比べない。FR-026)。
+    @Published private(set) var filtered: [ItemSummary] = []
+    /// タグでの絞り込み(正規形のパス。nil は絞らない)。
+    @Published var tag: String? { didSet { if tag != oldValue { refilter() } } }
+    /// タグの木(絞り込みの選択肢)。
+    @Published private(set) var tagTree: [TagNodeModel] = []
+
+    private func refilter() {
+        filtered = gateway.search(query: query, tag: tag)
+    }
 
     /// 種類でも絞る(Mac の 3 ペインの左の選択。nil は種類で絞らない)。
     func filtered(kind: ItemKind?, vaultId: String? = nil) -> [ItemSummary] {
         filtered.filter { (kind == nil || $0.kind == kind) && (vaultId == nil || $0.vaultId == vaultId) }
-    }
-
-    static func matches(_ item: ItemSummary, query: String) -> Bool {
-        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        if tokens.isEmpty { return true }
-        let haystacks = [item.name, item.url ?? "", item.username ?? ""]
-        return tokens.allSatisfy { t in
-            haystacks.contains { $0.range(of: t, options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]) != nil }
-        }
     }
 
     func reload() {
@@ -68,6 +67,10 @@ final class ItemListViewModel: ObservableObject {
         passwordReviewCount = gateway.passwordChangeReview().count
         passkeyImportNotice = gateway.passkeyImportNotice()
         conflictCount = care?.conflicts().reduce(0) { $0 + $1.copies.count } ?? 0
+        tagTree = gateway.tagTree()
+        // 選んでいたタグが無くなったら、絞り込みを外す
+        if let t = tag, !TagNodeModel.flatten(tagTree).contains(where: { $0.path == t }) { tag = nil }
+        refilter()
         loaded = true
     }
 

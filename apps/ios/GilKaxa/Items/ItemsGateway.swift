@@ -22,6 +22,17 @@ protocol ItemsGateway: AnyObject {
     /// 履歴の版に戻す(その版の内容が新しい版になる)。いまと同じ内容なら何も書かず false。判定は Kotlin。
     @discardableResult func restoreVersion(itemId: String, version: Int64) throws -> Bool
 
+    /// 検索(FR-026)。当たり方と並びは Kotlin の `ItemSearchIndex`(名前・URL・ユーザー名・タグ。秘密は対象にしない)。
+    /// `query` が空なら全件(名前順)。`tag` があれば、そのタグかその下のタグが付いたものに絞る。
+    func search(query: String, tag: String?) -> [ItemSummary]
+    /// タグの木(最上位のタグの一覧)。
+    func tagTree() -> [TagNodeModel]
+    /// 使われているタグ(正規形。入力の候補)。
+    func allTags() -> [String]
+    func tags(itemId: String) -> [String]
+    /// タグだけを付け替える(どの種類でも)。正規形へそろえるのは Kotlin。いまと同じなら false。
+    @discardableResult func setTags(itemId: String, tags: [String]) throws -> Bool
+
     func rejectedChanges() -> [RejectedChangeModel]
     @discardableResult func retryRejected(id: Int64) -> Bool
     @discardableResult func discardRejected(id: Int64) -> Bool
@@ -99,6 +110,11 @@ final class UnavailableItemsGateway: ItemsGateway {
     func update(itemId: String, _ draft: ItemDraft) throws { throw ItemsGatewayError.locked }
     func delete(itemId: String) throws { throw ItemsGatewayError.locked }
     func restoreVersion(itemId: String, version: Int64) throws -> Bool { throw ItemsGatewayError.locked }
+    func search(query: String, tag: String?) -> [ItemSummary] { [] }
+    func tagTree() -> [TagNodeModel] { [] }
+    func allTags() -> [String] { [] }
+    func tags(itemId: String) -> [String] { [] }
+    func setTags(itemId: String, tags: [String]) throws -> Bool { throw ItemsGatewayError.locked }
     func rejectedChanges() -> [RejectedChangeModel] { [] }
     func retryRejected(id: Int64) -> Bool { false }
     func discardRejected(id: Int64) -> Bool { false }
@@ -219,6 +235,55 @@ final class InMemoryItemsGateway: ItemsGateway {
         }
         if draft == l.draft { return false }
         versions[itemId]!.append(StoredVersion(version: l.version + 1, draft: draft, deleted: false, author: currentMemberId, updatedAt: now(), pending: true))
+        return true
+    }
+
+    // 検索とタグ(テストと見本用の簡単な実装。本物の当たり方・正規形は Kotlin が決める)
+    private(set) var tagsById: [String: [String]] = [:]
+
+    func search(query: String, tag: String?) -> [ItemSummary] {
+        let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        return list()
+            .filter { item in
+                let own = tagsById[item.itemId] ?? []
+                if let tag, !tag.isEmpty, !own.contains(where: { $0 == tag || $0.hasPrefix(tag + "/") }) { return false }
+                let haystacks = [item.name, item.url ?? "", item.username ?? ""] + own
+                return tokens.allSatisfy { t in
+                    haystacks.contains { $0.range(of: t, options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive]) != nil }
+                }
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func allTags() -> [String] {
+        let live = Set(list().map(\.itemId))
+        return Array(Set(tagsById.filter { live.contains($0.key) }.values.flatMap { $0 })).sorted()
+    }
+
+    func tagTree() -> [TagNodeModel] {
+        let live = Set(list().map(\.itemId))
+        let sets = tagsById.filter { live.contains($0.key) }.values
+        func nodes(under prefix: String, depth: Int) -> [TagNodeModel] {
+            let all = sets.flatMap { $0 }.filter { prefix.isEmpty || $0.hasPrefix(prefix + "/") }
+            let names = Set(all.compactMap { $0.dropFirst(prefix.isEmpty ? 0 : prefix.count + 1).split(separator: "/").first.map(String.init) })
+            return names.sorted().map { name in
+                let path = prefix.isEmpty ? name : prefix + "/" + name
+                let count = sets.filter { tags in tags.contains { $0 == path || $0.hasPrefix(path + "/") } }.count
+                return TagNodeModel(path: path, name: name, depth: depth, count: count, children: nodes(under: path, depth: depth + 1))
+            }
+        }
+        return nodes(under: "", depth: 0)
+    }
+
+    func tags(itemId: String) -> [String] { tagsById[itemId] ?? [] }
+
+    func setTags(itemId: String, tags: [String]) throws -> Bool {
+        try requireWritable()
+        guard let l = latest(itemId), !l.deleted else { throw ItemsGatewayError.notFound }
+        let cleaned = Array(Set(tags.map { $0.trimmingCharacters(in: .whitespaces) })).sorted()
+        guard !cleaned.contains(where: { $0.isEmpty || $0.hasPrefix("/") || $0.hasSuffix("/") }) else { throw ItemsGatewayError.failed }
+        if cleaned == (tagsById[itemId] ?? []) { return false }
+        tagsById[itemId] = cleaned
         return true
     }
 

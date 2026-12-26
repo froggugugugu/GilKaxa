@@ -387,7 +387,7 @@ struct FamilyRecoveryContent: View {
                         Text(p.name)
                         Spacer(minLength: 0)
                         if p.connectQr != nil {
-                            Button("接続 QR を表示") { connectQrFor = p }
+                            Button("承認者の QR を表示") { connectQrFor = p }
                                 .buttonStyle(.borderless)
                                 .accessibilityIdentifier("recovery.help.connectQr.\(p.memberId)")
                         }
@@ -399,7 +399,7 @@ struct FamilyRecoveryContent: View {
             } header: {
                 Text("あなたを承認者に選んでいる人")
             } footer: {
-                Text("手伝うとき: 1) 本人の新しい端末に「接続 QR」を読み取ってもらう。2) 新しい端末に出た「復旧の QR」をここで読み取り、照合の語を見比べて承認する。必ず、本人が目の前に居ることを確かめてください。")
+                Text("手伝うとき: 1) 本人の新しい端末に「承認者の QR」を読み取ってもらう。2) 新しい端末に出た「復旧の QR」をここで読み取り、照合の語を見比べて承認する。必ず、本人が目の前に居ることを確かめてください。")
             }
         }
     }
@@ -491,9 +491,9 @@ enum RecoveryBackend {
     #endif
 }
 
-// MARK: - 承認者: 接続 QR を見せる
+// MARK: - 承認者: 承認者の QR を見せる
 
-/// 復旧する本人の新しい端末に読んでもらう接続 QR(接続先・指紋・その人のメンバー ID。秘密は入らない)。
+/// 復旧する本人の新しい端末に読んでもらう承認者の QR(接続先・指紋・その人のメンバー ID。秘密は入らない)。
 struct RecoveryConnectQrView: View {
     let person: ApproverForModel
     let onClose: () -> Void
@@ -507,7 +507,7 @@ struct RecoveryConnectQrView: View {
                         .padding(Theme.Spacing.s)
                         .background(Theme.Palette.qrBackground)
                         .frame(maxWidth: .infinity)
-                        .accessibilityLabel("\(person.name)の接続 QR")
+                        .accessibilityLabel("\(person.name)に見せる承認者の QR")
                         .accessibilityIdentifier("recovery.connectQr")
                         .modifier(DebugAccessibilityValue(value: text))
                 }
@@ -515,7 +515,7 @@ struct RecoveryConnectQrView: View {
                 Text("\(person.name)の新しい端末で GilKaxa を開き、「家族に手伝ってもらって復旧する」からこの QR を読み取ってもらいます。この QR に秘密は入っていません。")
             }
         }
-        .navigationTitle("接続 QR")
+        .navigationTitle("承認者の QR")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる", action: onClose).accessibilityIdentifier("recovery.connectQr.close") } }
     }

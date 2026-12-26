@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// 新しい端末の家族リカバリー(マスターパスワードもリカバリーキットも無いとき。FR-023)。
-/// 1) 承認者の端末に出してもらった接続 QR を読む → 2) この端末の「復旧の QR」と照合の語を承認者に見せる
+/// 1) 承認者の端末に出してもらった承認者の QR を読む → 2) この端末の「復旧の QR」と照合の語を承認者に見せる
 /// → 3) 承認から 48 時間が過ぎたら、新しいマスターパスワードを決めて完了する → 新しいリカバリーキットを保存する。
-/// 始めた内容は端末に残る(アプリを開き直しても続きから)。サーバーの URL は入力しない(接続 QR から受け取る)。
+/// 始めた内容は端末に残る(アプリを開き直しても続きから)。サーバーの URL は入力しない(承認者の QR から受け取る)。
 struct RecoveryNewDeviceView: View {
     @StateObject private var model: RecoveryNewDeviceViewModel
     private let onClose: () -> Void
@@ -69,14 +69,14 @@ struct RecoveryNewDeviceContent: View {
         }
     }
 
-    // MARK: 1. 接続 QR
+    // MARK: 1. 承認者の QR
 
     @ViewBuilder private var scanSections: some View {
         Section {
             VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                Text("接続 QR を読み取る").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
+                Text("承認者の QR を読み取る").font(.title2.bold()).foregroundStyle(Theme.Palette.primaryText)
                     .accessibilityAddTraits(.isHeader)
-                Text("マスターパスワードもリカバリーキットも無いときの手順です。家族リカバリーで決めておいた承認者に、目の前で手伝ってもらいます。承認者の GilKaxa の「家族リカバリー」に出る接続 QR \(QRScanWording.howTo)")
+                Text("マスターパスワードもリカバリーキットも無いときの手順です。家族リカバリーで決めておいた承認者に、目の前で手伝ってもらいます。承認者の GilKaxa の「家族リカバリー」に出る「承認者の QR」 \(QRScanWording.howTo)")
                     .font(.body).foregroundStyle(Theme.Palette.secondaryText)
             }
         }
@@ -86,13 +86,13 @@ struct RecoveryNewDeviceContent: View {
             scanner
                 .frame(height: 280)
                 .frame(maxWidth: .infinity)
-                .accessibilityLabel("接続 QR の読み取り枠")
+                .accessibilityLabel("承認者の QR の読み取り枠")
                 .accessibilityIdentifier("recovery.new.scanner")
         }
         .listRowInsets(EdgeInsets())
         #if DEBUG
         Section("テスト用(DEBUG ビルドのみ)") {
-            TextField("接続 QR の文字列を貼り付け", text: $model.pastedQr, axis: .vertical)
+            TextField("承認者の QR の文字列を貼り付け", text: $model.pastedQr, axis: .vertical)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("recovery.new.debug.qrText")

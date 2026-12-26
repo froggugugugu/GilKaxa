@@ -168,7 +168,38 @@ final class KotlinItemsGateway: ItemsGateway {
 
     // MARK: ItemsGateway
 
-    func list() -> [ItemSummary] { vault.listItems().map(summary(from:)) }
+    func list() -> [ItemSummary] {
+        index = nil // 一覧を読み直したら、検索の索引も作り直す
+        return vault.listItems().map(summary(from:))
+    }
+
+    /// 検索の索引(Kotlin がメモリの中だけに作る。一覧を読み直すまで使い回す)。
+    private var index: ItemSearchIndex?
+    private func searchIndex() -> ItemSearchIndex {
+        if let index { return index }
+        let made = vault.searchIndex()
+        index = made
+        return made
+    }
+
+    func search(query: String, tag: String?) -> [ItemSummary] {
+        searchIndex().items(query: query, tag: tag ?? "").map(summary(from:))
+    }
+
+    private static func node(_ n: TagNode) -> TagNodeModel {
+        TagNodeModel(path: n.path, name: n.name, depth: Int(n.depth), count: Int(n.count), children: n.children.map(node))
+    }
+
+    func tagTree() -> [TagNodeModel] { searchIndex().tagTree.map(Self.node) }
+    func allTags() -> [String] { searchIndex().allTags }
+    func tags(itemId: String) -> [String] { find(itemId).flatMap(form)?.tags ?? [] }
+
+    func setTags(itemId: String, tags: [String]) throws -> Bool {
+        guard !vault.isLocked else { throw ItemsGatewayError.locked }
+        guard let v = find(itemId) else { throw ItemsGatewayError.notFound }
+        index = nil
+        return (try unwrap(vault.setItemTags(vaultId: v.vaultId, itemId: itemId, tags: tags)) as? KotlinBoolean)?.boolValue ?? false
+    }
 
     private func find(_ itemId: String) -> ItemView? { vault.listItems().first { $0.itemId == itemId } }
 

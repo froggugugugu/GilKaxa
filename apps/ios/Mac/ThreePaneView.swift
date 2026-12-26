@@ -6,7 +6,10 @@ struct ThreePaneView: View {
     @EnvironmentObject private var container: AppContainer
 
     var body: some View {
-        ThreePaneContent(vaults: VaultListViewModel(gateway: VaultsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)))
+        ThreePaneContent(
+            vaults: VaultListViewModel(gateway: VaultsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
+            tags: TagTreeViewModel(gateway: ItemsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container))
+        )
     }
 }
 
@@ -14,18 +17,24 @@ struct ThreePaneContent: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var container: AppContainer
     @StateObject private var vaults: VaultListViewModel
+    @StateObject private var tags: TagTreeViewModel
     @State private var sidebar: SidebarItem = .all
 
-    init(vaults: VaultListViewModel) { _vaults = StateObject(wrappedValue: vaults) }
+    init(vaults: VaultListViewModel, tags: TagTreeViewModel) {
+        _vaults = StateObject(wrappedValue: vaults)
+        _tags = StateObject(wrappedValue: tags)
+    }
 
     var body: some View {
         let isAdmin = AdminAccess.isAdmin(container)
         NavigationSplitView {
             List(selection: sidebarBinding) {
-                ForEach(ThreePane.sidebar(isAdmin: isAdmin, vaults: vaults.vaults)) { section in
+                ForEach(ThreePane.sidebar(isAdmin: isAdmin, vaults: vaults.vaults, tags: tags.tree)) { section in
                     Section {
                         ForEach(section.items) { item in
                             Label(item.title, systemImage: item.symbol)
+                                .padding(.leading, CGFloat(ThreePane.indent(of: item)) * Theme.Spacing.m)
+                                .badge(ThreePane.badge(of: item))
                                 .tag(item)
                                 .accessibilityIdentifier("sidebar.\(item.id)")
                         }
@@ -51,6 +60,7 @@ struct ThreePaneContent: View {
                 } else {
                     ItemListView(
                         kindFilter: ThreePane.kindFilter(for: sidebar), vaultFilter: ThreePane.vaultFilter(for: sidebar),
+                        tagFilter: ThreePane.tagFilter(for: sidebar),
                         selection: $router.rootDetailItemId
                     )
                 }
@@ -80,8 +90,9 @@ struct ThreePaneContent: View {
         .onChange(of: isAdmin) { _, now in sidebar = ThreePane.validSidebar(sidebar, isAdmin: now) }
         .onChange(of: vaults.vaults) { _, now in sidebar = ThreePane.validSidebar(sidebar, vaults: now) }
         .onChange(of: router.path) { _, _ in vaults.reload() } // 右のペインで保管庫を作った・抜けたあと、左の並びを読み直す
-        .onAppear { vaults.start() }
-        .onDisappear { vaults.stop() }
+        .onChange(of: tags.tree) { _, now in sidebar = ThreePane.validSidebar(sidebar, tags: now) }
+        .onAppear { vaults.start(); tags.start() }
+        .onDisappear { vaults.stop(); tags.stop() }
     }
 
     /// 左の選択。区分を変えたら、中央の選択と右の遷移を捨てる(絞り込みに残るかは一覧を読み直すまで分からないため、選び直してもらう)。

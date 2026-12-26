@@ -124,7 +124,7 @@ struct ApproverCandidateModel: Identifiable, Equatable {
 struct ApproverForModel: Identifiable, Equatable {
     let memberId: String
     let name: String
-    /// その人の新しい端末に読ませる接続 QR(出せなければ nil)。
+    /// その人の新しい端末に読ませる承認者の QR(出せなければ nil)。
     let connectQr: String?
 
     var id: String { memberId }

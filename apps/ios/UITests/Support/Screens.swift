@@ -357,7 +357,7 @@ struct LoopbackPanel {
         return text.label.replacingOccurrences(of: "family=", with: "")
     }
 
-    /// 家族リカバリーの相手役が出した文字列(招待・接続 QR)。
+    /// 家族リカバリーの相手役が出した文字列(招待・承認者の QR)。
     func familyText(_ id: String, prefix: String) -> String {
         let text = scrollIntoView(app.staticTexts["debug.loopback.family.\(id)"])
         text.waitForLabel("BEGINSWITH", prefix)

@@ -149,4 +149,25 @@ final class ThreePaneTests: XCTestCase {
         router.lock()
         XCTAssertNil(router.rootDetailItemId, "ロックで復号済みの画面を残さない")
     }
+
+    // MARK: タグの木(FR-026)
+
+    func testSidebarShowsTheTagTreeAndFiltersByTag() {
+        let tree = [TagNodeModel(path: "お金", name: "お金", depth: 0, count: 2, children: [
+            TagNodeModel(path: "お金/銀行", name: "銀行", depth: 1, count: 1),
+        ])]
+        let sections = ThreePane.sidebar(isAdmin: false, tags: tree)
+        XCTAssertEqual(sections.map(\.title), ["アイテム", "タグ", "アカウント"])
+        let tags = sections[1].items
+        XCTAssertEqual(tags.map(\.title), ["お金", "銀行"])
+        XCTAssertEqual(tags.map(ThreePane.indent(of:)), [0, 1])
+        XCTAssertEqual(tags.map(ThreePane.badge(of:)), [2, 1])
+        XCTAssertEqual(ThreePane.tagFilter(for: tags[1]), "お金/銀行")
+        XCTAssertNil(ThreePane.tagFilter(for: .all))
+        XCTAssertTrue(tags[1].showsItems)
+        XCTAssertEqual(ThreePane.sidebar(isAdmin: false).map(\.title), ["アイテム", "アカウント"], "タグが無ければ区分を出さない")
+
+        XCTAssertEqual(ThreePane.validSidebar(tags[1], tags: tree), tags[1])
+        XCTAssertEqual(ThreePane.validSidebar(tags[1], tags: []), .all, "無くなったタグの選択は「すべて」へ戻す")
+    }
 }

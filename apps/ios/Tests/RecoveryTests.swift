@@ -443,13 +443,13 @@ final class RecoveryTests: XCTestCase {
         XCTAssertEqual(configured.approverName, "父")
         XCTAssertTrue(configured.approverIsServerAdmin)
 
-        // 承認者の画面: 自分を選んでいる人と、その人の新しい端末に読ませる接続 QR
+        // 承認者の画面: 自分を選んでいる人と、その人の新しい端末に読ませる承認者の QR
         let fatherSetup = KotlinRecoverySetupGateway(vault: father)
         let helping = try await fatherSetup.overview().get()
         XCTAssertEqual(helping.approverFor.map(\.name), ["子"])
         let connectQr = try XCTUnwrap(helping.approverFor.first?.connectQr)
 
-        // 新しい端末: 接続 QR から復旧の QR と照合の語を作る(通信しない)。開き直しても残る
+        // 新しい端末: 承認者の QR から復旧の QR と照合の語を作る(通信しない)。開き直しても残る
         let newRuntime = try launch(server)
         let newSetup = try XCTUnwrap((newRuntime.currentState as? AppStateNotEnrolled)?.setup)
         let newDevice = LiveRecoveryNewDeviceBackend(setup: newSetup)

@@ -277,7 +277,7 @@ final class RecoveryApproveViewModel: ObservableObject {
     }
 }
 
-/// 新しい端末: 接続 QR を読む → 復旧の QR を承認者に見せる → 48 時間後に新しいパスワードで完了する。
+/// 新しい端末: 承認者の QR を読む → 復旧の QR を承認者に見せる → 48 時間後に新しいパスワードで完了する。
 @MainActor
 final class RecoveryNewDeviceViewModel: ObservableObject {
     @Published private(set) var ticket: RecoveryTicketModel?
@@ -289,7 +289,7 @@ final class RecoveryNewDeviceViewModel: ObservableObject {
     @Published var passwordConfirm = ""
     @Published var deviceName: String
     #if DEBUG
-    /// DEBUG のテスト用: 接続 QR の文字列を貼る欄(本番ビルドには無い)。
+    /// DEBUG のテスト用: 承認者の QR の文字列を貼る欄(本番ビルドには無い)。
     @Published var pastedQr = ""
     #endif
 
