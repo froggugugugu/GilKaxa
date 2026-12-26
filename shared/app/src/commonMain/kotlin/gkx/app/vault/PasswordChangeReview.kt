@@ -19,3 +19,21 @@ object PasswordChangeReview {
             (v.content as? LoginItem)?.let { ReviewLogin(v.itemId, it.name, it.username, it.url) }
         }.sortedBy { it.name }
 }
+
+/**
+ * 共有の保管庫の「パスワード変更を促す一覧」の 1 件(FR-022 の 3 つ目)。パスワードもパスキーの秘密鍵も含めない。
+ * [site] はログインの URL(無ければ null)か、パスキーのサイトの識別子。パスキーは変更できないので、画面は
+ * 「サイトで登録し直してください」と案内する([isPasskey])。
+ */
+class VaultReviewItem(val vaultId: String, val itemId: String, val isPasskey: Boolean, val name: String, val username: String, val site: String?)
+
+/**
+ * 共有の保管庫 1 つぶんの「パスワード変更を促す一覧」(FR-022 の 3 つ目。ADR-020 判断 5)。外れた人は、外れる前の内容を
+ * 控えているかもしれないので、そのとき保管庫にあったログインとパスキーを出す。[items] は名前の順。
+ *
+ * - [rotationPending]: メンバーが外れたが、まだ鍵を作り直していない(持ち主の端末が次の同期で作り直す)。このあいだは、
+ *   いま保管庫にあるログインとパスキーをすべて出す
+ * - [canEdit]: 自分がこの保管庫を書けるか(見るだけの人には「編集できる人に頼んでください」と案内する)
+ * - [items] が空なら、変更が済んでいる
+ */
+class VaultPasswordReview(val vaultId: String, val vaultName: String?, val rotationPending: Boolean, val canEdit: Boolean, val items: List<VaultReviewItem>)

@@ -16,6 +16,7 @@ import gkx.domain.VaultRole
 import gkx.domain.isCanonicalUuid
 import gkx.domain.withConflictOf
 import gkx.domain.LoginItem
+import gkx.domain.PasskeyItem
 import gkx.domain.withTags
 import gkx.platform.Clock
 import gkx.storage.ItemVersionRecord
@@ -372,6 +373,34 @@ class ItemRepository(
     fun get(vaultId: String, itemId: String): ItemView? {
         session.touch()
         return latest(vaultId, itemId)
+    }
+
+    /**
+     * 共有の保管庫の「パスワード変更を促す一覧」の中身(FR-022 の 3 つ目。ADR-020 判断 5: 切り替えの時点でその保管庫にあった
+     * ログインとパスキー。封じ直しの進み具合とは無関係)。[generation] は保管庫の鍵の今の世代。期限は延ばさない。
+     *
+     * - 「切り替えの時点にあった」= 今の世代より古い鍵で封じた版か、封じ直しの版(中身は切り替えの前のまま)が端末にある。
+     *   時刻は比べない(世代だけで決める)。切り替えの後に作った・移してきたアイテムは出さない
+     * - ログインは、切り替えの前の最後の版とパスワードが違っていれば出さない(変更が済んだ)。名前やメモだけの編集では消えない。
+     *   前の版を開けず比べられないときは出したままにする
+     * - パスキーは変更できないので、アイテムを削除するまで出す
+     * - [all] = true(まだ鍵を作り直していない)なら、いまあるログインとパスキーをすべて出す
+     */
+    internal fun rotationReview(vaultId: String, generation: Long, all: Boolean): List<VaultReviewItem> {
+        session.ensureUnlocked()
+        return db.latestItems(vaultId).map { it.itemId }.sorted().mapNotNull { id ->
+            val now = latest(vaultId, id)?.content ?: return@mapNotNull null
+            val row = when (now) {
+                is LoginItem -> VaultReviewItem(vaultId, id, false, now.name, now.username, now.url)
+                is PasskeyItem -> VaultReviewItem(vaultId, id, true, now.name, now.username, now.relyingParty)
+                else -> return@mapNotNull null
+            }
+            if (all) return@mapNotNull row
+            val before = effectiveVersions(vaultId, id).lastOrNull { !it.deleted && (it.keyGeneration < generation || it.resealed) }
+                ?: return@mapNotNull null
+            val old = view(before).content
+            if (now is LoginItem && old is LoginItem && old.password != now.password) null else row
+        }.sortedWith(compareBy({ it.name }, { it.itemId }))
     }
 
     /** [get] の本体(期限は延ばさない)。 */

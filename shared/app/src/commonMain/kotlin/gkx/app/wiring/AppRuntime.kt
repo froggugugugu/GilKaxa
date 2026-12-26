@@ -69,6 +69,7 @@ import gkx.app.vault.RejectedChange
 import gkx.app.vault.RestoreMarkedItem
 import gkx.app.vault.ReviewLogin
 import gkx.app.vault.SessionLockedException
+import gkx.app.vault.VaultPasswordReview
 import gkx.app.vault.VaultPermissionException
 import gkx.app.vault.LocalSyncStore
 import gkx.app.vault.RestoreResyncPlanner
@@ -1118,6 +1119,28 @@ class UnlockedVault internal constructor(
         } catch (e: NoPersonalVaultException) {
             emptyList()
         }
+    }
+
+    /**
+     * 共有の保管庫 [vaultId] の「パスワード変更を促す一覧」(FR-022 の 3 つ目。[VaultPasswordReview])。メンバーが外れた
+     * (外した・自分から抜けた・家族から削除された)後と、鍵を作り直した後に、そのとき保管庫にあったログインとパスキーを出す。
+     * 対象かどうか・どのアイテムを出すかはここで決める(画面で世代や日時を比べない)。対象でなければ null
+     * (個人の保管庫・自分が入っていない保管庫・1 度も鍵を作り直しておらず作り直し待ちでもない保管庫・ロック中)。
+     * 対象で、変更がすべて済んでいれば `items` が空。保管庫のメンバーなら、見るだけの人にも出す。
+     * 同期の状態が変わるたびに読み直す(自動ロックの期限は延ばさない)。
+     */
+    fun sharedVaultPasswordReview(vaultId: String): VaultPasswordReview? = readOr(null) {
+        val v = sharing.vault(vaultId)?.takeIf { !it.isPersonal && (it.rotationPending || it.keyGeneration > 1) } ?: return@readOr null
+        VaultPasswordReview(v.id, v.name, v.rotationPending, v.canEdit, items.rotationReview(v.id, v.keyGeneration, all = v.rotationPending))
+    }
+
+    /**
+     * [sharedVaultPasswordReview] を、変更を促すアイテムが 1 件以上ある共有の保管庫ぶん返す(保管庫の名前の順。無ければ空)。
+     * 一覧の画面の入口や印に使う。
+     */
+    fun sharedVaultPasswordReviews(): List<VaultPasswordReview> = readOr(emptyList()) {
+        sharing.vaults().filter { !it.isPersonal }.mapNotNull { sharedVaultPasswordReview(it.id) }.filter { it.items.isNotEmpty() }
+            .sortedWith(compareBy({ it.vaultName ?: "" }, { it.vaultId }))
     }
 
     // ---- 家族リカバリー(FR-023。ADR-004 改訂)。見張り・停止・取り消しは `AppRuntime`(ロック中でも使える) ----

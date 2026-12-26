@@ -282,6 +282,84 @@ class SharingFlowTest {
         f.close()
     }
 
+    /**
+     * FR-022 の 3 つ目: メンバーが外れた後・鍵を作り直した後に、そのとき保管庫にあったログインを「変更を促す一覧」に出す。
+     * パスワードを変えたものは外れ、切り替えの後に作ったものは出ない。封じ直しの進み具合には依らない。
+     */
+    @Test
+    fun sharedVaultListsTheLoginsThatExistedWhenTheKeyWasSwitchedUntilTheirPasswordsChange() {
+        val f = family()
+        val (a, b, c) = Triple(f.a, f.b, f.c)
+        val shared = runSync { a.createSharedVault("家計") }.ok()
+        val bank = a.createItemIn(shared, login("銀行")).ok()
+        val power = a.createItemIn(shared, login("電気")).ok()
+        a.createItemIn(shared, ItemForm.secureNote("メモ", "ログインでないものは出さない")).ok()
+        runSync { a.addVaultMember(shared, b.memberId, canEdit = true) }.ok()
+        runSync { a.addVaultMember(shared, c.memberId, canEdit = false) }.ok()
+        a.sync(); b.sync(); c.sync()
+        assertEquals("家計", c.vault(shared)!!.name)
+        fun UnlockedVault.review() = sharedVaultPasswordReview(shared)?.items?.map { it.name }
+
+        // 切り替えが 1 度も無いあいだは対象でない。個人の保管庫も対象でない
+        assertNull(a.review())
+        assertNull(a.sharedVaultPasswordReview(assertNotNull(a.personalVaultIdOrNull())))
+        assertTrue(a.sharedVaultPasswordReviews().isEmpty())
+
+        // B を外す(鍵が作り直される)→ そのときあったログインが出る。封じ直しの前でも後でも同じ
+        runSync { a.removeVaultMember(shared, b.memberId) }.ok()
+        assertEquals(listOf("銀行", "電気"), a.review(), "封じ直しの前")
+        a.sync()
+        assertEquals(2, a.vault(shared)!!.keyGeneration)
+        val first = assertNotNull(a.sharedVaultPasswordReview(shared))
+        assertEquals(listOf("銀行", "電気"), first.items.map { it.name }, "封じ直しの後")
+        assertEquals(Triple("家計", false, true), Triple(first.vaultName, first.rotationPending, first.canEdit))
+        val row = first.items.first()
+        assertEquals(listOf(shared, bank, "haha", "https://bank.example"), listOf(row.vaultId, row.itemId, row.username, row.site))
+        assertFalse(row.isPasskey)
+        assertEquals(listOf(shared), a.sharedVaultPasswordReviews().map { it.vaultId })
+
+        // 切り替えの後に作ったものは出ない。名前だけの編集では消えず、パスワードを変えると消える
+        a.createItemIn(shared, login("新規")).ok()
+        assertIs<AppResult.Ok<Unit>>(a.updateItem(shared, bank, login("銀行(本店)")))
+        assertEquals(listOf("銀行(本店)", "電気"), a.review())
+        assertIs<AppResult.Ok<Unit>>(a.updateItem(shared, bank, login("銀行(本店)", "n3w-pass")))
+        assertEquals(listOf("電気"), a.review())
+        a.sync()
+        assertEquals(listOf("電気"), a.review())
+
+        // 見るだけの人の端末にも出る(書けないことは canEdit で分かる)
+        c.sync()
+        val seen = assertNotNull(c.sharedVaultPasswordReview(shared))
+        assertEquals(listOf("電気") to false, seen.items.map { it.name } to seen.canEdit)
+
+        // 自分から抜けた後、持ち主が作り直すまでは「作り直し待ち」: いまあるログインをすべて出す
+        runSync { a.addVaultMember(shared, b.memberId, canEdit = true) }.ok()
+        b.sync()
+        runSync { c.leaveVault(shared) }.ok()
+        b.sync()
+        val pending = assertNotNull(b.sharedVaultPasswordReview(shared))
+        assertTrue(pending.rotationPending)
+        assertEquals(listOf("新規", "銀行(本店)", "電気"), pending.items.map { it.name })
+        // 持ち主が作り直すと、3 件ともその切り替えの時点にあったものとして残る(前に変えたパスワードも、抜けた人は見ていた)
+        a.sync()
+        assertEquals(3, a.vault(shared)!!.keyGeneration)
+        assertEquals(listOf("新規", "銀行(本店)", "電気"), a.review())
+        b.sync()
+        assertEquals(false to listOf("新規", "銀行(本店)", "電気"), b.sharedVaultPasswordReview(shared)!!.let { it.rotationPending to it.items.map { i -> i.name } })
+        // すべて変えると空になり、入口の一覧からも消える
+        for (name in listOf("新規", "銀行(本店)", "電気")) {
+            val id = a.listItems().single { a.itemForm(it)?.name == name && it.vaultId == shared }.itemId
+            assertIs<AppResult.Ok<Unit>>(a.updateItem(shared, id, login(name, "changed-$name")))
+        }
+        assertEquals(emptyList(), a.review())
+        assertTrue(a.sharedVaultPasswordReviews().isEmpty())
+        assertEquals(power, a.item(shared, power)!!.itemId)
+
+        a.lock()
+        assertNull(a.sharedVaultPasswordReview(shared), "ロック中は出さない")
+        f.close()
+    }
+
     /** 管理者の画面の入口(FR-022 / FR-023): 削除できる相手かの判定・確認に出す数・削除・持ち主の居ない保管庫・指名。 */
     @Test
     fun adminRemovesAFamilyMemberAndAppointsOwnersThroughTheScreenEntryPoints() {
