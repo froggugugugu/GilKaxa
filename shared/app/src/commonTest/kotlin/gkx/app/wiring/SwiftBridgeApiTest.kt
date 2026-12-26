@@ -578,6 +578,9 @@ class SwiftBridgeApiTest {
         assertEquals(SyncStatusKind.NEVER_SYNCED, vault.currentSyncStatus.kind)
         runSync { vault.syncNow() }
         assertEquals(SyncStatusKind.AWAITING_APPROVAL, vault.currentSyncStatus.kind)
+        // 導入の後半: 承認待ちの人は「承認を待っています」(「確かめられません」ではない)。止めずに自動入力へ進める
+        val guide = runSync { vault.setupGuide(autoFillEnabled = false) }
+        assertEquals(ApproverSetup.WAITING_FOR_APPROVAL to SetupStep.ENABLE_AUTOFILL, guide.approver to guide.next)
         server.approveMember(vault.memberId)
         runSync { vault.syncNow() }
         assertEquals(SyncStatusKind.IDLE, vault.currentSyncStatus.kind)

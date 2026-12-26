@@ -2,7 +2,9 @@ package gkx.app.wiring
 
 import gkx.app.recovery.ApproverCandidate
 import gkx.app.recovery.FamilyRecoveryOverview
+import gkx.app.recovery.RecoveryError
 import gkx.app.recovery.RecoveryResult
+import gkx.sync.ApiError
 
 /** 導入の後半の段(FR-031。前半 = 招待 QR → パスワード → キット保存 は `OnboardingFlow`)。 */
 enum class SetupStep {
@@ -65,7 +67,9 @@ class SetupGuide internal constructor(
     companion object {
         /** [overview] は `UnlockedVault.familyRecoveryOverview()` の結果、[autoFillEnabled] は OS に聞いた値(iOS は `ASCredentialIdentityStore` の状態)。 */
         fun of(overview: RecoveryResult<FamilyRecoveryOverview>, autoFillEnabled: Boolean): SetupGuide {
-            val o = (overview as? RecoveryResult.Ok)?.value ?: return SetupGuide(ApproverSetup.UNKNOWN, autoFillEnabled, emptyList())
+            val o = (overview as? RecoveryResult.Ok)?.value
+                // 承認待ちの人には、サーバーが設定の読み取りを 403 `member_not_approved` で拒む(通信の失敗ではない)
+                ?: return SetupGuide(if (isNotApproved(overview)) ApproverSetup.WAITING_FOR_APPROVAL else ApproverSetup.UNKNOWN, autoFillEnabled, emptyList())
             // 設定済みでも、承認者が家族から削除されていたら選び直す
             val state = when {
                 o.configured && !o.approverInactive -> ApproverSetup.CONFIGURED
@@ -74,6 +78,11 @@ class SetupGuide internal constructor(
                 else -> ApproverSetup.CHOOSE
             }
             return SetupGuide(state, autoFillEnabled, if (state == ApproverSetup.CHOOSE) o.candidates else emptyList())
+        }
+
+        private fun isNotApproved(overview: RecoveryResult<FamilyRecoveryOverview>): Boolean {
+            val api = ((overview as? RecoveryResult.Err)?.error as? RecoveryError.Api)?.error
+            return api is ApiError.Forbidden && api.code == "member_not_approved"
         }
     }
 }

@@ -43,6 +43,10 @@ class SetupGuideTest {
             overview(canConfigure = false) to ApproverSetup.WAITING_FOR_APPROVAL,
             overview(candidates = emptyList()) to ApproverSetup.NO_ONE_TO_CHOOSE,
             RecoveryResult.Err(RecoveryError.Locked) to ApproverSetup.UNKNOWN,
+            // 承認待ちの人には、サーバーが設定の読み取りを拒む。ほかの拒否・通信の失敗は「分からない」のまま
+            RecoveryResult.Err(RecoveryError.Api(gkx.sync.ApiError.Forbidden("member_not_approved"))) to ApproverSetup.WAITING_FOR_APPROVAL,
+            RecoveryResult.Err(RecoveryError.Api(gkx.sync.ApiError.Forbidden("not_member"))) to ApproverSetup.UNKNOWN,
+            RecoveryResult.Err(RecoveryError.MemberDisabled) to ApproverSetup.UNKNOWN,
         )
         for ((o, expected) in cases) {
             val g = SetupGuide.of(o, autoFillEnabled = false)
