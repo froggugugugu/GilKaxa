@@ -15,6 +15,8 @@ enum AdminFailure: Error, Equatable {
     case restoreMismatch
     case confirmCodeMismatch
     case serverIdMismatch
+    /// 管理者は家族から削除できない。
+    case cannotRemoveAdmin
     case invalidInput(String)
     /// 通信の失敗・サーバーの異常など。詳細は画面に出さない。
     case communication
@@ -42,6 +44,8 @@ enum AdminFailure: Error, Equatable {
             return "確認コードを計算した後に、サーバーの復元の状態が変わりました。署名せずに止めました。サーバーが差し替えられた可能性があります。手順書の「調べる」手順を確認し、画面を開き直して確認コードを見比べ直してください。"
         case .confirmCodeMismatch:
             return "入力した確認コードが、この端末が計算した確認コードと一致しません。サーバーの `gilkaxad restore` の出力と画面の確認コードを 1 文字ずつ見比べてください。自分が復元していないのに画面が出ている場合は、宣言せずに手順書で調べてください。"
+        case .cannotRemoveAdmin:
+            return "管理者は家族から削除できません。"
         case .serverIdMismatch:
             return "接続しているサーバーが、この端末が登録したサーバーと違います。宣言しませんでした。"
         case .invalidInput(let field):
@@ -175,4 +179,69 @@ enum RestoreCodeFormat {
     static func significantCount(_ s: String) -> Int {
         s.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.count
     }
+}
+
+// MARK: - 家族の削除・持ち主の指名(FR-022)
+
+/// 家族の 1 人と、削除できるか(Kotlin の `FamilyRemovalPreview` の写し。Swift で役割や状態から決めない)。
+struct FamilyMemberInfo: Identifiable, Equatable {
+    /// 削除できない理由(Kotlin の `FamilyRemovalBlock`。知らない値は `other`)。
+    enum Blocked: Equatable { case admin, alreadyRemoved, other }
+
+    let id: String
+    let displayName: String
+    let canRemove: Bool
+    let blocked: Blocked?
+    let activeDeviceCount: Int
+    /// この管理者の端末から見える範囲の数(全体の数ではない。「少なくとも」として出す)。
+    let knownSharedVaultCount: Int
+    let knownOwnedVaultCount: Int
+
+    /// 行の下に出す状態。
+    var statusText: String {
+        switch blocked {
+        case .admin: return "管理者(削除できません)"
+        case .alreadyRemoved: return "家族から削除済み"
+        case .other: return "削除できません"
+        case nil: return "有効な端末: \(activeDeviceCount) 台"
+        }
+    }
+
+    /// 削除の確認の文(取り消せない操作。相手の名前を出す)。
+    var removalMessage: String {
+        var lines = ["「\(displayName)」のすべての端末(有効な端末 \(activeDeviceCount) 台)は同期できなくなり、共有の保管庫から外れます。"]
+        if knownSharedVaultCount > 0 { lines.append("少なくとも \(knownSharedVaultCount) 個の共有の保管庫から外れます。") }
+        if knownOwnedVaultCount > 0 { lines.append("少なくとも \(knownOwnedVaultCount) 個の保管庫は持ち主が居なくなります。削除のあとで、新しい持ち主を指名してください。") }
+        lines.append("この操作は取り消せません。もう一度家族に入れるには、招待からやり直します。端末の中の暗号化データは消せません。")
+        return lines.joined(separator: "\n")
+    }
+}
+
+struct OwnerCandidateInfo: Identifiable, Equatable {
+    let id: String
+    let displayName: String
+    let isSelf: Bool
+
+    var title: String { isSelf ? "\(displayName)(あなた)" : displayName }
+}
+
+/// 持ち主の居ない共有の保管庫(Kotlin の `OwnerlessVaultView` の写し)。
+struct OwnerlessVaultInfo: Identifiable, Equatable {
+    let id: String
+    /// 管理者が入っていない保管庫では nil(中身も名前も読めない。メンバーの名前で見分ける)。
+    let name: String?
+    /// 指名できる人(Kotlin が決めた一覧)。
+    let candidates: [OwnerCandidateInfo]
+
+    var title: String { name ?? "名前を読めない保管庫" }
+    var membersText: String {
+        candidates.isEmpty ? "指名できるメンバーが居ません" : "メンバー: " + candidates.map(\.displayName).joined(separator: "、")
+    }
+}
+
+struct FamilyRemovalOutcome: Equatable {
+    let memberName: String
+    let ownerlessVaults: [OwnerlessVaultInfo]
+    /// 削除はできたが、持ち主の居ない保管庫の一覧を読めなかった。
+    let ownerlessUnknown: Bool
 }

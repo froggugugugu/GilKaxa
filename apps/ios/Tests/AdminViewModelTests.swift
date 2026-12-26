@@ -16,6 +16,19 @@ final class FakeAdminGateway: AdminGateway {
     var prepareResult: Result<RestoreDraftInfo, AdminFailure> = .failure(.unexpected)
     var declareResult: Result<RestoreOutcome, AdminFailure> = .failure(.unexpected)
 
+    var familyResult: Result<[FamilyMemberInfo], AdminFailure> = .success([])
+    var removeResult: Result<FamilyRemovalOutcome, AdminFailure> = .failure(.unexpected)
+    var ownerlessResult: Result<[OwnerlessVaultInfo], AdminFailure> = .success([])
+    var appointResult: Result<Void, AdminFailure> = .success(())
+    private(set) var removeCalls: [String] = []
+    private(set) var appointCalls: [(vault: String, member: String)] = []
+    func familyMembers() async -> Result<[FamilyMemberInfo], AdminFailure> { familyResult }
+    func removeFromFamily(memberId: String) async -> Result<FamilyRemovalOutcome, AdminFailure> { removeCalls.append(memberId); return removeResult }
+    func ownerlessVaults() async -> Result<[OwnerlessVaultInfo], AdminFailure> { ownerlessResult }
+    func appointVaultOwner(vaultId: String, memberId: String) async -> Result<Void, AdminFailure> {
+        appointCalls.append((vaultId, memberId)); return appointResult
+    }
+
     private(set) var approveCalls: [(String, String)] = []
     private(set) var revokeCalls: [String] = []
     private(set) var declareCalls: [(code: String, ack: Bool)] = []

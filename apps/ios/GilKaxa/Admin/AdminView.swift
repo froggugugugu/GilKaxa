@@ -47,6 +47,7 @@ enum AdminPane: String, CaseIterable, Hashable {
 struct AdminHomeView: View {
     let gateway: AdminGateway
     @StateObject private var model: AdminViewModel
+    @StateObject private var family: FamilyAdminViewModel
 
     private let pane: AdminPane?
 
@@ -54,6 +55,7 @@ struct AdminHomeView: View {
         self.gateway = gateway
         self.pane = pane
         _model = StateObject(wrappedValue: AdminViewModel(gateway: gateway))
+        _family = StateObject(wrappedValue: FamilyAdminViewModel(gateway: gateway))
     }
 
     var body: some View {
@@ -80,6 +82,8 @@ struct AdminHomeView: View {
                 }
                 .accessibilityIdentifier(AdminID.inviteLink)
             }
+            // 行は最後に足す(途中に足すと、既存の行が画面の外へ出て XCUITest が見つけられなくなる)
+            FamilyAdminSections(model: family)
             }
             if shows(.server) {
             Section {
@@ -102,14 +106,16 @@ struct AdminHomeView: View {
         .accessibilityIdentifier(AdminID.root)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload() } }
+                Button("再読み込み", systemImage: Theme.Symbol.reload) { Task { await model.reload(); await family.reload() } }
                     .disabled(model.loadState == .loading)
                     .accessibilityIdentifier(AdminID.refresh)
             }
         }
         .overlay { if model.loadState == .loading && model.devices.isEmpty && model.pending.isEmpty { ProgressView() } }
-        .task { await model.reload() }
-        .refreshable { await model.reload() }
+        .task { await model.reload(); await family.reload() }
+        .refreshable { await model.reload(); await family.reload() }
+        // 家族を削除したら、端末の一覧(無効になった端末)も読み直す
+        .onChange(of: family.removedName) { _, _ in Task { await model.reload() } }
         .confirmationDialog(
             revokeTitle,
             isPresented: Binding(get: { model.revokeCandidate != nil }, set: { if !$0 { model.cancelRevoke() } }),
@@ -150,7 +156,7 @@ struct AdminHomeView: View {
                 ForEach(model.pending) { m in
                     NavigationLink {
                         ApprovalView(model: ApprovalViewModel(member: m, gateway: gateway)) {
-                            Task { await model.reload() }
+                            Task { await model.reload(); await family.reload() }
                         }
                     } label: {
                         HStack(spacing: Theme.Spacing.s) {

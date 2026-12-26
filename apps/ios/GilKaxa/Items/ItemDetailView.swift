@@ -209,7 +209,9 @@ struct ItemHistoryView: View {
             ForEach(model.history) { v in
                 VStack(alignment: .leading, spacing: Theme.Spacing.s) {
                     HStack {
+                        // 行の識別子は見出しに付ける(行の入れ物に付けると、中のボタンの識別子が見えなくなる)
                         Text("版 \(v.version)").font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("history.row.\(v.version)")
                         if v.deleted { Text("削除").font(.caption).foregroundStyle(Theme.Palette.danger) }
                         if v.resealed { Text("鍵の作り直し(内容は同じ)").font(.caption).foregroundStyle(Theme.Palette.secondaryText) }
                         Spacer()
@@ -230,7 +232,6 @@ struct ItemHistoryView: View {
                             .accessibilityIdentifier("history.restore.\(v.version)")
                     }
                 }
-                .accessibilityIdentifier("history.row.\(v.version)")
             }
         }
         .navigationTitle("履歴")

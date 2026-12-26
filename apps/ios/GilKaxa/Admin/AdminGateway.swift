@@ -17,6 +17,13 @@ protocol AdminGateway {
     func revoke(deviceId: String) async -> Result<RevocationInfo, AdminFailure>
     func prepareRestore() async -> Result<RestoreDraftInfo, AdminFailure>
     func declareRestore(draft: RestoreDraftInfo, confirmedCode: String, checklistAcknowledged: Bool) async -> Result<RestoreOutcome, AdminFailure>
+    /// 家族の全員と、削除できるか(判定は Kotlin の `FamilyRemovalPreview`)。
+    func familyMembers() async -> Result<[FamilyMemberInfo], AdminFailure>
+    /// 家族から削除する(取り消せない。FR-022)。
+    func removeFromFamily(memberId: String) async -> Result<FamilyRemovalOutcome, AdminFailure>
+    /// 持ち主の居ない共有の保管庫と、指名できる人。
+    func ownerlessVaults() async -> Result<[OwnerlessVaultInfo], AdminFailure>
+    func appointVaultOwner(vaultId: String, memberId: String) async -> Result<Void, AdminFailure>
 }
 
 extension AdminFailure {
@@ -33,6 +40,7 @@ extension AdminFailure {
         case is AdminErrorRestoreMismatch: self = .restoreMismatch
         case is AdminErrorConfirmCodeMismatch: self = .confirmCodeMismatch
         case is AdminErrorServerIdMismatch: self = .serverIdMismatch
+        case is AdminErrorCannotDisableAdmin: self = .cannotRemoveAdmin
         case let e as AdminErrorInvalidInput: self = .invalidInput(e.field)
         case is AdminErrorApi: self = .communication
         default: self = .unexpected
@@ -44,17 +52,20 @@ extension AdminFailure {
 @MainActor
 final class KotlinAdminGateway: AdminGateway {
     private let tools: AdminTools
+    /// 家族の削除・持ち主の指名の入口(`UnlockedVault`)。
+    private let vault: UnlockedVault?
     let thisDeviceId: String
 
-    init(tools: AdminTools, thisDeviceId: String) {
+    init(tools: AdminTools, thisDeviceId: String, vault: UnlockedVault? = nil) {
         self.tools = tools
         self.thisDeviceId = thisDeviceId
+        self.vault = vault
     }
 
     /// 管理者の端末なら、解錠中の保管庫から作る。管理者でない・解錠中でないときは nil。
     static func make(from state: AppState?) -> KotlinAdminGateway? {
         guard let unlocked = state as? AppStateUnlocked, let admin = unlocked.vault.admin else { return nil }
-        return KotlinAdminGateway(tools: admin, thisDeviceId: unlocked.vault.deviceId)
+        return KotlinAdminGateway(tools: admin, thisDeviceId: unlocked.vault.deviceId, vault: unlocked.vault)
     }
 
     private func unwrap<T>(_ call: () async throws -> AdminResult?, _ map: (AnyObject) -> T?) async -> Result<T, AdminFailure> {
@@ -157,5 +168,53 @@ final class KotlinAdminGateway: AdminGateway {
             guard let d = v as? RestoreDeclared else { return nil }
             return RestoreOutcome(declaredAt: self.date(d.declaration.declaredAt), syncedThisDevice: d.sync != nil)
         }
+    }
+
+    // MARK: 家族の削除・持ち主の指名(FR-022)。削除できるか・指名できる相手は Kotlin の値を写すだけ
+
+    private static func member(_ p: FamilyRemovalPreview) -> FamilyMemberInfo {
+        let blocked: FamilyMemberInfo.Blocked?
+        switch p.blocked {
+        case nil: blocked = nil
+        case .some(.admin): blocked = .admin
+        case .some(.alreadyRemoved): blocked = .alreadyRemoved
+        default: blocked = .other
+        }
+        return FamilyMemberInfo(
+            id: p.memberId, displayName: p.displayName, canRemove: p.canRemove, blocked: blocked,
+            activeDeviceCount: Int(p.activeDeviceCount), knownSharedVaultCount: Int(p.knownSharedVaultCount), knownOwnedVaultCount: Int(p.knownOwnedVaultCount)
+        )
+    }
+
+    private static func ownerless(_ v: OwnerlessVaultView) -> OwnerlessVaultInfo {
+        OwnerlessVaultInfo(
+            id: v.vaultId, name: v.name,
+            candidates: v.candidates.map { OwnerCandidateInfo(id: $0.memberId, displayName: $0.displayName, isSelf: $0.isSelf) }
+        )
+    }
+
+    func familyMembers() async -> Result<[FamilyMemberInfo], AdminFailure> {
+        guard let vault else { return .failure(.unexpected) }
+        return await unwrap({ try await vault.familyRemovalPreviews() }) { v in (v as? [FamilyRemovalPreview])?.map(Self.member) }
+    }
+
+    func removeFromFamily(memberId: String) async -> Result<FamilyRemovalOutcome, AdminFailure> {
+        guard let vault else { return .failure(.unexpected) }
+        return await unwrap({ try await vault.removeFromFamily(memberId: memberId) }) { v in
+            guard let d = v as? FamilyRemovalDone else { return nil }
+            return FamilyRemovalOutcome(
+                memberName: d.member.displayName, ownerlessVaults: d.ownerlessVaults.map(Self.ownerless), ownerlessUnknown: d.ownerlessUnknown
+            )
+        }
+    }
+
+    func ownerlessVaults() async -> Result<[OwnerlessVaultInfo], AdminFailure> {
+        guard let vault else { return .failure(.unexpected) }
+        return await unwrap({ try await vault.ownerlessVaults() }) { v in (v as? [OwnerlessVaultView])?.map(Self.ownerless) }
+    }
+
+    func appointVaultOwner(vaultId: String, memberId: String) async -> Result<Void, AdminFailure> {
+        guard let vault else { return .failure(.unexpected) }
+        return await unwrap({ try await vault.appointVaultOwner(vaultId: vaultId, memberId: memberId) }) { _ in () }
     }
 }

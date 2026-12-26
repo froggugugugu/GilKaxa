@@ -125,9 +125,15 @@ struct SyncStatusDetailContent: View {
                     }
                     .accessibilityIdentifier("sync.tailscale.open")
                     if tailscaleFailed {
-                        Text("Tailscale を開けませんでした。Tailscale のアプリを自分で開いてください。")
+                        Text("Tailscale を開けませんでした。Tailscale のアプリを自分で開いてください。入っていなければ、App Store から入れられます。")
                             .font(.footnote).foregroundStyle(Theme.Palette.warning)
                             .accessibilityIdentifier("sync.tailscale.failed")
+                        Button {
+                            TailscaleApp.openStore()
+                        } label: {
+                            Label("App Store で Tailscale を開く", systemImage: "arrow.down.app")
+                        }
+                        .accessibilityIdentifier("sync.tailscale.store")
                     }
                 }
                 if p.canSyncNow {

@@ -24,12 +24,17 @@ final class VaultsTests: XCTestCase {
         let c = MoveConfirmation.make(kind: .login, from: InMemoryVaultsGateway.personal, to: shared())
         XCTAssertEqual(c.title, "「家族」へ移しますか?")
         XCTAssertTrue(c.message.contains("この 2 人に見えるようになります: 花子、メンバー jiro"), c.message)
+        // 顔付きの確認(FR-021): 画面は、見えるようになる人を 1 人ずつ(顔と名前)出す。自分は含めない
+        XCTAssertEqual(c.audience, "この 2 人に見えるようになります")
+        XCTAssertEqual(c.visibleTo.map(\.name), ["花子", "メンバー jiro"])
+        XCTAssertFalse(c.visibleTo.contains(where: \.isSelf))
         XCTAssertFalse(c.message.contains("控えているかもしれません"), "個人から移すときは、見た人の注意は出さない")
     }
 
     func testMovingToASharedVaultWithNoOtherMembersSaysSo() {
         let c = MoveConfirmation.make(kind: .login, from: InMemoryVaultsGateway.personal, to: shared(members: [InMemoryVaultsGateway.me]))
         XCTAssertTrue(c.message.contains("あなただけの保管庫"), c.message)
+        XCTAssertTrue(c.visibleTo.isEmpty)
     }
 
     func testMovingBackToPersonalWarnsThatOthersMayHaveKeptIt() {
@@ -38,6 +43,8 @@ final class VaultsTests: XCTestCase {
         XCTAssertTrue(login.message.contains("すでに見た人は控えているかもしれません"), login.message)
         XCTAssertTrue(login.message.contains("パスワードの変更をおすすめします"), login.message)
         XCTAssertFalse(login.message.contains("見えるようになります"))
+        XCTAssertNil(login.audience)
+        XCTAssertTrue(login.visibleTo.isEmpty)
 
         let passkey = MoveConfirmation.make(kind: .passkey, from: shared(), to: InMemoryVaultsGateway.personal)
         XCTAssertTrue(passkey.message.contains("パスキーを登録し直す"), "パスキーも同じ確認を通す: \(passkey.message)")

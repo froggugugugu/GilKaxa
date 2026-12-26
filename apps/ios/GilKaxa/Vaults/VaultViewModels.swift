@@ -4,23 +4,34 @@ import Foundation
 /// 人数と名前は Kotlin が返したメンバーの一覧から作る(権限の判定はしない)。
 struct MoveConfirmation: Equatable {
     let title: String
-    let message: String
+    /// 見えるようになる人についての文(「この N 人に見えるようになります」。個人へ移すときは nil)。
+    let audience: String?
+    /// 移した先で見えるようになる人(自分のほか。顔と名前を並べて出す。FR-021)。
+    let visibleTo: [VaultMemberModel]
+    /// そのほかの注意。
+    let notes: [String]
+
+    /// 全文(読み上げと、文だけで出す場合)。
+    var message: String {
+        var lines: [String] = []
+        if let audience { lines.append(visibleTo.isEmpty ? audience : audience + ": " + visibleTo.map(\.name).joined(separator: "、")) }
+        return (lines + notes).joined(separator: "\n")
+    }
 
     static func make(kind: ItemKind, from: VaultModel, to: VaultModel) -> MoveConfirmation {
-        var lines: [String] = []
+        var audience: String?
+        var notes: [String] = []
+        let others = to.isPersonal ? [] : to.others
         if !to.isPersonal {
-            let others = to.others
-            if others.isEmpty {
-                lines.append("いまは、あなただけの保管庫です。あとでメンバーを足すと、その人にも見えるようになります。")
-            } else {
-                lines.append("この \(others.count) 人に見えるようになります: " + others.map(\.name).joined(separator: "、"))
-            }
+            audience = others.isEmpty
+                ? "いまは、あなただけの保管庫です。あとでメンバーを足すと、その人にも見えるようになります。"
+                : "この \(others.count) 人に見えるようになります"
         }
         if !from.isPersonal, !from.others.isEmpty {
-            lines.append("「\(from.title)」のメンバーには見えなくなりますが、すでに見た人は控えているかもしれません。" + advice(for: kind))
+            notes.append("「\(from.title)」のメンバーには見えなくなりますが、すでに見た人は控えているかもしれません。" + advice(for: kind))
         }
-        lines.append("これまでの履歴は、移した先には持ち込みません。")
-        return MoveConfirmation(title: "「\(to.title)」へ移しますか?", message: lines.joined(separator: "\n"))
+        notes.append("これまでの履歴は、移した先には持ち込みません。")
+        return MoveConfirmation(title: "「\(to.title)」へ移しますか?", audience: audience, visibleTo: others, notes: notes)
     }
 
     private static func advice(for kind: ItemKind) -> String {

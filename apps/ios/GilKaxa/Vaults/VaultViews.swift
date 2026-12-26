@@ -395,6 +395,59 @@ struct ItemVaultSectionContent: View {
     }
 }
 
+/// 移す前の確認(FR-021)。見えるようになる人を、顔と名前で 1 人ずつ出す。承認するまで移さない。
+struct MoveConfirmView: View {
+    let confirmation: MoveConfirmation
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(confirmation.title).font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("move.confirm.title")
+                }
+                if let audience = confirmation.audience {
+                    Section {
+                        ForEach(confirmation.visibleTo) { m in
+                            HStack(spacing: Theme.Spacing.m) {
+                                MemberAvatar(member: m)
+                                Text(m.name)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("move.confirm.member.\(m.memberId)")
+                        }
+                    } header: {
+                        Text(audience).textCase(nil).accessibilityIdentifier("move.confirm.audience")
+                    }
+                }
+                Section {
+                    ForEach(confirmation.notes, id: \.self) { note in
+                        Text(note).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                    }
+                }
+                Section {
+                    Button(action: onConfirm) { Text("移す").frame(maxWidth: .infinity, minHeight: 44) }
+                        .buttonStyle(.borderedProminent)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                        .accessibilityIdentifier("move.confirm")
+                }
+            }
+            .navigationTitle("移す前の確認")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル", action: onCancel).accessibilityIdentifier("move.cancel")
+                }
+            }
+        }
+        .macSheetSize()
+    }
+}
+
 /// 移す先の保管庫を選ぶ画面。選ぶと確認を出し、承認したときだけ移す(FR-021)。
 struct ItemMoveView: View {
     @ObservedObject var model: ItemMoveViewModel
@@ -417,18 +470,18 @@ struct ItemMoveView: View {
         .navigationTitle("移す先の保管庫")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { onDone(false) } } }
-        .alert(
-            pending.flatMap { model.confirmation(to: $0)?.title } ?? "",
-            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending
-        ) { d in
-            Button("移す") {
-                if model.move(to: d) != nil { onDone(true) }
+        // 確認は、見えるようになる人の顔と名前を並べた画面で出す(FR-021。文字だけの alert にしない)
+        .sheet(item: $pending) { d in
+            if let c = model.confirmation(to: d) {
+                MoveConfirmView(
+                    confirmation: c,
+                    onConfirm: {
+                        pending = nil
+                        if model.move(to: d) != nil { onDone(true) }
+                    },
+                    onCancel: { pending = nil }
+                )
             }
-            .accessibilityIdentifier("move.confirm")
-            Button("キャンセル", role: .cancel) {}
-                .accessibilityIdentifier("move.cancel")
-        } message: { d in
-            Text(model.confirmation(to: d)?.message ?? "")
         }
         .alert("移せませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("閉じる", role: .cancel) {}

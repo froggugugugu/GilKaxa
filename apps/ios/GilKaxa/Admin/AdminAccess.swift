@@ -68,6 +68,19 @@ struct AdminEntryBadgedButton: View {
 /// XCUITest(T55)と ViewModel のテストが使う accessibilityIdentifier。
 enum AdminID {
     static let entry = "admin.entry"
+    static let familySection = "admin.family.section"
+    static func familyRow(_ id: String) -> String { "admin.family.row.\(id)" }
+    static func familyStatus(_ id: String) -> String { "admin.family.status.\(id)" }
+    static func familyRemove(_ id: String) -> String { "admin.family.remove.\(id)" }
+    static let familyRemoveConfirm = "admin.family.remove.confirm"
+    static let familyRemoved = "admin.family.removed"
+    static let familyError = "admin.family.error"
+    static let ownerlessSection = "admin.ownerless.section"
+    static func ownerlessRow(_ id: String) -> String { "admin.ownerless.row.\(id)" }
+    static func ownerlessCandidate(_ id: String) -> String { "admin.ownerless.candidate.\(id)" }
+    static let ownerlessConfirm = "admin.ownerless.confirm"
+    static let ownerlessHint = "admin.ownerless.hint"
+    static let ownerlessUnknown = "admin.ownerless.unknown"
     static let root = "admin.root"
     static let notAdmin = "admin.notAdmin"
     static let refresh = "admin.refresh"
