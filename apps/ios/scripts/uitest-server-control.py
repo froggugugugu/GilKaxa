@@ -96,10 +96,26 @@ def new_server(image):
     return invite
 
 
+# サーバーが待ち受けを始めたときに出すログ(server/cmd/gilkaxad/main.go)
+SERVING_LOG = "待受を開始しました"
+
+
 def start_container(name, port):
+    """コンテナを起こし、サーバーが要求を受け始めるまで待つ。
+
+    ポートが開いたかどうかでは待たない: 公開したポートは、コンテナが起きた時点で Docker が開く(中のサーバーが待ち受ける前)。
+    待ち受け開始のログの行が、起こす前より増えたことで待つ(docker start はログを前の起動の分も残す)。
+    """
+    served_before = sh("docker", "logs", name).count(SERVING_LOG)  # 止まっているあいだに数える
     sh("docker", "start", name)
-    if not wait_until(60, lambda: tcp_open(port)):
-        raise RuntimeError("サーバーに接続できない")
+    last = {"text": ""}
+
+    def serving():
+        last["text"] = sh("docker", "logs", name)
+        return last["text"].count(SERVING_LOG) > served_before and tcp_open(port)
+
+    if not wait_until(60, serving):
+        raise RuntimeError("サーバーが待ち受けを始めない:\n" + last["text"][-2000:])
 
 
 def cleanup(*_):
