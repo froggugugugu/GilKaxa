@@ -483,7 +483,7 @@ make check-layers       # tools/check-layers.sh
 | 証明書ローテーション | `/v1/admin/cert-rotation` | M3 |
 | Headscale | `ops/` に手順書を追加するだけ(コード変更なし) | 将来 |
 
-2026-12-25 改訂注記: この表は M1 の時点の見通し。その後の実装は次のとおり(正は各 ADR)。共有・鍵の世代は実装済み(ADR-020。`0003_sharing.sql`。世代の正は `vault.key_generation`)。家族リカバリーはサーバーと契約まで実装済み(ADR-004 改訂。`0004_family_recovery.sql` と `/v1/recovery/*`。端末側は未)。CXP 取り込みは `shared/app/importer` に実装済み。Mac アプリの置き場は `apps/macos` ではなく `apps/ios`(同じ Xcode プロジェクトのターゲット `GilKaxaMac`。ADR-021)、共通部の Apple 向けの実体は `appleMain`。Chrome 拡張は `apps/extensions/chrome`(ADR-024・025)。Android と証明書ローテーションは未着手。
+2026-12-25 改訂注記: この表は M1 の時点の見通し。その後の実装は次のとおり(正は各 ADR)。共有・鍵の世代は実装済み(ADR-020。`0003_sharing.sql`。世代の正は `vault.key_generation`)。家族リカバリーはサーバーと契約まで実装済み(ADR-004 改訂。`0004_family_recovery.sql` と `/v1/recovery/*`。端末側も実装済み: 共通部 `gkx.app.recovery`、画面 `apps/ios/GilKaxa/Recovery/`。iOS と Mac で共用)。CXP 取り込みは `shared/app/importer` に実装済み。Mac アプリの置き場は `apps/macos` ではなく `apps/ios`(同じ Xcode プロジェクトのターゲット `GilKaxaMac`。ADR-021)、共通部の Apple 向けの実体は `appleMain`。Chrome 拡張は `apps/extensions/chrome`(ADR-024・025)。Android と証明書ローテーションは未着手。
 
 ### 16.2 ADR 候補
 

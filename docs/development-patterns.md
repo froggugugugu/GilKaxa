@@ -191,6 +191,8 @@
 | Mac の無人のテストで、キットの PDF を書くところが 513(書き込みの権限が無い)で落ちることがある | `KitDocument.writePDF` は `.completeFileProtection`(ロック中は読めない保護)を付けて書く。Mac の画面がロックされているあいだは作れない(推測) | Mac のテストは保護なしで一時ファイルに書く(`MacOnboardingTests`)。本体の書き方は変えない |
 | Mac の画面の取得(スクリーンショット)に、ほかのウインドウや画面全体が写る | 画面全体や範囲の指定で撮っている | ウインドウ ID を指定して撮る(`screencapture -l <ウインドウ ID>`) |
 | QR の読み取りが、中身が空の QR で「読めた」として先へ進む | OS(CoreImage)は空の文字列の QR も検出して返す | 読み取り側で、空の文字列は「読めなかった」に倒す(`QRFileReader` の `nonEmpty`) |
+| XCUITest で、sheet の中の画面の「戻る」を押しても戻らない | `app.navigationBars.buttons.element(boundBy: 0)` は、sheet の後ろの画面のナビゲーションバーのボタンに当たる | バーを名前で指定する(`app.navigationBars["家族リカバリー"].buttons…`) |
+| XCUITest で、`confirmationDialog` を付けたボタンを識別子で数えると、確認が出ているあいだ数が増える | ボタンの識別子が、確認の中のボタンにも付く(推測。数が 1 → 3 になった) | 識別子に加えて文言でも絞る(`identifier BEGINSWITH … AND label == …`)。確認の中のボタンは文言で押す |
 | Chrome 拡張の zip にファイルが入っていない | zip に入れるファイルは一覧で決めている | `apps/extensions/chrome/scripts/package.sh` の一覧に足す |
 
 ## 9. shared の規約
@@ -227,6 +229,8 @@
 - 家族リカバリー(ADR-004 改訂)は `gkx.app.recovery` に置く。暗号は `gkx.crypto.FamilyRecovery` / `FamilyShares`、状態の判定は `gkx.domain.RecoveryRequestState.effective`(保存された状態・要求の時刻・サーバーの時刻から決める。Swift で時刻から状態を計算しない)、照合の語は `VerificationWords`。復旧の QR は `RecoveryQr`(書式は契約の `POST /v1/recovery/requests` の説明)
 - 家族リカバリーの入口: 見張り・停止・取り消しは `AppRuntime`(`familyRecoveryStatus` / `cancelFamilyRecovery` / `undoFamilyRecovery` = いちばん新しい完了を取り消す / `undoFamilyRecoveryOf(requestId, …)` = 状態の `undos` から選んだ完了を取り消す。解錠は要らない。無効化された本人の端末でも、完了の後の無効化なら読めて取り消せる)、設定・承認は `UnlockedVault`(`setFamilyRecoveryApprover` / `removeFamilyRecovery` / `previewRecoveryApproval` / `approveRecovery`)、新しい端末は `AppSetup`(`beginFamilyRecovery` / `pendingFamilyRecovery` / `abandonFamilyRecovery` / `finishFamilyRecovery`)
 - 家族リカバリーの残り時間は、応答の `now`(サーバーの時計)から求めた残り秒数と、読んでからの経過秒数で計算する(`remainingSeconds(経過秒数)`。端末の時計の絶対値を使わない)。状態の文字列は列挙にせず `RecoveryStage.of` で読む(未知の値は `UNKNOWN`。同期を止めない)
+- 管理者の「家族の削除」と「持ち主の居ない保管庫の指名」の入口は `UnlockedVault`(`familyRemovalPreviews` / `familyRemovalPreview` = 削除できる相手かと確認に出す内容、`removeFromFamily` = 削除して続けて同期し、いま持ち主の居ない保管庫を返す、`ownerlessVaults`、`appointVaultOwner`。型は `FamilyAdminModels.kt`)。削除できる相手か・指名できる相手かは Kotlin が決める(Swift で役割や状態を比べない)。確認に出す保管庫の数は、管理者の端末が入っている保管庫の範囲だけ(管理者には、入っていない保管庫のメンバーが見えない)。指名された人が鍵を作り直せるのは、持ち主が居るうちにその保管庫を 1 度開いた端末だけ(無効になった送り主の包みは、新しくは受け入れない。`WrapSenderRule`)
+- 家族のだれかの進行中の家族リカバリー(ADR-004 改訂 判断 8)は `UnlockedVault.familyRecoveriesInProgress`(同期の応答の `recovery_pending`。メモリのみ。ロック中は空。自分への要求も入る)。残りの秒数は端末の時計で数えた目安(同期の応答にサーバーの今の時刻が無い)なので、秒まで正しい表示と「止める」は `AppRuntime.familyRecoveryStatus` を使う。形の違う要素は読み飛ばす(同期を止めない)
 - 検索とタグは `gkx.app.search` の `ItemSearchIndex`(検索・タグの木)と `gkx.domain.TagPath`(タグの正規形)を使う(Swift で再実装しない)。索引は解錠中の一覧から作ってメモリにだけ置き、入れるのは名前・URL・ユーザー名・タグだけ(パスワード・メモ・カード番号は入れない)。タグの保存値は `ItemContent.withTags` でそろえる
 - 同期がつながらないときの案内は `SyncStatusInfo.connectionHint(serverUrl, deviceOnline)`。「Tailscale を開く」(`OPEN_TAILSCALE`)を出すのは、状態が `OFFLINE` で理由が通信そのものの失敗(`network_error`)、端末はオンライン、接続先が `*.ts.net` のときだけ。サーバーが応答した失敗(4xx・5xx・429)・指紋の不一致・端末のオフラインでは出さない
 - ゴミ箱(`ItemRepository.trash` / `restoreFromTrash`)の 30 日(`TRASH_RETENTION_SECONDS`)は端末の表示の規則で、端末の時計で数える(版の順序の判定には使わない)。サーバーも削除から 30 日で、削除(tombstone)より前の版をすべて消す(2026-12-25 の人間の決定。古い世代の、最新でない版も上書きから 30 日で消える)。消えた版は同期の変更として流れないので、端末の写しは残る。復元(`restoreFromTrash` / `restoreVersion`)は端末の写しだけを使い、サーバーに取りに行かない。削除の版しか持たない端末(後から同期した端末)では `TrashedItem.canRestore` が false で、戻そうとすると `NotFound` が返る
