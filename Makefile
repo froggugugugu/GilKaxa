@@ -34,7 +34,7 @@ help:
 	@echo "サーバー: server-test server-vet server-build server-image server-image-load server-image-smoke server-up server-fuzz server-fuzz-all"
 	@echo "契約:   protocol-validate vectors-gen vectors-check interop-test restore-interop-test family-recovery-interop-test"
 	@echo "iOS:    ios-xcframework ios-build ios-test ios-check ios-uitest ios-uitest-server"
-	@echo "Mac:    mac-build mac-test(署名なし)"
+	@echo "Mac:    mac-build mac-test mac-bridge-test(署名なし。mac-bridge-test は node も要る)"
 	@echo "実機:   ios-devices ios-spike-s3 ios-spike-s2(IOS_DEVICE= IOS_TEAM= STEP=) ios-spike-s4(IOS_DEVICE= COUNT=)"
 	@echo "CI:     ci-lock-gradle ci-lock-go"
 
@@ -161,13 +161,21 @@ MAC_DEST ?= platform=macOS,arch=arm64
 MAC_DD   ?= $(CURDIR)/$(IOS_DIR)/build/DerivedDataMac
 MAC_SIGN ?= CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
 
-.PHONY: mac-build mac-test
+.PHONY: mac-build mac-test mac-bridge-test
 
 mac-build:
 	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) $(XCODE_ARGS) build
 
 mac-test:
 	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) $(XCODE_ARGS) test
+
+# 拡張からアプリまでの結合(tools/chrome-bridge-test/README.md)。拡張の service_worker.js(node)→ 実物の中継ヘルパー →
+# テストのホストの受け口(モックの生体・合成のデータ)。node が無ければ失敗にする(mac-test の中では Skip)。
+mac-bridge-test:
+	@command -v node >/dev/null || { echo "mac-bridge-test: node が見つかりません"; exit 1; }
+	TEST_RUNNER_GKX_BRIDGE_REQUIRED=1 TEST_RUNNER_GKX_NODE="$$(command -v node)" \
+	xcodebuild -project $(IOS_DIR)/GilKaxa.xcodeproj -scheme GilKaxaMac -destination '$(MAC_DEST)' -derivedDataPath '$(MAC_DD)' $(MAC_SIGN) $(XCODE_ARGS) \
+		-only-testing:GilKaxaMacTests/ChromeBridgeIntegrationTests test
 
 # --- CI(.github/workflows/ci.yml が呼ぶ。ロックファイルの再生成。差分の判定は CI 側の git diff --exit-code) ---
 CI_GRADLE_MODULES := crypto domain storage sync app platform testvectors
