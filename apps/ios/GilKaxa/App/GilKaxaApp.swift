@@ -32,6 +32,10 @@ struct GilKaxaApp: App {
         #if os(macOS)
         .defaultSize(width: 1040, height: 680)
         #endif
+        #if os(macOS)
+        // 設定(⌘,): Chrome の連携(ADR-025 (b))
+        Settings { ChromeSetupView() }
+        #endif
     }
 
     private var root: some View {
