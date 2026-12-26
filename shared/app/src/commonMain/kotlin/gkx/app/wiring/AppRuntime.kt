@@ -238,6 +238,7 @@ class AppRuntime internal constructor(
         try {
             account.restoreLineage?.applyTo(db)
             writeAppFileAtomically(w.accountPath, record.toJson())
+            DeviceRevokedMark.clear(w.dataDirectory) // 新しい端末として登録し直した(前の端末の無効化の印は要らない)
         } catch (e: Exception) {
             account.wipe()
             return AppResult.Err(AppError.Internal("接続情報を保存できない"))
@@ -325,6 +326,7 @@ class AppRuntime internal constructor(
                 }
             },
             serverUrl = record.serverUrl,
+            onSynced = { status -> noteRevocation(record.deviceId, status) },
         )
         vault.autoSync = w.autoSync?.let { timing ->
             AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { vault.syncNow().status }
@@ -395,6 +397,23 @@ class AppRuntime internal constructor(
 
     // ---- 家族リカバリーの見張り(ADR-004 改訂 判断 8。端末署名だけで足りる。ロック中でも使える) ----
 
+    /**
+     * 同期の結果から、無効化の印([DeviceRevokedMark])をそろえる: 401 `device_revoked` なら残し、同期が通ったら消す
+     * (サーバーがこの端末を受け付けている。古いバックアップからの復元で無効化が巻き戻ったときなど)。
+     */
+    private fun noteRevocation(deviceId: String, status: SyncStatus) {
+        when {
+            status is SyncStatus.AuthFailed && status.code == SyncStatusInfo.CODE_DEVICE_REVOKED -> DeviceRevokedMark.set(w.dataDirectory, deviceId)
+            status is SyncStatus.Idle && DeviceRevokedMark.exists(w.dataDirectory) -> DeviceRevokedMark.clear(w.dataDirectory)
+        }
+    }
+
+    /** 見張りの応答が「無効化された端末」なら印を残す(ロック中・同期の前でも、起動時の見張りで知ることがある)。 */
+    private fun <T> RecoveryResult<T>.alsoNoteRevocation(): RecoveryResult<T> {
+        if (this is RecoveryResult.Err && error == RecoveryError.DeviceRevoked) account?.let { DeviceRevokedMark.set(w.dataDirectory, it.deviceId) }
+        return this
+    }
+
     private fun recoveryWatch(): FamilyRecoveryWatch? {
         val record = account ?: return null
         // Keychain を読めないときも「見張れない」として返す(起動時・前面への復帰で自動で呼ばれる。例外を Swift へ出さない)
@@ -421,11 +440,11 @@ class AppRuntime internal constructor(
      * 未導入・端末鍵が無いときは [RecoveryError.NotEnrolled]。無効化された端末で見張る要求が無ければ [RecoveryError.DeviceRevoked]。
      */
     suspend fun familyRecoveryStatus(): RecoveryResult<FamilyRecoveryStatus> =
-        recoveryWatch()?.status() ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+        recoveryWatch()?.status()?.alsoNoteRevocation() ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
 
     /** 復旧の要求を止める(本人・その要求の承認者・管理者)。ロック中でも、無効化された本人の端末からでも呼べる。 */
     suspend fun cancelFamilyRecovery(requestId: String): RecoveryResult<Unit> =
-        recoveryWatch()?.cancel(requestId) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+        recoveryWatch()?.cancel(requestId)?.alsoNoteRevocation() ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
 
     /**
      * 家族リカバリーの完了を取り消す(30 日以内。復旧の前から有った端末だけ)。[oldPassword] は**復旧の前の**マスターパスワード。
@@ -445,7 +464,8 @@ class AppRuntime internal constructor(
     private suspend fun undoRecovery(requestId: String?, secretKey: String, oldPassword: String): RecoveryResult<Unit> {
         val record = account ?: return RecoveryResult.Err(RecoveryError.NotEnrolled)
         val sk = if (secretKey.isNotBlank()) secretKey else savedSecretKey(record.memberId) ?: return RecoveryResult.Err(RecoveryError.InvalidSecretKey)
-        return recoveryWatch()?.undo(sk, oldPassword, requestId) ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
+        // 取り消せても無効化は解けないので、印は消さない(断られたときは残す)
+        return recoveryWatch()?.undo(sk, oldPassword, requestId)?.alsoNoteRevocation() ?: RecoveryResult.Err(RecoveryError.NotEnrolled)
     }
 
     internal fun newFamilyRecoveryNewDevice() = FamilyRecoveryNewDevice(
@@ -709,6 +729,8 @@ class UnlockedVault internal constructor(
     private val connectQrFor: (String) -> String? = { null },
     /** 接続先の URL(接続登録 QR の値。秘密ではない)。 */
     val serverUrl: String = "",
+    /** 同期を 1 回終えるたびに呼ぶ(無効化の印をそろえる)。 */
+    private val onSynced: (SyncStatus) -> Unit = {},
 ) {
     private fun <T> noRecovery(): RecoveryResult<T> = RecoveryResult.Err(RecoveryError.InvalidInput("recovery"))
 
@@ -1093,6 +1115,7 @@ class UnlockedVault internal constructor(
 
     private suspend fun syncAndMaintain(): SyncReport {
         val report = sync.syncOnce()
+        onSynced(report.status)
         if (isLocked || (report.status !is SyncStatus.Idle && report.status !is SyncStatus.Incomplete)) return report
         var changed = false
         // 名簿の登録は、解錠ごとに 1 度だけ試みる(名簿を受けないサーバーに、同期のたびに問い合わせ続けない)

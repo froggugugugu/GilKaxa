@@ -31,6 +31,9 @@ enum class AutoFillUnavailable {
 
     /** 暗号ライブラリを初期化できない。 */
     CRYPTO_NOT_READY,
+
+    /** この端末は管理者に無効化された(本体が同期で知って残した印。[DeviceRevokedMark])。導入し直すまで値を出さない。 */
+    DEVICE_REVOKED,
 }
 
 sealed interface AutoFillOpenResult {
@@ -246,6 +249,8 @@ class AutoFillReader private constructor(
             } catch (t: Throwable) {
                 null
             } ?: return AutoFillOpenResult.Unavailable(AutoFillUnavailable.NOT_ENROLLED)
+            // 無効化された端末は、DB を開く前に断る(手元の写しから値を出さない。ADR-018 (g))
+            if (DeviceRevokedMark.isSet(dataDirectory, record.deviceId)) return AutoFillOpenResult.Unavailable(AutoFillUnavailable.DEVICE_REVOKED)
             val driver = try {
                 createSqlDriver(dataDirectory, AppFactory.DB_FILE_NAME)
             } catch (t: Throwable) {
