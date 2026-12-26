@@ -325,6 +325,46 @@ final class LoopbackHarness: ObservableObject {
         familyStatus = "needsHelp"
     }
 
+    // MARK: 編集の衝突(FR-024。父と主の端末が、共有の保管庫の同じアイテムを編集する)
+    // Loopback には「キットで 2 台目を登録する」口(`/v1/auth/enroll-device`)が無いので、同じ人の 2 台ではなく、共有の保管庫の 2 人で起こす。
+
+    private var conflictItem: (vaultId: String, itemId: String)?
+
+    /// 父が共有の保管庫「家族」を作り、主の端末の本人を編集できるメンバーに足し、ログイン「衝突の銀行」を入れる。
+    /// 先に `createFather` → 主の端末の導入 → `fatherApprovesPending` を済ませておく。
+    func stageSharedLogin(main: UnlockedVault?) async {
+        familyStatus = "working"
+        guard let father, let main else { familyStatus = "error:noFather"; return }
+        let gateway = KotlinVaultsGateway(vault: father)
+        do {
+            let shared = try await gateway.createSharedVault(name: "家族")
+            try await gateway.addMember(vaultId: shared, memberId: main.memberId, canEdit: true)
+            let form = ItemForm.companion.login(name: "衝突の銀行", username: "hanako", password: "original-pw", url: "https://bank.example", notes: "")
+            if let err = father.createItem(form: form) as? AppResultErr { familyStatus = "error:create \(err.error)"; return }
+            guard let created = father.listItems().first else { familyStatus = "error:noItem"; return }
+            let moved = try gateway.moveItem(vaultId: created.vaultId, itemId: created.itemId, toVaultId: shared)
+            conflictItem = (shared, moved)
+        } catch { familyStatus = "error:share \(error)"; return }
+        _ = try? await father.syncNow()
+        _ = try? await main.syncNow()
+        _ = try? await main.syncNow()
+        familyStatus = "sharedReady"
+    }
+
+    /// 模擬サーバーをオンラインに戻し、主の端末が同期する前に、父が同じアイテムを編集して送る。そのあと主の端末に接続の復帰を知らせる
+    /// (主の端末の未送信の編集は、古い版が土台なので衝突する)。
+    func fatherEditsBeforeMainSyncs() async {
+        familyStatus = "working"
+        guard let father, let item = conflictItem else { familyStatus = "error:noItem"; return }
+        server.online = true
+        let form = ItemForm.companion.login(name: "衝突の銀行", username: "hanako", password: "from-the-other-device", url: "https://bank.example", notes: "")
+        if let err = father.updateItem(vaultId: item.vaultId, itemId: item.itemId, form: form) as? AppResultErr { familyStatus = "error:update \(err.error)"; return }
+        _ = try? await father.syncNow()
+        onOnline?()
+        refresh()
+        familyStatus = "fatherEdited"
+    }
+
     func advance48Hours() {
         server.advanceClock(seconds: 172_801)
         familyStatus = "advanced"
@@ -459,6 +499,10 @@ private struct LoopbackDebugPanel: View {
                         .accessibilityIdentifier("debug.loopback.family.approvePending")
                     Button("時計を 48 時間進める") { harness.advance48Hours() }
                         .accessibilityIdentifier("debug.loopback.family.advance")
+                    Button("父が共有の保管庫にログインを 1 件入れる(主は編集できるメンバー)") { Task { await harness.stageSharedLogin(main: mainVault) } }
+                        .accessibilityIdentifier("debug.loopback.family.sharedLogin")
+                    Button("オンラインに戻し、父が先に同じアイテムを編集する") { Task { await harness.fatherEditsBeforeMainSyncs() } }
+                        .accessibilityIdentifier("debug.loopback.family.fatherEdit")
                     Button("この人を承認者にした「子」が復旧を始める") { Task { await harness.stageMemberNeedingHelp(main: container.app?.runtime) } }
                         .accessibilityIdentifier("debug.loopback.family.needsHelp")
                     Text(harness.familyRecoveryQr.isEmpty ? "(復旧の QR なし)" : harness.familyRecoveryQr)

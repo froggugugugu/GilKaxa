@@ -624,4 +624,58 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertFalse(items.row(named: "タグなしの通販").exists)
         items.clearSearch()
     }
+
+    // MARK: 編集の衝突(FR-024)
+
+    /// 2 台で同じアイテム(共有の保管庫)を別々に編集 → 一覧の上に入口が 1 件 → 違う項目の名前だけが出る → この端末の編集を残す。
+    func testConflictingEditsOnTwoDevicesAreListedAndOneIsKept() {
+        let panel = LoopbackPanel(app: app)
+        var invite = ""
+        panel.with {
+            $0.family("father", until: "father")
+            invite = $0.familyText("invite", prefix: "gkx://invite?")
+        }
+        let onboarding = OnboardingScreen(app: app)
+        onboarding.waitForInviteStep()
+        onboarding.useInvite(invite)
+        onboarding.submitPassword(password, displayName: "子", deviceName: "子の iPhone")
+        let kit = onboarding.readKit()
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        onboarding.finish()
+        panel.with {
+            $0.family("approveMember", until: "approved")
+            $0.family("sharedLogin", until: "sharedReady")
+        }
+        let items = ItemsScreen(app: app)
+        items.row(named: "衝突の銀行").wait(UIWait.slow, "父が共有の保管庫に入れたアイテムが届く")
+
+        // オフラインのまま、この端末で編集する(未送信)
+        panel.with { $0.setOnline(false) }
+        let edit = items.open(named: "衝突の銀行").edit()
+        edit.setPassword("from-the-second-device")
+        edit.save()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 父が先に同じアイテムを編集して送る → この端末の編集は衝突の写しになる
+        panel.with { $0.family("fatherEdit", until: "fatherEdited") }
+        let entry = app.buttons["items.conflicts"]
+        XCTAssertTrue(entry.wait(UIWait.slow).label.contains("1 件"), entry.label)
+        entry.tap()
+
+        let diff = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'conflict.diff.'")).firstMatch
+        XCTAssertEqual(diff.wait().label, "違う項目: パスワード")
+        XCTAssertFalse(app.element(containing: "from-the-").exists, "秘密の値は出さない")
+        let keepCopy = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'conflict.keepCopy.'")).firstMatch
+        keepCopy.tapVisible(in: app)
+        keepCopy.waitForDisappearance()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        entry.waitForDisappearance(UIWait.slow)
+
+        // 残したのは、この端末の編集
+        let detail = items.open(named: "衝突の銀行")
+        detail.toggleReveal()
+        XCTAssertEqual(detail.password.wait().label, "from-the-second-device")
+    }
 }
