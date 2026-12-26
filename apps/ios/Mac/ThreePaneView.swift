@@ -41,6 +41,8 @@ struct ThreePaneContent: View {
                 if case .admin(let pane) = sidebar {
                     // 管理の画面の中の遷移(招待・承認・復元の宣言)は、中央のペインの中で進める
                     NavigationStack { AdminView(pane: pane) }.id(pane)
+                } else if sidebar == .trash {
+                    NavigationStack { TrashView() }
                 } else if sidebar == .familyRecovery {
                     NavigationStack { FamilyRecoveryView() }
                 } else if sidebar == .manageVaults {
@@ -68,6 +70,8 @@ struct ThreePaneContent: View {
                         case .vaults: VaultListView()
                         case .vaultDetail(let id): VaultDetailView(vaultId: id)
                         case .familyRecovery: FamilyRecoveryView()
+                        case .trash: TrashView()
+                        case .conflicts: ConflictsView()
                         }
                     }
             }

@@ -132,14 +132,14 @@ final class KotlinItemsGateway: ItemsGateway {
             url: d.flatMap { $0.url.isEmpty ? nil : $0.url },
             updatedAt: date(v.updatedAt), authorMember: v.authorMember,
             isPending: v.isPending, integrityWarning: v.integrityWarning, restoreMarked: v.restoreMarked,
-            issue: v.failure.map(issue)
+            issue: v.failure.map(issue), conflictOf: v.conflictOf
         )
     }
 
     static func version(from v: ItemView, form: ItemForm?) -> ItemVersionModel {
         ItemVersionModel(
             version: v.version, draft: form.map(ItemDraft.init(kotlin:)), deleted: v.deleted, authorMember: v.authorMember,
-            updatedAt: date(v.updatedAt), isPending: v.isPending, issue: v.failure.map(issue)
+            updatedAt: date(v.updatedAt), isPending: v.isPending, issue: v.failure.map(issue), resealed: v.resealed
         )
     }
 
@@ -198,6 +198,12 @@ final class KotlinItemsGateway: ItemsGateway {
         guard !vault.isLocked else { throw ItemsGatewayError.locked }
         guard let v = find(itemId) else { throw ItemsGatewayError.notFound }
         try unwrap(vault.deleteItem(vaultId: v.vaultId, itemId: itemId))
+    }
+
+    func restoreVersion(itemId: String, version: Int64) throws -> Bool {
+        guard !vault.isLocked else { throw ItemsGatewayError.locked }
+        guard let v = find(itemId) else { throw ItemsGatewayError.notFound }
+        return (try unwrap(vault.restoreItemVersion(vaultId: v.vaultId, itemId: itemId, version: version)) as? KotlinBoolean)?.boolValue ?? false
     }
 
     func rejectedChanges() -> [RejectedChangeModel] { vault.rejectedChanges().map(Self.rejected(from:)) }

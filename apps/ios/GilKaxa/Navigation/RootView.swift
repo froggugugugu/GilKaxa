@@ -84,6 +84,8 @@ struct MainView: View {
                         case .vaults: VaultListView()
                         case .vaultDetail(let id): VaultDetailView(vaultId: id)
                         case .familyRecovery: FamilyRecoveryView()
+                        case .trash: TrashView()
+                        case .conflicts: ConflictsView()
                     }
                 }
         }

@@ -531,4 +531,58 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertEqual(onboarding.finishButton.label, "保存を確認して閉じる")
         onboarding.finish()
     }
+
+    /// 承認者: 復旧の QR → 本人の名前と照合の語 →「本人が目の前に居て、語が同じ」を入れるまで承認できない → 承認すると待機が始まる。
+    func testApproverChecksTheWordsBeforeApprovingARecovery() {
+        onboardAsAdmin()
+        let panel = LoopbackPanel(app: app)
+        var recoveryQr = ""
+        panel.with {
+            $0.family("needsHelp", until: "needsHelp")
+            recoveryQr = $0.familyText("recoveryQr", prefix: "gkx://")
+        }
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["items.menu.familyRecovery"].wait().tap()
+        app.buttons["recovery.help.approve"].tapVisible(in: app)
+        app.element("recovery.approve.debug.qrText").replaceText(recoveryQr, in: app)
+        app.buttons["recovery.approve.debug.qrSubmit"].tapVisible(in: app)
+
+        XCTAssertTrue(app.element("recovery.approve.member").wait(UIWait.slow).label.contains("子"))
+        XCTAssertTrue(app.element("recovery.words").wait().label.hasPrefix("照合の語: "))
+        let submit = app.buttons["recovery.approve.submit"]
+        XCTAssertFalse(submit.wait().isEnabled, "見比べたと答えるまで承認できない")
+        app.switches["recovery.approve.confirmed"].tapVisible(in: app)
+        if !submit.isEnabled { app.switches["recovery.approve.confirmed"].switches.firstMatch.tap() } // 行の中央を押しても切り替わらない版がある
+        submit.waitForEnabled()
+        submit.tapVisible(in: app)
+        app.element("recovery.approve.done").wait(UIWait.slow)
+        app.buttons["recovery.approve.close"].tap()
+        // 設定の画面に、進んでいる復旧が出る(承認者は止められる)
+        XCTAssertTrue(app.element(containing: "子の復旧(承認者: ").wait(UIWait.slow).exists)
+    }
+
+    // MARK: ゴミ箱(FR-025)
+
+    /// 削除したアイテムはゴミ箱に出て、戻すと一覧に戻る。
+    func testDeletedItemGoesToTheTrashAndCanBeRestored() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let edit = items.add()
+        edit.fillLogin(name: "捨てる銀行", username: "hanako", password: "pw-1", url: "https://bank.example")
+        edit.save()
+        items.open(named: "捨てる銀行").delete()
+        items.row(named: "捨てる銀行").waitForDisappearance()
+
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["items.menu.trash"].wait().tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'trash.remaining.'")).firstMatch
+        // 日数は端末の時計で数える。Loopback の模擬サーバーの時計は端末とずれているので、数は確かめない(数え方は単体テスト)
+        XCTAssertTrue(row.wait(UIWait.slow).label.hasSuffix("日でゴミ箱から消えます"), row.label)
+        let restore = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'trash.restore.'")).firstMatch
+        restore.tap()
+        XCTAssertTrue(app.element("trash.restored").wait().label.contains("捨てる銀行"))
+        restore.waitForDisappearance()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        items.row(named: "捨てる銀行").wait(UIWait.slow)
+    }
 }

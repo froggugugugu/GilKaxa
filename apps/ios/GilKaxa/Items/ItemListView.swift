@@ -12,7 +12,7 @@ struct ItemListView: View {
 
     var body: some View {
         ItemListContent(
-            model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
+            model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), care: ItemCareBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
             vaults: VaultsBackend.gateway(for: container), kindFilter: kindFilter, vaultFilter: vaultFilter, selection: selection
         )
     }
@@ -81,6 +81,18 @@ struct ItemListContent: View {
                         Label("復元前の版を確認(\(model.restoreMarkedCount) 件)", systemImage: "clock.arrow.circlepath")
                     }
                     .accessibilityIdentifier("items.restoreBanner")
+                }
+            }
+            if model.showsConflictsEntry {
+                Section {
+                    if selection != nil {
+                        Button { router.push(.conflicts) } label: { ConflictsEntry(count: model.conflictCount) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("items.conflicts")
+                    } else {
+                        NavigationLink(value: MainRoute.conflicts) { ConflictsEntry(count: model.conflictCount) }
+                            .accessibilityIdentifier("items.conflicts")
+                    }
                 }
             }
             if model.showsPasswordReviewEntry {
@@ -187,6 +199,8 @@ extension ItemListContent {
                 .accessibilityIdentifier("items.menu.vaults")
             Button("家族リカバリー", systemImage: "person.2.badge.key") { router.push(.familyRecovery) }
                 .accessibilityIdentifier("items.menu.familyRecovery")
+            Button("ゴミ箱", systemImage: "trash") { router.push(.trash) }
+                .accessibilityIdentifier("items.menu.trash")
         } label: {
             Label("メニュー", systemImage: vaultId == nil ? "ellipsis.circle" : "ellipsis.circle.fill")
         }
@@ -264,6 +278,10 @@ struct Badges: View {
             if item.integrityWarning {
                 Image(systemName: Theme.Symbol.securityWarning).foregroundStyle(Theme.Palette.danger)
                     .accessibilityLabel("改ざんの疑い").accessibilityIdentifier("items.badge.integrity.\(item.itemId)")
+            }
+            if item.conflictOf != nil {
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(Theme.Palette.warning)
+                    .accessibilityLabel("編集の衝突の写し").accessibilityIdentifier("items.badge.conflict.\(item.itemId)")
             }
             if item.restoreMarked {
                 Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.Palette.warning)

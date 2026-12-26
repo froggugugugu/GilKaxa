@@ -77,7 +77,7 @@ final class ThreePaneTests: XCTestCase {
         XCTAssertFalse(member.contains { $0.isAdmin })
         XCTAssertFalse(member.map(\.title).contains("家族と端末"))
         XCTAssertFalse(member.map(\.title).contains("サーバーの状態"))
-        XCTAssertEqual(member, [.all, .kind(.login), .kind(.secureNote), .kind(.creditCard), .kind(.passkey), .familyRecovery])
+        XCTAssertEqual(member, [.all, .kind(.login), .kind(.secureNote), .kind(.creditCard), .kind(.passkey), .trash, .familyRecovery])
 
         let admin = ThreePane.sidebar(isAdmin: true)
         XCTAssertEqual(admin.map(\.title), ["アイテム", "アカウント", "管理"])

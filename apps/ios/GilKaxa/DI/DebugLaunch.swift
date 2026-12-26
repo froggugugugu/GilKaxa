@@ -297,6 +297,34 @@ final class LoopbackHarness: ObservableObject {
         familyStatus = "approvedPending"
     }
 
+    /// 復旧の QR(承認の画面の貼り付け欄に入れる)。
+    @Published private(set) var familyRecoveryQr = ""
+
+    /// 主の端末(管理者。解錠中)を承認者に選んだメンバー「子」を作り、子の新しい端末が復旧を始める。復旧の QR を出す。
+    func stageMemberNeedingHelp(main runtime: AppRuntime?) async {
+        familyStatus = "working"
+        guard let main = (runtime?.currentState as? AppStateUnlocked)?.vault, let admin = KotlinAdminGateway.make(from: runtime?.currentState) else { familyStatus = "error:main"; return }
+        _ = try? await main.syncNow()
+        guard let invite = try? await admin.inviteMember().get(),
+              let (_, child) = await enroll(invite: invite.qr, name: "子", label: "helped") else { familyStatus = "error:child"; return }
+        guard let pending = try? await admin.pendingMembers().get(), let one = pending.first,
+              case .success = await admin.approve(memberId: one.id, confirmedFingerprint: one.fingerprintText) else { familyStatus = "error:approve"; return }
+        _ = try? await main.syncNow()
+        _ = try? await child.syncNow()
+        if case .failure(let f) = await KotlinRecoverySetupGateway(vault: child).setApprover(memberId: main.memberId, secretKey: "", masterPassword: Self.familyPassword) {
+            familyStatus = "error:configure \(f)"; return
+        }
+        guard let qr = main.connectQrForMember(memberId: child.memberId),
+              let newRuntime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory("helped-new"), loopback: server).launch(),
+              let setup = (newRuntime.currentState as? AppStateNotEnrolled)?.setup else { familyStatus = "error:newDevice"; return }
+        let backend = LiveRecoveryNewDeviceBackend(setup: setup)
+        guard case .success(let ticket) = backend.begin(connectQr: qr) else { familyStatus = "error:begin"; return }
+        otherRuntime = newRuntime
+        otherNewDevice = backend
+        familyRecoveryQr = ticket.recoveryQr
+        familyStatus = "needsHelp"
+    }
+
     func advance48Hours() {
         server.advanceClock(seconds: 172_801)
         familyStatus = "advanced"
@@ -431,6 +459,11 @@ private struct LoopbackDebugPanel: View {
                         .accessibilityIdentifier("debug.loopback.family.approvePending")
                     Button("時計を 48 時間進める") { harness.advance48Hours() }
                         .accessibilityIdentifier("debug.loopback.family.advance")
+                    Button("この人を承認者にした「子」が復旧を始める") { Task { await harness.stageMemberNeedingHelp(main: container.app?.runtime) } }
+                        .accessibilityIdentifier("debug.loopback.family.needsHelp")
+                    Text(harness.familyRecoveryQr.isEmpty ? "(復旧の QR なし)" : harness.familyRecoveryQr)
+                        .font(.caption.monospaced()).lineLimit(2)
+                        .accessibilityIdentifier("debug.loopback.family.recoveryQr")
                 }
             }
             .navigationTitle("Loopback(DEBUG)")

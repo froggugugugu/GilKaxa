@@ -181,6 +181,8 @@ struct ItemSummary: Identifiable, Equatable {
     /// サーバー復元後の「復元前の版」が残っていて、選択待ち。
     let restoreMarked: Bool
     let issue: ItemReadIssue?
+    /// 衝突の写しなら、元のアイテムの ID(FR-024)。
+    var conflictOf: String?
     var id: String { itemId }
 }
 
@@ -199,6 +201,8 @@ struct ItemVersionModel: Identifiable, Equatable {
     let updatedAt: Date
     let isPending: Bool
     let issue: ItemReadIssue?
+    /// 内容を変えずに、新しい世代の鍵で封じ直しただけの版(編集として数えない。判定は Kotlin)。
+    var resealed = false
     var id: Int64 { version }
 }
 

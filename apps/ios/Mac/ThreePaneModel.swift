@@ -11,6 +11,8 @@ enum SidebarItem: Hashable, Identifiable {
     case manageVaults
     /// 家族リカバリーの設定・承認。中央に出す。
     case familyRecovery
+    /// ゴミ箱。中央に出す。
+    case trash
     /// 管理者だけに出す。
     case admin(AdminPane)
 
@@ -21,6 +23,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .vault(let v): return "vault.\(v.id)"
         case .manageVaults: return "vaults.manage"
         case .familyRecovery: return "familyRecovery"
+        case .trash: return "trash"
         case .admin(let p): return "admin.\(p.rawValue)"
         }
     }
@@ -32,6 +35,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .vault(let v): return v.title
         case .manageVaults: return "保管庫を管理"
         case .familyRecovery: return "家族リカバリー"
+        case .trash: return "ゴミ箱"
         case .admin(let p): return p.title
         }
     }
@@ -43,6 +47,7 @@ enum SidebarItem: Hashable, Identifiable {
         case .vault(let v): return Theme.VaultStyle.symbol(isPersonal: v.isPersonal)
         case .manageVaults: return "gearshape"
         case .familyRecovery: return "person.2.badge.key"
+        case .trash: return "trash"
         case .admin(let p): return p.symbol
         }
     }
@@ -53,7 +58,7 @@ enum SidebarItem: Hashable, Identifiable {
     var showsItems: Bool {
         switch self {
         case .all, .kind, .vault: return true
-        case .manageVaults, .familyRecovery, .admin: return false
+        case .manageVaults, .familyRecovery, .trash, .admin: return false
         }
     }
 }
@@ -95,7 +100,7 @@ enum ThreePane {
     /// 左のペインの並び。保管庫の区分は保管庫を読めたときに、管理の区分は管理者にだけ出す。
     static func sidebar(isAdmin: Bool, vaults: [VaultModel] = []) -> [SidebarSection] {
         var sections = [
-            SidebarSection(id: "items", title: "アイテム", items: [.all] + ItemKind.allCases.map(SidebarItem.kind)),
+            SidebarSection(id: "items", title: "アイテム", items: [.all] + ItemKind.allCases.map(SidebarItem.kind) + [.trash]),
         ]
         if !vaults.isEmpty {
             sections.append(SidebarSection(id: "vaults", title: "保管庫", items: vaults.map { .vault(SidebarVault($0)) } + [.manageVaults]))
@@ -113,7 +118,7 @@ enum ThreePane {
         case .all: return all
         case .kind(let kind): return all.filter { $0.kind == kind }
         case .vault(let v): return all.filter { $0.vaultId == v.id }
-        case .manageVaults, .familyRecovery, .admin: return []
+        case .manageVaults, .familyRecovery, .trash, .admin: return []
         }
     }
 

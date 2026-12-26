@@ -19,6 +19,8 @@ protocol ItemsGateway: AnyObject {
     func create(_ draft: ItemDraft) throws -> String
     func update(itemId: String, _ draft: ItemDraft) throws
     func delete(itemId: String) throws
+    /// 履歴の版に戻す(その版の内容が新しい版になる)。いまと同じ内容なら何も書かず false。判定は Kotlin。
+    @discardableResult func restoreVersion(itemId: String, version: Int64) throws -> Bool
 
     func rejectedChanges() -> [RejectedChangeModel]
     @discardableResult func retryRejected(id: Int64) -> Bool
@@ -96,6 +98,7 @@ final class UnavailableItemsGateway: ItemsGateway {
     func create(_ draft: ItemDraft) throws -> String { throw ItemsGatewayError.locked }
     func update(itemId: String, _ draft: ItemDraft) throws { throw ItemsGatewayError.locked }
     func delete(itemId: String) throws { throw ItemsGatewayError.locked }
+    func restoreVersion(itemId: String, version: Int64) throws -> Bool { throw ItemsGatewayError.locked }
     func rejectedChanges() -> [RejectedChangeModel] { [] }
     func retryRejected(id: Int64) -> Bool { false }
     func discardRejected(id: Int64) -> Bool { false }
@@ -207,6 +210,16 @@ final class InMemoryItemsGateway: ItemsGateway {
         try requireWritable()
         guard let l = latest(itemId), !l.deleted else { throw ItemsGatewayError.notFound }
         versions[itemId]!.append(StoredVersion(version: l.version + 1, draft: nil, deleted: true, author: currentMemberId, updatedAt: now(), pending: true))
+    }
+
+    func restoreVersion(itemId: String, version: Int64) throws -> Bool {
+        try requireWritable()
+        guard let l = latest(itemId), !l.deleted, let v = versions[itemId]?.first(where: { $0.version == version }), let draft = v.draft else {
+            throw ItemsGatewayError.notFound
+        }
+        if draft == l.draft { return false }
+        versions[itemId]!.append(StoredVersion(version: l.version + 1, draft: draft, deleted: false, author: currentMemberId, updatedAt: now(), pending: true))
+        return true
     }
 
     func rejectedChanges() -> [RejectedChangeModel] { rejected }

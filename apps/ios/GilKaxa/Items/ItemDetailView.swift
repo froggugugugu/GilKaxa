@@ -210,6 +210,7 @@ struct ItemHistoryView: View {
                     HStack {
                         Text("版 \(v.version)").font(.subheadline.weight(.semibold))
                         if v.deleted { Text("削除").font(.caption).foregroundStyle(Theme.Palette.danger) }
+                        if v.resealed { Text("鍵の作り直し(内容は同じ)").font(.caption).foregroundStyle(Theme.Palette.secondaryText) }
                         Spacer()
                     }
                     Text(model.updatedByText(for: v)).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
@@ -221,7 +222,7 @@ struct ItemHistoryView: View {
                             Text("\(f.field.title): \(f.displayText)").font(.footnote)
                         }
                     }
-                    if v.draft != nil, v.id != model.history.first?.id {
+                    if v.draft != nil, !v.resealed, v.id != model.history.first?.id {
                         Button("この版を新しい版として保存") { restoring = v }
                             .font(.subheadline)
                             .frame(minHeight: 44)

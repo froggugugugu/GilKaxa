@@ -23,6 +23,9 @@ enum MainRoute: Hashable {
     case vaultDetail(id: String)
     /// 家族リカバリーの設定・承認(T129)。
     case familyRecovery
+    /// ゴミ箱(FR-025)と、編集の衝突の選択(FR-024)。
+    case trash
+    case conflicts
 }
 
 @MainActor

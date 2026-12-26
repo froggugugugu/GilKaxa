@@ -28,14 +28,22 @@ final class ItemListViewModel: ObservableObject {
     /// 一度でも読み込んだか(読み込む前は空状態ではなく読み込み中を出す)。
     @Published private(set) var loaded = false
 
+    /// 選択を待っている編集の衝突の件数(0 なら入口を出さない。FR-024)。
+    @Published private(set) var conflictCount = 0
+
     private let gateway: ItemsGateway
+    private let care: ItemCareGateway?
     private let source: SyncStatusSource?
     private var token: SyncWatchToken?
 
-    init(gateway: ItemsGateway, source: SyncStatusSource? = nil) {
+    init(gateway: ItemsGateway, care: ItemCareGateway? = nil, source: SyncStatusSource? = nil) {
         self.gateway = gateway
+        self.care = care
         self.source = source
     }
+
+    /// 検索中は一覧の上の入口を隠す。
+    var showsConflictsEntry: Bool { conflictCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     /// 検索の絞り込み。空白で区切った語がすべて、タイトル・URL・ユーザー名のどれかに含まれる(大文字小文字・全半角を区別しない)。
     var filtered: [ItemSummary] { items.filter { Self.matches($0, query: query) } }
@@ -59,6 +67,7 @@ final class ItemListViewModel: ObservableObject {
         restoreMarkedCount = gateway.restoreMarkedItems().count
         passwordReviewCount = gateway.passwordChangeReview().count
         passkeyImportNotice = gateway.passkeyImportNotice()
+        conflictCount = care?.conflicts().reduce(0) { $0 + $1.copies.count } ?? 0
         loaded = true
     }
 
@@ -161,14 +170,10 @@ final class ItemDetailViewModel: ObservableObject {
         UpdatedByText.text(author: v.authorMember, currentMemberId: gateway.currentMemberId, at: v.updatedAt, pending: v.isPending)
     }
 
-    /// 履歴の版の内容を新しい版として保存する(上書きされた版の取り出し。FR-008)。
+    /// 履歴の版に戻す(上書きされた版の取り出し。FR-008)。いまと同じ内容なら何も書かない(判定は Kotlin)。
     func restore(_ version: ItemVersionModel) -> Bool {
-        guard let draft = version.draft else {
-            errorMessage = "この版は内容を開けないため、取り出せません"
-            return false
-        }
         do {
-            try gateway.update(itemId: itemId, draft)
+            try gateway.restoreVersion(itemId: itemId, version: version.version)
             reload()
             loadHistory()
             return true
