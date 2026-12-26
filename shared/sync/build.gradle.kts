@@ -82,6 +82,18 @@ tasks.withType<Test>().configureEach {
     systemProperty("gkx.sodium.path", hostLib)
 }
 
+// 失敗したテストの名前と例外を、コンソールにも出す(-q でも出す。CI のログだけで、どのテストがなぜ落ちたかを追えるようにする)。
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        quiet {
+            events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+    }
+}
+
 // make interop-test が渡す環境変数(GKX_INTEROP_DIR / GKX_INTEROP_IMAGE)を入力にして、値が変わったらテストを再実行する。
 tasks.withType<Test>().configureEach {
     listOf("GKX_INTEROP_DIR", "GKX_INTEROP_IMAGE", "GKX_INTEROP_NONCE").forEach {

@@ -61,8 +61,9 @@ class DockerServer private constructor(
                 "c.commit();sys.exit(0 if n==1 else 3)",
             hash,
         )
+        val servedBefore = servingCount(logs())
         sh(60, "docker", "start", container)
-        check(waitUntil(60) { tcpOpen() }) { "サーバーに接続できない" }
+        waitUntilServing(servedBefore)
     }
 
     /** コンテナとボリュームを片付ける(失敗しても例外にしない)。 */
@@ -95,8 +96,7 @@ class DockerServer private constructor(
     /** 現在のボリュームでサーバーを(再)起動し、ポートが開くまで待つ。起動ログを返す。 */
     fun startServer(env: Map<String, String> = emptyMap()): String {
         runContainer(env)
-        check(waitUntil(60) { tcpOpen() }) { "サーバーに接続できない" }
-        return logs()
+        return waitUntilServing(0)
     }
 
     fun logs(): String = sh(20, "docker", "logs", container)
@@ -184,6 +184,22 @@ class DockerServer private constructor(
         )
     }
 
+    /**
+     * サーバーが要求を受け始めるまで待ち、そのときのログを返す。
+     * ポートが開いたかどうかでは待たない: 公開したポートは、コンテナができた時点で Docker が開く(中のサーバーが待ち受ける前。
+     * そのあいだの接続は、つながってすぐ切られる)。サーバーが待ち受けを始めたときに出すログの行で待つ。
+     * [servedBefore] は、起動の前にログに有った行の数(同じコンテナを `docker start` で起こし直すと、ログは前の起動の分も残る)。
+     */
+    private fun waitUntilServing(servedBefore: Int): String {
+        var last = ""
+        check(waitUntil(60) { last = logs(); servingCount(last) > servedBefore && tcpOpen() }) {
+            "サーバーが待ち受けを始めない:\n${last.takeLast(2000)}"
+        }
+        return last
+    }
+
+    private fun servingCount(logs: String): Int = SERVING_LOG.toRegex(RegexOption.LITERAL).findAll(logs).count()
+
     private fun tcpOpen(): Boolean = runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500); true } }.getOrDefault(false)
 
     private fun waitForLogs(cond: (String) -> Boolean): String {
@@ -203,6 +219,9 @@ class DockerServer private constructor(
 
     companion object {
         private const val PY_IMAGE = "python:3.13.1-slim-bookworm"
+
+        /** サーバーが待ち受けを始めたときに出すログ(`server/cmd/gilkaxad/main.go`)。 */
+        private const val SERVING_LOG = "待受を開始しました"
 
         /** Docker とイメージが使えるなら null、使えないなら Skip の理由。 */
         fun unavailableReason(imageEnv: String = "GKX_INTEROP_IMAGE"): String? {
