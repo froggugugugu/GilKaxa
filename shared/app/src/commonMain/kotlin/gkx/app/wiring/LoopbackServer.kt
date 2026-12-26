@@ -979,7 +979,7 @@ class LoopbackServer(
         }
         path == "/v1/admin/ownerless-vaults" && r.method == "GET" -> resp(
             200,
-            "{\"vaults\":[${vaults.values.filter { it.kind == "shared" && it.owner == null }.joinToString(",") { v ->
+            "{\"vaults\":[${vaults.values.filter { it.kind == "shared" && it.owner == null && it.roles.isNotEmpty() }.joinToString(",") { v ->
                 "{\"vault_id\":\"${v.id}\",\"member_ids\":[${v.roles.keys.joinToString(",") { "\"$it\"" }}]}"
             }}]}",
         )

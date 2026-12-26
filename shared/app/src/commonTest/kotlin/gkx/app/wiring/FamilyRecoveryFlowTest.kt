@@ -199,6 +199,52 @@ class FamilyRecoveryFlowTest {
         f.close()
     }
 
+    /** ADR-004 改訂 判断 8: 進行中の要求は、家族全員の端末の同期の応答に載る(承認者でも管理者でもない人にも)。 */
+    @Test
+    fun recoveryInProgressIsShownOnEveryFamilyDeviceUntilItStops() {
+        val f = family()
+        assertTrue(f.a.familyRecoveriesInProgress.isEmpty())
+        val (_, requestId) = f.startRecoveryOfB()
+        for (v in listOf(f.a, f.b, f.c)) {
+            assertTrue(v.familyRecoveriesInProgress.isEmpty(), "次の同期までは出ない")
+            v.sync()
+            val p = v.familyRecoveriesInProgress.single()
+            assertEquals(f.b.memberId to "父", p.memberId to p.memberDisplayName)
+            assertEquals(v === f.b, p.isSelf)
+            assertEquals(wait, p.availableAt - p.requestedAt)
+            assertTrue(p.secondsUntilAvailable in 0..wait, "残りは 0 以上・待機の長さ以下: ${p.secondsUntilAvailable}")
+        }
+        // 形の違う要素・未知の欄は読み飛ばし、同期は止めない(読める要素は出す)
+        f.server.rewriteBody = { path, body ->
+            if (path.startsWith("/v1/sync")) {
+                body.replace(
+                    "\"recovery_pending\":[{",
+                    "\"recovery_pending\":[7,{\"member_id\":\"x\",\"requested_at\":1,\"available_at\":2},{\"member_id\":\"${f.c.memberId}\",\"requested_at\":\"soon\",\"available_at\":2},{\"later\":true,",
+                )
+            } else {
+                body
+            }
+        }
+        f.a.sync()
+        assertEquals(listOf(f.b.memberId), f.a.familyRecoveriesInProgress.map { it.memberId })
+        f.server.rewriteBody = { path, body ->
+            if (path.startsWith("/v1/sync")) body.replace(Regex("\"recovery_pending\":\\[[^\\]]*\\]"), "\"recovery_pending\":\"none\"") else body
+        }
+        f.a.sync()
+        assertTrue(f.a.familyRecoveriesInProgress.isEmpty(), "配列でなければ「無し」として読む")
+        f.server.rewriteBody = null
+        f.a.sync()
+        assertEquals(1, f.a.familyRecoveriesInProgress.size)
+
+        f.a.lock()
+        assertTrue(f.a.familyRecoveriesInProgress.isEmpty(), "ロック中は出さない")
+        // 止めると、次の同期で消える
+        runSync { f.rtB.cancelFamilyRecovery(requestId) }.ok()
+        f.c.sync()
+        assertTrue(f.c.familyRecoveriesInProgress.isEmpty())
+        f.close()
+    }
+
     @Test
     fun cancellingStopsTheRecoveryAndTheKeyIsNotHandedOver() {
         val f = family()

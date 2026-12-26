@@ -187,6 +187,13 @@ class SyncEngine(
         private set
 
     /**
+     * 直近の同期でサーバーが知らせた、家族の進行中の家族リカバリーの要求(自分への要求も含む)。無ければ空。メモリの中だけ
+     * (同期のたびに読み直す。要求が止まる・完了する・失効すると、次の同期で消える)。
+     */
+    var recoveryPending: List<RecoveryPendingInfo> = emptyList()
+        private set
+
+    /**
      * 1 回同期する。例外は投げない(キャンセルを除く): 内部の例外は [SyncStatus.Failed] に写す。
      * どの経路で抜けても状態は [SyncStatus.Syncing] のまま残らない(キャンセルなら同期前の状態へ戻す)。
      */
@@ -321,6 +328,7 @@ class SyncEngine(
             c.lastRosterVersion = page.rosterVersion
             familyRecoveredAt = page.familyRecoveredAt
             familyRecoveryUndoneAt = page.familyRecoveryUndoneAt.takeIf { page.familyRecoveredAt != null }
+            recoveryPending = page.recoveryPending
             if (!page.hasMore) {
                 finishPull(st, page, c)
                 return null

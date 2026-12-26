@@ -1,6 +1,9 @@
 package gkx.app.wiring
 
 import gkx.app.admin.AdminApi
+import gkx.app.admin.AdminError
+import gkx.app.admin.AdminResult
+import gkx.app.admin.MemberState
 import gkx.app.admin.DeviceAdmin
 import gkx.app.admin.MemberAdmin
 import gkx.app.admin.RestoreAdmin
@@ -82,6 +85,8 @@ import gkx.domain.KeyHierarchy
 import gkx.domain.MemberRole
 import gkx.domain.PersonalKeys
 import gkx.domain.VaultRole
+import gkx.platform.SystemClock
+import gkx.platform.Clock
 import gkx.storage.LocalDb
 import gkx.sync.ApiClient
 import gkx.sync.CLIENT_PROTO
@@ -327,6 +332,7 @@ class AppRuntime internal constructor(
             },
             serverUrl = record.serverUrl,
             onSynced = { status -> noteRevocation(record.deviceId, status) },
+            clock = w.clock,
         )
         vault.autoSync = w.autoSync?.let { timing ->
             AutoSync(w.autoSyncOn, timing, { engine.status.value }, { vault.isLocked }) { vault.syncNow().status }
@@ -731,6 +737,8 @@ class UnlockedVault internal constructor(
     val serverUrl: String = "",
     /** 同期を 1 回終えるたびに呼ぶ(無効化の印をそろえる)。 */
     private val onSynced: (SyncStatus) -> Unit = {},
+    /** 端末の時計(表示の残り時間に使う。版の順序の判定には使わない)。 */
+    private val clock: Clock = SystemClock,
 ) {
     private fun <T> noRecovery(): RecoveryResult<T> = RecoveryResult.Err(RecoveryError.InvalidInput("recovery"))
 
@@ -815,6 +823,105 @@ class UnlockedVault internal constructor(
 
     /** 保管庫の鍵を作り直す(持ち主だけ)。 */
     suspend fun rotateVaultKey(vaultId: String): SharingResult<Unit> = sharing.rotate(vaultId).afterSharing()
+
+    // ---- 管理者: 家族の削除と、持ち主の居ない保管庫の指名(FR-022 / FR-023。ADR-020 判断 6) ----
+
+    private fun notAdmin(): AdminResult.Err = AdminResult.Err(AdminError.NotAdmin)
+
+    /**
+     * 家族の一覧を、削除の確認に出す内容で返す(管理者だけ。並びはサーバーの順)。削除できる相手かどうかはここで決める
+     * (画面で役割や状態を比べない)。保管庫の数は、この端末が入っている保管庫の範囲だけ([FamilyRemovalPreview])。
+     */
+    suspend fun familyRemovalPreviews(): AdminResult<List<FamilyRemovalPreview>> {
+        val tools = admin ?: return notAdmin()
+        val members = when (val r = tools.members.members()) {
+            is AdminResult.Ok -> r.value
+            is AdminResult.Err -> return r
+        }
+        // 端末の数は補助の情報。読めなければ 0 として出す(削除そのものは止めない)
+        val devices = (tools.devices.devices() as? AdminResult.Ok)?.value.orEmpty()
+        val shared = vaults().filter { !it.isPersonal }
+        return AdminResult.Ok(
+            members.map { m ->
+                val blocked = when {
+                    m.role == "admin" -> FamilyRemovalBlock.ADMIN
+                    m.state == MemberState.DISABLED -> FamilyRemovalBlock.ALREADY_REMOVED
+                    else -> null
+                }
+                FamilyRemovalPreview(
+                    m.id, m.displayName, blocked == null, blocked,
+                    activeDeviceCount = devices.count { it.device.memberId == m.id && it.device.active },
+                    knownSharedVaultCount = shared.count { v -> v.members.any { it.memberId == m.id } },
+                    knownOwnedVaultCount = shared.count { it.ownerMemberId == m.id },
+                )
+            },
+        )
+    }
+
+    /** [memberId] の 1 人ぶん([familyRemovalPreviews] と同じ内容)。居なければ [AdminError.NotFound]。 */
+    suspend fun familyRemovalPreview(memberId: String): AdminResult<FamilyRemovalPreview> = when (val r = familyRemovalPreviews()) {
+        is AdminResult.Ok -> r.value.firstOrNull { it.memberId == memberId }?.let { AdminResult.Ok(it) } ?: AdminResult.Err(AdminError.NotFound)
+        is AdminResult.Err -> r
+    }
+
+    /**
+     * 家族を削除する(管理者だけ。**取り消せない**。画面は [familyRemovalPreview] の内容で確認を取ってから呼ぶ)。
+     * その人の全端末が使えなくなり、入っていた共有の保管庫から外れる。名簿は削除と同時に新しい版に置き換わる(その人は無効で残る)。
+     * 続けて 1 回同期し、この端末が持ち主の保管庫の鍵を作り直す(ほかの人が持ち主の保管庫は、その人の端末が次の同期で作り直す)。
+     * 持ち主が居なくなった保管庫は結果の `ownerlessVaults` に入る([appointVaultOwner] で指名する)。
+     * 管理者は削除できない([AdminError.CannotDisableAdmin])。
+     */
+    suspend fun removeFromFamily(memberId: String): AdminResult<FamilyRemovalDone> {
+        val tools = admin ?: return notAdmin()
+        val removed = when (val r = tools.members.removeFromFamily(memberId)) {
+            is AdminResult.Ok -> r.value
+            is AdminResult.Err -> return r
+        }
+        syncAndMaintain()
+        return when (val r = ownerlessVaults()) {
+            is AdminResult.Ok -> AdminResult.Ok(FamilyRemovalDone(removed, r.value, ownerlessUnknown = false))
+            is AdminResult.Err -> AdminResult.Ok(FamilyRemovalDone(removed, emptyList(), ownerlessUnknown = true))
+        }
+    }
+
+    /**
+     * 持ち主の居ない共有の保管庫の一覧(管理者だけ。無ければ空)。メンバーが 1 人も残っていない保管庫は出ない。
+     * 管理者の画面を開いたときと、家族の削除の後に読む。
+     */
+    suspend fun ownerlessVaults(): AdminResult<List<OwnerlessVaultView>> {
+        val tools = admin ?: return notAdmin()
+        val list = when (val r = tools.members.ownerlessVaults()) {
+            is AdminResult.Ok -> r.value
+            is AdminResult.Err -> return r
+        }
+        if (list.isEmpty()) return AdminResult.Ok(emptyList())
+        val members = when (val r = tools.members.members()) {
+            is AdminResult.Ok -> r.value.associateBy { it.id }
+            is AdminResult.Err -> return r
+        }
+        return AdminResult.Ok(
+            list.map { v ->
+                OwnerlessVaultView(
+                    v.vaultId, vault(v.vaultId)?.name,
+                    v.memberIds.mapNotNull { id -> members[id]?.takeIf { it.state == MemberState.ACTIVE } }
+                        .map { VaultOwnerCandidate(it.id, it.displayName, it.id == memberId) }
+                        .sortedWith(compareBy({ it.displayName }, { it.memberId })),
+                )
+            },
+        )
+    }
+
+    /**
+     * 持ち主の居ない共有の保管庫に持ち主を指名する(管理者だけ。相手は [OwnerlessVaultView.candidates] の人)。
+     * 指名された人は編集できる権限になり、その人の端末が次の同期で鍵を作り直す。続けて 1 回同期する(自分を指名したときは、
+     * この端末が作り直す)。
+     */
+    suspend fun appointVaultOwner(vaultId: String, memberId: String): AdminResult<Unit> {
+        val tools = admin ?: return notAdmin()
+        val r = tools.members.appointVaultOwner(vaultId, memberId)
+        if (r is AdminResult.Ok) syncAndMaintain()
+        return r
+    }
 
     private fun <T> SharingResult<T>.afterSharing(): SharingResult<T> {
         if (this is SharingResult.Ok) autoSync?.requestSoon()
@@ -1022,6 +1129,26 @@ class UnlockedVault internal constructor(
      */
     val familyRecoveryRecord: FamilyRecoveryRecord?
         get() = if (isLocked) null else sync.familyRecoveredAt?.let { FamilyRecoveryRecord(it, sync.familyRecoveryUndoneAt) }
+
+    /**
+     * 家族のだれかの家族リカバリーが進行中か(直近の同期の値。ADR-004 改訂 判断 8: 家族の誰かが本人に声をかけられるよう、
+     * 家族全員の端末に出す)。無い・まだ同期していない・ロック中は空。同期の状態が変わるたびに読み直す。
+     * 自分への要求も入る([FamilyRecoveryInProgress.isSelf]。自分への要求の「止める」は、ロック中でも使える
+     * `AppRuntime.familyRecoveryStatus` の `alert` と `cancelFamilyRecovery` で出す)。並びは始まった順。
+     */
+    val familyRecoveriesInProgress: List<FamilyRecoveryInProgress>
+        get() = readOr(emptyList()) {
+            val pending = sync.recoveryPending
+            if (pending.isEmpty()) return@readOr emptyList()
+            val names = sharing.family().associate { it.memberId to it.displayName }
+            val now = clock.nowEpochMillis() / 1000
+            pending.sortedWith(compareBy({ it.requestedAt }, { it.memberId })).map {
+                FamilyRecoveryInProgress(
+                    it.memberId, names[it.memberId], it.memberId == memberId, it.requestedAt, it.availableAt,
+                    secondsUntilAvailable = (it.availableAt - now).coerceIn(0, it.availableAt - it.requestedAt),
+                )
+            }
+        }
 
     /** 設定の画面の内容(自分の設定・選べる人・自分を承認者に選んでいる人)。 */
     suspend fun familyRecoveryOverview(): RecoveryResult<FamilyRecoveryOverview> = recovery?.overview() ?: noRecovery()

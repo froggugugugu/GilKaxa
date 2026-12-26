@@ -93,7 +93,15 @@ class SyncPage(
     val familyRecoveredAt: Long? = null,
     /** その復旧が取り消された時刻(Unix 秒)。取り消されていない・無い・読めない値は null。 */
     val familyRecoveryUndoneAt: Long? = null,
+    /**
+     * 家族の進行中の家族リカバリーの要求(契約の `recovery_pending`。ADR-004 改訂 判断 8: 家族の誰かが本人に声をかけられるよう、
+     * 全員の応答に載る)。無い・この項目の無いサーバーは空。任意の項目なので、形の違う要素は読み飛ばす(同期は止めない)。
+     */
+    val recoveryPending: List<RecoveryPendingInfo> = emptyList(),
 )
+
+/** 家族の進行中の要求 1 件(契約の `RecoveryPending`。本人と時刻だけ。名前は端末が名簿から引く)。時刻は Unix 秒(サーバーの時計)。 */
+class RecoveryPendingInfo(val memberId: String, val requestedAt: Long, val availableAt: Long)
 
 /** `GET /v1/vaults/{vault_id}/items` の 1 ページ(保管庫の現行の版。`item_id` の昇順)。 */
 class VaultItemsPage(val items: List<ItemRef>, val hasMore: Boolean)
@@ -355,6 +363,13 @@ class ApiClient(
             if (o["roster_version"] == null) 0L else o.nonNegative("roster_version"),
             familyRecoveredAt = (o["family_recovered_at"] as? Long)?.takeIf { it > 0 },
             familyRecoveryUndoneAt = (o["family_recovery_undone_at"] as? Long)?.takeIf { it > 0 },
+            recoveryPending = (o["recovery_pending"] as? List<*>).orEmpty().mapNotNull { x ->
+                val m = x as? Map<*, *> ?: return@mapNotNull null
+                val id = (m["member_id"] as? String)?.takeIf { isCanonicalUuid(it) } ?: return@mapNotNull null
+                val requested = (m["requested_at"] as? Long)?.takeIf { it > 0 } ?: return@mapNotNull null
+                val available = (m["available_at"] as? Long)?.takeIf { it >= requested } ?: return@mapNotNull null
+                RecoveryPendingInfo(id, requested, available)
+            },
         )
     }
 

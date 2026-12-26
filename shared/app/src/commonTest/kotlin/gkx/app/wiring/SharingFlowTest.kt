@@ -4,6 +4,7 @@ import gkx.app.admin.AdminError
 import gkx.app.admin.AdminMember
 import gkx.app.admin.AdminResult
 import gkx.app.admin.MemberInvite
+import gkx.app.admin.MemberState
 import gkx.app.admin.PendingMember
 import gkx.app.onboarding.KitSaveMethod
 import gkx.app.onboarding.OnboardingResult
@@ -278,6 +279,75 @@ class SharingFlowTest {
         c.sync()
         assertEquals(2, c.item(shared, item)!!.version, "新しい世代で封じ直してある")
         assertFalse(c.vault(shared)!!.ownerChanged, "知らせた後は、同期しても印は戻らない")
+        f.close()
+    }
+
+    /** 管理者の画面の入口(FR-022 / FR-023): 削除できる相手かの判定・確認に出す数・削除・持ち主の居ない保管庫・指名。 */
+    @Test
+    fun adminRemovesAFamilyMemberAndAppointsOwnersThroughTheScreenEntryPoints() {
+        val f = family()
+        val (a, b, c) = Triple(f.a, f.b, f.c)
+        // A が持ち主の「家計」(B・C が入る)と、B が持ち主の「兄弟」(C が入る。管理者 A は入っていない)
+        val kakei = runSync { a.createSharedVault("家計") }.ok()
+        val item = a.createItemIn(kakei, login("銀行")).ok()
+        runSync { a.addVaultMember(kakei, b.memberId, canEdit = true) }.ok()
+        runSync { a.addVaultMember(kakei, c.memberId, canEdit = false) }.ok()
+        val kyodai = runSync { b.createSharedVault("兄弟") }.ok()
+        runSync { b.addVaultMember(kyodai, c.memberId, canEdit = false) }.ok()
+        a.sync(); b.sync(); c.sync()
+        // C は、持ち主が居るうちに「兄弟」を 1 度開いている(送り主が無効になった後に初めて届いた包みは受け入れないので、
+        // 1 度も開いていない人は、指名されても鍵を作り直せない)
+        assertEquals("兄弟", c.vault(kyodai)!!.name)
+
+        // 管理者でない人には入口が無い
+        assertEquals(AdminError.NotAdmin, assertIs<AdminResult.Err>(runSync { b.familyRemovalPreviews() }).error)
+        assertEquals(AdminError.NotAdmin, assertIs<AdminResult.Err>(runSync { b.removeFromFamily(c.memberId) }).error)
+        assertEquals(AdminError.NotAdmin, assertIs<AdminResult.Err>(runSync { b.ownerlessVaults() }).error)
+        assertEquals(AdminError.NotAdmin, assertIs<AdminResult.Err>(runSync { b.appointVaultOwner(kyodai, c.memberId) }).error)
+
+        val previews = assertIs<AdminResult.Ok<List<FamilyRemovalPreview>>>(runSync { a.familyRemovalPreviews() }).value.associateBy { it.memberId }
+        assertEquals(setOf(a.memberId, b.memberId, c.memberId), previews.keys)
+        val self = previews.getValue(a.memberId)
+        assertEquals(false to FamilyRemovalBlock.ADMIN, self.canRemove to self.blocked)
+        val pb = previews.getValue(b.memberId)
+        assertEquals("父", pb.displayName)
+        assertTrue(pb.canRemove)
+        assertNull(pb.blocked)
+        assertEquals(1, pb.activeDeviceCount)
+        assertEquals(1 to 0, pb.knownSharedVaultCount to pb.knownOwnedVaultCount, "管理者が入っていない「兄弟」は数えられない")
+        assertEquals(AdminError.NotFound, assertIs<AdminResult.Err>(runSync { a.familyRemovalPreview("00000000-0000-4000-8000-000000000000") }).error)
+        assertTrue(assertIs<AdminResult.Ok<List<OwnerlessVaultView>>>(runSync { a.ownerlessVaults() }).value.isEmpty())
+
+        // 管理者は削除できない。B を削除すると、続けて同期して自分の保管庫の鍵を作り直し、持ち主の居ない保管庫を返す
+        assertEquals(AdminError.CannotDisableAdmin, assertIs<AdminResult.Err>(runSync { a.removeFromFamily(a.memberId) }).error)
+        val done = assertIs<AdminResult.Ok<FamilyRemovalDone>>(runSync { a.removeFromFamily(b.memberId) }).value
+        assertEquals(b.memberId to MemberState.DISABLED, done.member.id to done.member.state)
+        assertFalse(done.ownerlessUnknown)
+        val orphan = done.ownerlessVaults.single()
+        assertEquals(kyodai, orphan.vaultId)
+        assertNull(orphan.name, "管理者が入っていない保管庫の名前は開けない")
+        val candidate = orphan.candidates.single()
+        assertEquals(Triple(c.memberId, "子", false), Triple(candidate.memberId, candidate.displayName, candidate.isSelf))
+        assertEquals(SyncStatusKind.IDLE, a.currentSyncStatus.kind)
+        assertEquals(2, a.vault(kakei)!!.keyGeneration, "削除の入口が、自分の保管庫の鍵の作り直しまで通す")
+        assertEquals(setOf(a.memberId, c.memberId), a.vault(kakei)!!.members.map { it.memberId }.toSet())
+        assertEquals(listOf(false), a.family().filter { it.memberId == b.memberId }.map { it.active })
+        runSync { b.syncNow() }
+        assertEquals(SyncStatusKind.MEMBER_DISABLED, b.currentSyncStatus.kind)
+
+        // 削除した後は、もう削除できない相手として出る(端末も使えない)
+        val after = assertIs<AdminResult.Ok<FamilyRemovalPreview>>(runSync { a.familyRemovalPreview(b.memberId) }).value
+        assertEquals(false to FamilyRemovalBlock.ALREADY_REMOVED, after.canRemove to after.blocked)
+        assertEquals(0, after.knownSharedVaultCount)
+
+        // 指名: 候補でない人は断られ、C を指名すると C の端末が鍵を作り直す
+        assertIs<AdminResult.Err>(runSync { a.appointVaultOwner(kyodai, a.memberId) })
+        assertIs<AdminResult.Ok<Unit>>(runSync { a.appointVaultOwner(kyodai, c.memberId) })
+        assertTrue(assertIs<AdminResult.Ok<List<OwnerlessVaultView>>>(runSync { a.ownerlessVaults() }).value.isEmpty())
+        c.sync()
+        assertTrue(c.vault(kyodai)!!.isOwner)
+        assertEquals(2, c.vault(kyodai)!!.keyGeneration)
+        assertEquals("s3cret", c.itemForm(assertNotNull(c.item(kakei, item)))?.password)
         f.close()
     }
 
