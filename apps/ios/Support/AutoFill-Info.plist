@@ -20,6 +20,8 @@
 				</array>
 				<key>SupportsCredentialExchange</key>
 				<true/>
+				<key>SupportsSavePasswordCredentials</key>
+				<true/>
 			</dict>
 		</dict>
 		<key>NSExtensionPointIdentifier</key>

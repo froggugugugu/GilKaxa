@@ -162,7 +162,13 @@ final class KotlinRecoverySetupGateway: RecoverySetupGateway {
     }
 
     func overview() async -> Result<RecoveryOverviewModel, RecoveryFailure> {
-        await RecoveryMapper.unwrap({ try await vault.familyRecoveryOverview() }, overviewModel)
+        let result = await RecoveryMapper.unwrap({ try await vault.familyRecoveryOverview() }, overviewModel)
+        // 承認待ちの人には、サーバーが設定の読み取りを拒む(通信の失敗ではない)。承認待ちかどうかは Kotlin の判定(`SetupGuide`)を使う
+        if case .failure(.network) = result, !vault.isLocked,
+           let guide = try? await vault.setupGuide(autoFillEnabled: true), guide.approver == .waitingForApproval {
+            return .failure(.awaitingApproval)
+        }
+        return result
     }
 
     func setApprover(memberId: String, secretKey: String, masterPassword: String) async -> Result<RecoveryOverviewModel, RecoveryFailure> {

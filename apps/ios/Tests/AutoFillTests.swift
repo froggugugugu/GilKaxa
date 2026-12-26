@@ -26,6 +26,9 @@ private final class StubAutoFillVault: AutoFillVault {
     var registrationResult: PasskeySaveResult = .failed
     var registrations: [PasskeyRegistrationRequest] = []
     func registerPasskey(_ request: PasskeyRegistrationRequest) -> PasskeySaveResult { registrations.append(request); return registrationResult }
+    func planSaveLogin(_ request: SaveLoginRequestModel) -> SaveLoginPlanModel { .invalid }
+    func saveNewLogin(_ request: SaveLoginRequestModel) -> SaveLoginResult { .failed }
+    func saveLoginUpdate(recordId: String, password: String) -> SaveLoginResult { .failed }
     func close() { closed += 1 }
 }
 

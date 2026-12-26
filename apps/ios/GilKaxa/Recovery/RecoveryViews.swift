@@ -228,9 +228,11 @@ struct FamilyRecoveryContent: View {
                 requestsSection
             } else if let f = model.loadFailure {
                 Section {
-                    Label(f.message, systemImage: Theme.Symbol.failure).font(.footnote).foregroundStyle(Theme.Palette.warning)
+                    // 承認待ちは失敗ではないので、警告の色とアイコンにしない
+                    Label(f.message, systemImage: f == .awaitingApproval ? "hourglass" : Theme.Symbol.failure).font(.footnote)
+                        .foregroundStyle(f == .awaitingApproval ? Theme.Palette.secondaryText : Theme.Palette.warning)
                         .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("recovery.loadFailure")
+                        .accessibilityIdentifier(f == .awaitingApproval ? "recovery.awaitingApproval" : "recovery.loadFailure")
                     Button("読み直す", systemImage: Theme.Symbol.reload) { Task { await model.load() } }
                 }
             } else {

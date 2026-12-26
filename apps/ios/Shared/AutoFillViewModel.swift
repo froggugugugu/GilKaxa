@@ -125,6 +125,12 @@ protocol AutoFillVault: AnyObject {
     func passkeyAssertion(recordId: String, request: PasskeyRequest) -> PasskeyAssertionValue?
     /// 新しいパスキーを作って受け渡し領域に置く(保管庫に入れるのは本体)。生体が通り、利用者が保存を承認した直後にだけ呼ぶ。
     func registerPasskey(_ request: PasskeyRegistrationRequest) -> PasskeySaveResult
+    /// ログインの保存で何を出すか(判定は Kotlin。何も書かない)。生体が通った直後にだけ呼ぶ。
+    func planSaveLogin(_ request: SaveLoginRequestModel) -> SaveLoginPlanModel
+    /// 新しいログインを受け渡し領域に置く(保管庫に入れるのは本体)。生体が通り、利用者が保存を承認した直後にだけ呼ぶ。
+    func saveNewLogin(_ request: SaveLoginRequestModel) -> SaveLoginResult
+    /// 既存のログインのパスワードの更新を受け渡し領域に置く。生体が通り、利用者が更新を承認した直後にだけ呼ぶ。
+    func saveLoginUpdate(recordId: String, password: String) -> SaveLoginResult
     /// 本体が最後に同期できた時刻(まだ同期していなければ nil)。拡張は同期しない。
     var lastSyncedAt: Date? { get }
     func close()

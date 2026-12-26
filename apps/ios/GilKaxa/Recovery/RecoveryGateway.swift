@@ -168,6 +168,8 @@ enum RecoveryFailure: Error, Equatable {
     case noPendingRecovery, notAvailableYet, materialRejected, materialUnreadable, completionRejected, completionUnconfirmed
     case undoNotAvailable, memberDisabled, deviceRevoked, notEnrolled, outOfDate, rateLimited, kdfParamsOutOfRange
     case connection(OnboardingFailure), network, other
+    /// 自分がまだ管理者に承認されていない(失敗ではなく、待てば使える)。
+    case awaitingApproval
 
     var message: String {
         switch self {
@@ -201,6 +203,7 @@ enum RecoveryFailure: Error, Equatable {
         case .connection(let f): return f.kitMessage
         case .network: return "サーバーとやり取りできませんでした。つながっているか確かめてから、やり直してください。"
         case .other: return "操作できませんでした。もう一度お試しください。"
+        case .awaitingApproval: return "管理者の承認を待っています。承認されると、家族リカバリーを設定できます。"
         }
     }
 }

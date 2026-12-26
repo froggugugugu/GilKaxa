@@ -711,6 +711,13 @@ final class LoopbackUITests: XCTestCase {
         items.list.wait()
         XCTAssertFalse(app.buttons["items.approverReminder"].exists, "選べないあいだは入口を出さない")
 
+        // 承認待ちのあいだに家族リカバリーを開くと、失敗ではなく「承認を待っています」と出る
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["items.menu.familyRecovery"].wait().tap()
+        XCTAssertTrue(app.element("recovery.awaitingApproval").wait(UIWait.slow).label.contains("承認を待っています"))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        items.list.wait()
+
         // 承認された後に解錠し直すと、一覧の上に入口が出て、家族リカバリーの設定へ進める
         panel.with { $0.family("approveMember", until: "approved") }
         let unlock = UnlockScreen(app: app)

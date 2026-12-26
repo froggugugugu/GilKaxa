@@ -129,6 +129,51 @@ final class KotlinAutoFillVault: AutoFillVault {
         }
     }
 
+    // MARK: ログインの保存(FR-047)。サービスの種類・識別子・ユーザー名・パスワードは OS が渡した値のまま Kotlin へ渡す
+
+    private func kotlin(_ r: SaveLoginRequestModel) -> SaveLoginRequest {
+        let service: SaveLoginService
+        switch r.service {
+        case .domain: service = .domain
+        case .url: service = .url
+        case .app: service = .app
+        }
+        return SaveLoginRequest(service: service, identifier: r.identifier, displayName: r.displayName, username: r.username, password: r.password)
+    }
+
+    private static func target(_ t: SaveLoginTarget) -> SaveLoginTargetModel {
+        SaveLoginTargetModel(recordId: t.recordId, name: t.name, username: t.username, url: t.url)
+    }
+
+    private static func new(_ n: SaveLoginPlanNew) -> SaveLoginNewModel {
+        SaveLoginNewModel(name: n.name, url: n.url, username: n.username, sameNameExists: n.sameNameExists)
+    }
+
+    func planSaveLogin(_ request: SaveLoginRequestModel) -> SaveLoginPlanModel {
+        switch session.planSaveLogin(request: kotlin(request)) {
+        case let n as SaveLoginPlanNew: return .new(Self.new(n))
+        case let u as SaveLoginPlanUpdate: return .update(Self.target(u.target))
+        case let c as SaveLoginPlanChoose: return .choose(asNew: Self.new(c.asNew), targets: c.targets.map(Self.target))
+        case is SaveLoginPlanAlreadySaved: return .alreadySaved
+        case is SaveLoginPlanUnavailable: return .unavailable
+        default: return .invalid
+        }
+    }
+
+    private static func result(_ outcome: SaveLoginOutcome) -> SaveLoginResult {
+        switch outcome {
+        case is SaveLoginOutcomeSaved: return .saved
+        case is SaveLoginOutcomeUnavailable: return .unavailable
+        default: return .failed
+        }
+    }
+
+    func saveNewLogin(_ request: SaveLoginRequestModel) -> SaveLoginResult { Self.result(session.saveNewLogin(request: kotlin(request))) }
+
+    func saveLoginUpdate(recordId: String, password: String) -> SaveLoginResult {
+        Self.result(session.saveLoginUpdate(recordId: recordId, password: password))
+    }
+
     var lastSyncedAt: Date? {
         reader.lastSyncedAtMillis.map { Date(timeIntervalSince1970: TimeInterval($0.int64Value) / 1000) }
     }

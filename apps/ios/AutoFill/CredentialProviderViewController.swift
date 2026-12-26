@@ -7,6 +7,7 @@ import SwiftUI
 /// 生体が通るまで候補も値も出さず、開けないときは「GilKaxa を開いて解錠してください」と案内する。
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private let model = AutoFillViewModel(backend: KotlinAutoFillBackend())
+    private let saveModel = SaveLoginViewModel(backend: KotlinAutoFillBackend())
 
     /// キーボードの「パスワード」から一覧を開いたとき。
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -73,6 +74,46 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         ))
     }
 
+    // MARK: ログインの保存(FR-047。iOS 26.2 以降。Info.plist の `SupportsSavePasswordCredentials`)
+
+    /// サイトやアプリでログインした後に、保存先として GilKaxa が呼ばれたとき(画面なし)。生体と確認を必ず通すので、画面が要ると答える。
+    /// パスワードの生成(`generatedPasswordFilled`)は扱わない(生成の機能を宣言していない。利用者に聞けない入口なので保存しない)。
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
+        let code: ASExtensionError.Code = savePasswordRequest.event == .generatedPasswordFilled ? .failed : .userInteractionRequired
+        extensionContext.cancelRequest(withError: ASExtensionError(code))
+    }
+
+    /// 上で「画面が要る」と答えた後に呼ばれる。生体の後に、新規か更新かを Kotlin が決めた形で確認を出し、承認されたら受け渡し領域に置く
+    ///(保管庫に入れるのは本体。ADR-018 改訂)。OS の候補ストアへは拡張から書かない(本体が取り込んだ後に預ける。パスキーと同じ)。
+    @available(iOS 26.2, *)
+    override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
+        let service = savePasswordRequest.serviceIdentifier
+        let kind: SaveLoginServiceKind
+        switch service.type {
+        case .domain: kind = .domain
+        case .URL: kind = .url
+        case .app: kind = .app
+        @unknown default: return extensionContext.cancelRequest(withError: ASExtensionError(.failed))
+        }
+        let request = SaveLoginRequestModel(
+            service: kind, identifier: service.identifier, displayName: savePasswordRequest.title ?? service.displayName ?? "",
+            username: savePasswordRequest.credential.user, password: savePasswordRequest.credential.password
+        )
+        embed(SaveLoginView(
+            model: saveModel, request: request,
+            onSaved: { [weak self] in
+                self?.saveModel.close()
+                self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            },
+            onCancel: { [weak self] in
+                let failed = self?.saveModel.state == .failed || self?.saveModel.state == .invalid
+                self?.saveModel.close()
+                self?.extensionContext.cancelRequest(withError: ASExtensionError(failed ? .failed : .userCanceled))
+            }
+        ))
+    }
+
     /// 設定アプリで GilKaxa を自動入力に選んだ直後に呼ばれる。
     override func prepareInterfaceForExtensionConfiguration() {
         embed(AutoFillConfiguredView { [weak self] in self?.extensionContext.completeExtensionConfigurationRequest() })
@@ -81,6 +122,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         model.close() // 鍵をゼロ化する
+        saveModel.close()
     }
 
     private func show(sites: [String], recordId: String?, kind: AutoFillKind = .password, passkey: PasskeyRequest? = nil) {
