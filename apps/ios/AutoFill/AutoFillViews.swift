@@ -43,11 +43,11 @@ struct AutoFillRootView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .locked:
-            ProgressView("Face ID で解錠しています").accessibilityIdentifier("autofill.unlocking")
+            ProgressView("\(BiometryWording.name) で解錠しています").accessibilityIdentifier("autofill.unlocking")
         case .retry:
             AutoFillMessageView(
-                symbol: "faceid", title: "解錠できませんでした",
-                message: "Face ID が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
+                symbol: BiometryWording.symbol, title: "解錠できませんでした",
+                message: "\(BiometryWording.name) が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
                 actionTitle: "再試行", action: { Task { await start() } }
             )
         case .needsApp:
@@ -92,7 +92,11 @@ struct AutoFillRootView: View {
             if SpikeS4.isActive { SpikeS4Section(model: model) }
             #endif
         }
+        #if os(macOS)
+        .searchable(text: $model.query, prompt: "名前・ユーザー名・URL")
+        #else
         .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "名前・ユーザー名・URL")
+        #endif
     }
 
     private func passkeyRows(_ items: [PasskeyCandidateModel]) -> some View {
@@ -177,11 +181,11 @@ struct PasskeyRegistrationView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .locked, .list:
-            ProgressView("Face ID で解錠しています").accessibilityIdentifier("autofill.unlocking")
+            ProgressView("\(BiometryWording.name) で解錠しています").accessibilityIdentifier("autofill.unlocking")
         case .retry:
             AutoFillMessageView(
-                symbol: "faceid", title: "解錠できませんでした",
-                message: "Face ID が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
+                symbol: BiometryWording.symbol, title: "解錠できませんでした",
+                message: "\(BiometryWording.name) が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
                 actionTitle: "再試行", action: { Task { await model.prepareRegistration(request) } }
             )
         case .needsApp:
@@ -240,11 +244,17 @@ struct PasskeyRegistrationView: View {
 struct AutoFillConfiguredView: View {
     let onDone: () -> Void
 
+    #if os(macOS)
+    private static let message = "ログイン画面で候補を選ぶと、Touch ID の後に入力されます。候補は、GilKaxa のアプリを開いて解錠すると更新されます。"
+    #else
+    private static let message = "ログイン画面でキーボードの上の候補を選ぶと、Face ID の後に入力されます。候補は、GilKaxa のアプリを開いて解錠すると更新されます。"
+    #endif
+
     var body: some View {
         NavigationStack {
             AutoFillMessageView(
                 symbol: "checkmark.circle.fill", title: "自動入力を使えます",
-                message: "ログイン画面でキーボードの上の候補を選ぶと、Face ID の後に入力されます。候補は、GilKaxa のアプリを開いて解錠すると更新されます。",
+                message: Self.message,
                 actionTitle: "閉じる", action: onDone
             )
             .navigationTitle("GilKaxa")

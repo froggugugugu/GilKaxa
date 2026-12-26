@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000035 /* GilKaxaAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000029 /* GilKaxaAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A3000000000000000000000A /* GilKaxaMacAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000001 /* GilKaxaMacAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -39,6 +40,13 @@
 			remoteGlobalIDString = A2000000000000000000000C;
 			remoteInfo = GilKaxaMac;
 		};
+		A3000000000000000000000C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A30000000000000000000002;
+			remoteInfo = GilKaxaMacAutoFill;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -53,6 +61,17 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A3000000000000000000000B /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A3000000000000000000000A /* GilKaxaMacAutoFill.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +82,7 @@
 		A10000000000000000000029 /* GilKaxaAutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GilKaxaAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000001 /* GilKaxa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GilKaxa.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000002 /* GilKaxaMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A30000000000000000000001 /* GilKaxaMacAutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GilKaxaMacAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -146,6 +166,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -173,6 +200,7 @@
 				A10000000000000000000029 /* GilKaxaAutoFill.appex */,
 				A20000000000000000000001 /* GilKaxa.app */,
 				A20000000000000000000002 /* GilKaxaMacTests.xctest */,
+				A30000000000000000000001 /* GilKaxaMacAutoFill.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -292,10 +320,12 @@
 				A20000000000000000000007 /* Sources */,
 				A20000000000000000000005 /* Frameworks */,
 				A20000000000000000000009 /* Resources */,
+				A3000000000000000000000B /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A3000000000000000000000D /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000008 /* GilKaxa */,
@@ -332,6 +362,30 @@
 			productName = GilKaxaMacTests;
 			productReference = A20000000000000000000002 /* GilKaxaMacTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A30000000000000000000002 /* GilKaxaMacAutoFill */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A30000000000000000000007 /* Build configuration list for PBXNativeTarget "GilKaxaMacAutoFill" */;
+			buildPhases = (
+				A30000000000000000000006 /* Build GkxApp XCFramework (Gradle) */,
+				A30000000000000000000003 /* Sources */,
+				A30000000000000000000004 /* Frameworks */,
+				A30000000000000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A1000000000000000000002A /* AutoFill */,
+				A10000000000000000000036 /* Shared */,
+			);
+			name = GilKaxaMacAutoFill;
+			packageProductDependencies = (
+			);
+			productName = GilKaxaMacAutoFill;
+			productReference = A30000000000000000000001 /* GilKaxaMacAutoFill.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -375,6 +429,7 @@
 				A1000000000000000000002E /* GilKaxaAutoFill */,
 				A2000000000000000000000C /* GilKaxaMac */,
 				A2000000000000000000000D /* GilKaxaMacTests */,
+				A30000000000000000000002 /* GilKaxaMacAutoFill */,
 			);
 		};
 /* End PBXProject section */
@@ -416,6 +471,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A2000000000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A30000000000000000000005 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -482,6 +544,25 @@
 			shellPath = /bin/bash;
 			shellScript = "\"$SRCROOT/scripts/build-gkx-framework.sh\"\n";
 		};
+		A30000000000000000000006 /* Build GkxApp XCFramework (Gradle) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build GkxApp XCFramework (Gradle)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/scripts/build-gkx-framework.sh\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -527,6 +608,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A30000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -549,6 +637,11 @@
 			isa = PBXTargetDependency;
 			target = A2000000000000000000000C /* GilKaxaMac */;
 			targetProxy = A2000000000000000000000E /* PBXContainerItemProxy */;
+		};
+		A3000000000000000000000D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A30000000000000000000002 /* GilKaxaMacAutoFill */;
+			targetProxy = A3000000000000000000000C /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -968,6 +1061,82 @@
 			};
 			name = Release;
 		};
+		A30000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = MacAutoFill/GilKaxaMacAutoFill.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MacAutoFill/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					GkxApp,
+					"-lsqlite3",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		A30000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = MacAutoFill/GilKaxaMacAutoFill.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_TEMP_ROOT)/GkxAppSlice/$(CONFIGURATION)-$(PLATFORM_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = MacAutoFill/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = GilKaxa;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					GkxApp,
+					"-lsqlite3",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1030,6 +1199,15 @@
 			buildConfigurations = (
 				A20000000000000000000012 /* Debug */,
 				A20000000000000000000013 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A30000000000000000000007 /* Build configuration list for PBXNativeTarget "GilKaxaMacAutoFill" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A30000000000000000000008 /* Debug */,
+				A30000000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

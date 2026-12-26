@@ -1,13 +1,27 @@
 import AuthenticationServices
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// 自動入力拡張の入口(T104 / T111。ADR-018)。
 ///
 /// 拡張は端末の DB を読むだけで書かない。解錠は生体だけで、呼ばれるたびに求める。通信しない。
 /// 生体が通るまで候補も値も出さず、開けないときは「GilKaxa を開いて解錠してください」と案内する。
+/// iOS の拡張(`GilKaxaAutoFill`)と Mac の拡張(`GilKaxaMacAutoFill`。T209)で共用する。Mac には保存の入口が無い(SDK に無い)。
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private let model = AutoFillViewModel(backend: KotlinAutoFillBackend())
+    #if os(iOS)
     private let saveModel = SaveLoginViewModel(backend: KotlinAutoFillBackend())
+    #endif
+
+    #if os(macOS)
+    /// Mac の拡張は nib を持たない。OS が出すパネルの中身の大きさをここで決める。
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 440, height: 520))
+        preferredContentSize = view.frame.size
+    }
+    #endif
 
     /// キーボードの「パスワード」から一覧を開いたとき。
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
@@ -23,8 +37,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         show(sites: serviceIdentifiers.map(\.identifier), recordId: nil, passkey: passkey)
     }
 
-    /// コードの欄で、キーボードの「パスワード」から一覧を開いたとき(iOS 18 以降。FR-016)。
-    @available(iOS 18.0, *)
+    /// コードの欄で、キーボードの「パスワード」から一覧を開いたとき(iOS 18・macOS 15 以降。FR-016)。
+    @available(iOS 18.0, macOS 15.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         show(sites: serviceIdentifiers.map(\.identifier), recordId: nil, kind: .oneTimeCode)
     }
@@ -49,7 +63,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         let identity = credentialRequest.credentialIdentity
         var kind = AutoFillKind.password
-        if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode { kind = .oneTimeCode }
+        if #available(iOS 18.0, macOS 15.0, *), credentialRequest.type == .oneTimeCode { kind = .oneTimeCode }
         show(sites: [identity.serviceIdentifier.identifier], recordId: identity.recordIdentifier, kind: kind)
     }
 
@@ -61,7 +75,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
               let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity
         else { return extensionContext.cancelRequest(withError: ASExtensionError(.failed)) }
         var excluded: [Data] = []
-        if #available(iOS 18.0, *) { excluded = (request.excludedCredentials ?? []).map(\.credentialID) }
+        if #available(iOS 18.0, macOS 15.0, *) { excluded = (request.excludedCredentials ?? []).map(\.credentialID) }
         let registration = PasskeyRegistrationRequest(
             relyingParty: identity.relyingPartyIdentifier, userName: identity.userName, userHandle: identity.userHandle,
             clientDataHash: request.clientDataHash, supportsES256: request.supportedAlgorithms.contains(.ES256),
@@ -74,7 +88,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         ))
     }
 
-    // MARK: ログインの保存(FR-047。iOS 26.2 以降。Info.plist の `SupportsSavePasswordCredentials`)
+    #if os(iOS)
+    // MARK: ログインの保存(FR-047。iOS 26.2 以降。Info.plist の `SupportsSavePasswordCredentials`)。macOS の SDK には無い
 
     /// サイトやアプリでログインした後に、保存先として GilKaxa が呼ばれたとき(画面なし)。生体と確認を必ず通すので、画面が要ると答える。
     /// パスワードの生成(`generatedPasswordFilled`)は扱わない(生成の機能を宣言していない。利用者に聞けない入口なので保存しない)。
@@ -114,16 +129,25 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         ))
     }
 
+    #endif
+
     /// 設定アプリで GilKaxa を自動入力に選んだ直後に呼ばれる。
     override func prepareInterfaceForExtensionConfiguration() {
         embed(AutoFillConfiguredView { [weak self] in self?.extensionContext.completeExtensionConfigurationRequest() })
     }
 
+    #if os(macOS)
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        model.close() // 鍵をゼロ化する
+    }
+    #else
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         model.close() // 鍵をゼロ化する
         saveModel.close()
     }
+    #endif
 
     private func show(sites: [String], recordId: String?, kind: AutoFillKind = .password, passkey: PasskeyRequest? = nil) {
         #if DEBUG
@@ -143,7 +167,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: value.username, password: value.password))
         case .oneTimeCode(let code):
             // コードの欄の入口は iOS 18 以降にしか無いので、それより前でここへは来ない
-            if #available(iOS 18.0, *) {
+            if #available(iOS 18.0, macOS 15.0, *) {
                 extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
             } else {
                 extensionContext.cancelRequest(withError: ASExtensionError(.failed))
@@ -173,7 +197,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         switch refusal {
         case .alreadyRegistered:
             // 除外の一覧は iOS 18 以降にしか届かないので、それより前でここへは来ない
-            if #available(iOS 18.0, *) { code = .matchedExcludedCredential } else { code = .failed }
+            if #available(iOS 18.0, macOS 15.0, *) { code = .matchedExcludedCredential } else { code = .failed }
         case .unsupportedAlgorithm, .failed: code = .failed
         case nil: break
         }
@@ -181,11 +205,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     private func embed<V: View>(_ root: V) {
+        #if os(macOS)
+        let host = NSHostingController(rootView: root)
+        addChild(host)
+        host.view.frame = view.bounds
+        host.view.autoresizingMask = [.width, .height]
+        view.addSubview(host.view)
+        #else
         let host = UIHostingController(rootView: root)
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+        #endif
     }
 }

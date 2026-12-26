@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 /// ログインの保存の確認(FR-047)。生体の後に、Kotlin が決めた形(新規・更新・選ぶ)で出す。承認するまで書かない。パスワードは画面に出さない。
@@ -126,3 +127,4 @@ struct SaveLoginView: View {
         if prominent { button.buttonStyle(.borderedProminent) } else { button }
     }
 }
+#endif
