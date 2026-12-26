@@ -1,0 +1,54 @@
+{
+  "format_version": 1,
+  "kind": "enroll_signature",
+  "description": "新端末登録(enroll-device)の account_auth 署名の署名対象。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。",
+  "source": [
+    "protocol/openapi.yaml enrollDevice",
+    "ARCH 付録 A.4 / A.2(authSeed)"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "enroll-1",
+      "description": "enroll-device の account_auth 署名(署名対象の組み立てを固定する)",
+      "source": "OpenAPI protocol/openapi.yaml enrollDevice【仮定】。署名は libsodium crypto_sign_detached",
+      "input": {
+        "member_id": "62ea2248-c646-482a-a1e7-5c1101686550",
+        "challenge_b64": "u+QYg1IfRYyEEeXhTgzHdbIROBi/T+D3MSUlmJNGJfI=",
+        "device_id": "ef45c3fe-6074-4a8d-82fa-97cf6c5c6a24",
+        "device_sign_pk_b64": "Rev2RNOVdccCzQaYBEFh5+zUwisP00STjoBjWkpiheQ=",
+        "auth_seed_hex": "9ed50a33ed4f2aa07944085ea9f7544b63388d40aa662e1d5643be6659fbbb6f"
+      },
+      "expected": {
+        "message_utf8": "GKX-ENROLL-v1\n62ea2248-c646-482a-a1e7-5c1101686550\nu+QYg1IfRYyEEeXhTgzHdbIROBi/T+D3MSUlmJNGJfI=\nef45c3fe-6074-4a8d-82fa-97cf6c5c6a24\nRev2RNOVdccCzQaYBEFh5+zUwisP00STjoBjWkpiheQ=",
+        "message_hex": "474b582d454e524f4c4c2d76310a36326561323234382d633634362d343832612d613165372d3563313130313638363535300a752b515967314966525979454565586854677a48646249524f42692f542b44334d53556c6d4a4e474a66493d0a65663435633366652d363037342d346138642d383266612d3937636636633563366132340a52657632524e4f56646363437a51615942454668352b7a5577697350303053546a6f426a576b70696865513d",
+        "auth_pk_hex": "64ffb84a0bd1a73b69cbf76011f3f8c4717cb5b346355ce1fc2512de2744bccd",
+        "signature_hex": "c0e2b460d35401df8d1050d54f51cbba803a8c1795c27bbf6c1e636e54841f89e42877bca4feb2e62f3cf996817212acbdabb69ccfcebcc452abf13a39190706",
+        "signature_b64": "wOK0YNNUAd+NEFDVT1HLuoA6jBeVwnu/bB5jblSEH4nkKHe8pP6y5i88+ZaBchKsvau2nM/OvMRSq/E6ORkHBg=="
+      }
+    },
+    {
+      "id": "enroll-2",
+      "description": "enroll-device の account_auth 署名(署名対象の組み立てを固定する)",
+      "source": "OpenAPI protocol/openapi.yaml enrollDevice【仮定】。署名は libsodium crypto_sign_detached",
+      "input": {
+        "member_id": "eb2df029-23fb-4ce0-9856-550ffddebe1b",
+        "challenge_b64": "QxedTahGAySOhVMjZ9NiidPs2ThshN6mUkete6gvGhg=",
+        "device_id": "3ab60f40-ef31-49e1-b01d-421dab11ca17",
+        "device_sign_pk_b64": "PZviTQbWVbme8r3bKdsZatLlyKwhaE9nLYF6AF7cc3s=",
+        "auth_seed_hex": "2e3a4e3798511d6efb9d7d0fe597a4a0b792352296cbb6ce3ade10b34a50edfc"
+      },
+      "expected": {
+        "message_utf8": "GKX-ENROLL-v1\neb2df029-23fb-4ce0-9856-550ffddebe1b\nQxedTahGAySOhVMjZ9NiidPs2ThshN6mUkete6gvGhg=\n3ab60f40-ef31-49e1-b01d-421dab11ca17\nPZviTQbWVbme8r3bKdsZatLlyKwhaE9nLYF6AF7cc3s=",
+        "message_hex": "474b582d454e524f4c4c2d76310a65623264663032392d323366622d346365302d393835362d3535306666646465626531620a51786564546168474179534f68564d6a5a394e696964507332546873684e366d556b6574653667764768673d0a33616236306634302d656633312d343965312d623031642d3432316461623131636131370a505a76695451625756626d65387233624b64735a61744c6c794b77686145396e4c594636414637636333733d",
+        "auth_pk_hex": "1e083b7518932629c1fabc740e8d96841c2f5dd0fe91a7ad3ba54f87d3a3c803",
+        "signature_hex": "b386de6498508b5a274bd7657ff95a498554b01ca4595df7ab4697a0c9747f9cc38a63285681dbc18ebee74409d3600efef8688a367ae44aaa2c275ac2b0d40b",
+        "signature_b64": "s4beZJhQi1onS9dlf/laSYVUsBykWV33q0aXoMl0f5zDimMoVoHbwY6+50QJ02AO/vhoijZ65EqqLCdawrDUCw=="
+      }
+    }
+  ]
+}

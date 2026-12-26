@@ -1,0 +1,32 @@
+# シークレットの検出(gitleaks)と依存の既知の脆弱性(osv-scanner)。PR・main への push に加えて週 1 回回す
+# (脆弱性の公開はコードの変更と無関係に起きるため)。必須チェックには入れない(無関係な PR を新しい公開で止めないため)。
+# 方針は ci.yml と同じ: 権限は contents: read のみ、シークレットなし、Action はコミット SHA 固定(コメントにタグ)。
+name: security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 21 * * 0" # 毎週月曜 06:17(JST)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 目安: 2〜4 分(ubuntu)。履歴の全体を見るので fetch-depth: 0
+  security-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: make secrets-scan
+      - run: make deps-scan

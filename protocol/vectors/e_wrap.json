@@ -1,0 +1,160 @@
+{
+  "format_version": 1,
+  "kind": "e_wrap",
+  "description": "アカウント鍵の導出(2SKD)から wrapKey / authSeed を経て E_wrap(personal_sk) を作るまでの全段と負例。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 入力 `password_input` は正規化前の文字列。`derive_and_wrap` は入力から期待値をすべて再計算できる。`open_fails` は復号が失敗すること。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 A.2, A.3",
+    "libsodium crypto_pwhash / crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "ewrap-fast-ascii",
+      "mode": "derive_and_wrap",
+      "description": "鍵導出の全段(高速パラメータ: ops 1 / mem 8 KiB の下限)。ASCII のパスワード",
+      "source": "ARCH 付録 A.2(2SKD)/ A.3(E_wrap)。E_wrap の AD と UUID・SK のバイト表現は【仮定】(README 参照)。計算はすべて libsodium",
+      "input": {
+        "password_input": "correct horse battery staple",
+        "secret_key_hex": "63a5b8f7888e30c617227a126cf5b70f",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a",
+        "kdf_salt_hex": "a4a05335d22ea475231ed0b7aed6012c",
+        "kdf_params": {
+          "alg": "argon2id13",
+          "opslimit": 1,
+          "memlimit": 8192,
+          "note": "libsodium の最小値。テスト用の高速値で本番値ではない"
+        },
+        "personal_seed_hex": "d9f07ba9468e55142dde9e90df19b83fbbe26c2ffd945c681257df7b3429d179",
+        "wrap_nonce_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394"
+      },
+      "expected": {
+        "password_nfc_trimmed_utf8_hex": "636f727265637420686f727365206261747465727920737461706c65",
+        "k1_hex": "69575de49de0178c7ce1f8c657e74fbb9734eec3282f359aa9f43597fbdc80a2",
+        "sk_x_hex": "dd057b670a67a2df3e4311b93e3e7e7817e832bd5aa70f2bd1b82c3acf11784b",
+        "ak_hex": "8f558f3d19e39c0fe521bc86451587dd01a06bdf2df54120c43130b3694d8f4e",
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "auth_seed_hex": "a2cf20bf28ba9dcb09e8326b4d2b3ecfa815629a69b4ac59922227c57c734958",
+        "auth_pk_hex": "03d05a55b9549d68e6c27af75143f99e8f55e12a820e35c0bceab7604f47d739",
+        "personal_pk_hex": "0f4290ef11745f0025d2c5f1f06bb5c8c8f174769d91c81f9edc2a468d569743",
+        "personal_sk_hex": "0e24b3bd36188754db0b678014456f0f422ae459dc20c5c70a4415169837ab38",
+        "ad_hex": "474b582d45575241502d763161306334356261662d666339352d346464332d623232302d373330373663313333663361",
+        "e_wrap_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394de6816893cedf93984832334f3d0ea4b72a590d4d85629acb7c8bbdf3c60f85c62d0920348231a46c2290374373b55d6",
+        "e_wrap_b64": "tFMGJPbSjC8zj7KTVtVkB9cat7q7/IOU3mgWiTzt+TmEgyM089DqS3KlkNTYVimst8i73zxg+Fxi0JIDSCMaRsIpA3Q3O1XW"
+      }
+    },
+    {
+      "id": "ewrap-fast-nfc-trim",
+      "mode": "derive_and_wrap",
+      "description": "NFC 正規化と前後空白除去: 入力は結合文字(e + U+0301)と前後の空白・改行を含む",
+      "source": "ARCH 付録 A.2(2SKD)/ A.3(E_wrap)。E_wrap の AD と UUID・SK のバイト表現は【仮定】(README 参照)。計算はすべて libsodium",
+      "input": {
+        "password_input": "  Café über-paßwort \n",
+        "secret_key_hex": "aa87239d13a301545565009a52083c6a",
+        "account_id": "f19679f9-7cdb-4dd3-8695-9462cba6f2cf",
+        "kdf_salt_hex": "b1f2836a08957d7d6dce29e42939ca49",
+        "kdf_params": {
+          "alg": "argon2id13",
+          "opslimit": 1,
+          "memlimit": 8192,
+          "note": "libsodium の最小値。テスト用の高速値で本番値ではない"
+        },
+        "personal_seed_hex": "9d0ee1b5bb39d95f916736efcaad471ad6fa83efa8b8e28a692d9279710d9193",
+        "wrap_nonce_hex": "1b0e985c6fd15a616772661d65206ab5b5855b89db2bbebe"
+      },
+      "expected": {
+        "password_nfc_trimmed_utf8_hex": "436166c3a920c3bc6265722d7061c39f776f7274",
+        "k1_hex": "6131915173a7ff36241b4987b3a836d1fafc16b4ccd8ad50ad38823996f537fd",
+        "sk_x_hex": "4a54a31e89f25dc52cad2b1aaf06255cb1514cc48343d5310802f9bdeaf4fd2a",
+        "ak_hex": "c975b9833f331b593d3e492a6dba664f744b1e884e7f4b9afbdecc414f8680c7",
+        "wrap_key_hex": "f4439373864fdf320e894b96bfab7daa87d0463b2916a435bb38dd78ee457c16",
+        "auth_seed_hex": "16e992c0cf5c63be066a69b843c18f55742dbda000438494d6b440fcee39d0fe",
+        "auth_pk_hex": "d9a9996b8a2abca26ce2ed79c73dd694fe1237ed4ae6ae23d2801a32b3c504a5",
+        "personal_pk_hex": "ae74359d9349c7218c15b6da788cee6d0f35dd279c851e6001d8f5a2bec76f66",
+        "personal_sk_hex": "e860c83c236bfc606447814cc4a34b10d9d472773404884ff67225e1664e652d",
+        "ad_hex": "474b582d45575241502d763166313936373966392d376364622d346464332d383639352d393436326362613666326366",
+        "e_wrap_hex": "1b0e985c6fd15a616772661d65206ab5b5855b89db2bbebe9d4b6ca59a01bb0f551284dfdeed550f804f9abbaf8ba411f3da6b4fa148f60e3c9a636b6294d89849411cdcabe6f575",
+        "e_wrap_b64": "Gw6YXG/RWmFncmYdZSBqtbWFW4nbK76+nUtspZoBuw9VEoTf3u1VD4BPmruvi6QR89prT6FI9g48mmNrYpTYmElBHNyr5vV1"
+      }
+    },
+    {
+      "id": "ewrap-a2-target",
+      "mode": "derive_and_wrap",
+      "description": "付録 A.2 の目標パラメータ(ops 3 / 256 MiB)。実機・CI で重い場合は省略してよいが、1 回は通すこと",
+      "source": "ARCH 付録 A.2(2SKD)/ A.3(E_wrap)。E_wrap の AD と UUID・SK のバイト表現は【仮定】(README 参照)。計算はすべて libsodium",
+      "input": {
+        "password_input": "correct horse battery staple",
+        "secret_key_hex": "50eaf1d31118b7480fac1e421248269d",
+        "account_id": "12b9a773-4cd1-4c97-ac8d-ce53cccbc393",
+        "kdf_salt_hex": "4b8af642e6e94fbc47a75467b61504fa",
+        "kdf_params": {
+          "alg": "argon2id13",
+          "opslimit": 3,
+          "memlimit": 268435456,
+          "note": "付録 A.2 の既定の目標(MODERATE 相当)。S-3 で確定するまで【仮定】"
+        },
+        "personal_seed_hex": "6c1f91e837b826204dd212fb7c8fbb70441d1f62c5f8d83c99eb8bb69c401faf",
+        "wrap_nonce_hex": "03d41b30637ecc1c535b07ebb1e0b60c1739f7040eca0e02"
+      },
+      "expected": {
+        "password_nfc_trimmed_utf8_hex": "636f727265637420686f727365206261747465727920737461706c65",
+        "k1_hex": "e0350e60b82b4adb4aa509a98e371c226bf93223ebc7c8d9aac1c82df31b5dc9",
+        "sk_x_hex": "25c7d67dc763b1f6f5231106493fe5bcbca16fdc40e09b288354675e31f3f1be",
+        "ak_hex": "7a2fade0869cbf1b8bbc86a0fb0c1be505099d45fc93f0bf821c553ac31e96f9",
+        "wrap_key_hex": "0eb3ae0724534cee0b124ea1d77e500cc5f42d33180643819761d97610d8f0bf",
+        "auth_seed_hex": "4c14b1295e2de1713bb0d7f8e90ae116f9454cf01cebc24fe7a28d0bf76054b6",
+        "auth_pk_hex": "978ebe5ae0ed44a6ad97e4da4bafaaa6d7eafd997cdabce418c2f4d1c0c0ea2f",
+        "personal_pk_hex": "74a3fd000b36c015183280a96052f990d451de403abe29691af6731952569b6c",
+        "personal_sk_hex": "bb3ae0f4b761ef1557f925618f4ca477fc5cec39bf8179870387ca7caf983ddc",
+        "ad_hex": "474b582d45575241502d763131326239613737332d346364312d346339372d616338642d636535336363636263333933",
+        "e_wrap_hex": "03d41b30637ecc1c535b07ebb1e0b60c1739f7040eca0e020f4257c49d3f3b21231ae1d0d958e07103e442e733ef5aebb29915c4c213d2ed769275e83d53c69614ef5cd5d6f0b5ef",
+        "e_wrap_b64": "A9QbMGN+zBxTWwfrseC2DBc59wQOyg4CD0JXxJ0/OyEjGuHQ2VjgcQPkQucz71rrspkVxMIT0u12knXoPVPGlhTvXNXW8LXv"
+      }
+    },
+    {
+      "id": "neg-ewrap-other-account",
+      "mode": "open_fails",
+      "description": "別のアカウント ID の AD では開けない(E_wrap の差し替え防止)",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "e_wrap_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394de6816893cedf93984832334f3d0ea4b72a590d4d85629acb7c8bbdf3c60f85c62d0920348231a46c2290374373b55d6",
+        "account_id": "6b2140d6-9bc7-442a-8d87-ab986772af09"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-ewrap-tampered",
+      "mode": "open_fails",
+      "description": "暗号文を 1 ビット反転すると開けない",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "eb8f44293dc530a21413027eede3521ff91205b0b5d8c16b7002eb4a2f21b993",
+        "e_wrap_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394de6816893cedf83984832334f3d0ea4b72a590d4d85629acb7c8bbdf3c60f85c62d0920348231a46c2290374373b55d6",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-ewrap-wrong-key",
+      "mode": "open_fails",
+      "description": "別の wrapKey では開けない(マスターパスワードまたはシークレットキーが違う場合)",
+      "source": "ARCH 付録 A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "f7d1e85cae5f029d059049e346aed8c3f55e38633907c7b5d9c8649b41933bf5",
+        "e_wrap_hex": "b4530624f6d28c2f338fb29356d56407d71ab7babbfc8394de6816893cedf93984832334f3d0ea4b72a590d4d85629acb7c8bbdf3c60f85c62d0920348231a46c2290374373b55d6",
+        "account_id": "a0c45baf-fc95-4dd3-b220-73076c133f3a"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

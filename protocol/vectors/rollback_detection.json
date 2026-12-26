@@ -1,0 +1,99 @@
+{
+  "format_version": 1,
+  "kind": "rollback_detection",
+  "description": "クライアントの受信側の版逆行・seq 逆行の検出。version < 既知 または seq < カーソル なら警告して適用しない。",
+  "encoding": "整数のみ。`known_cursor` は最後に適用した seq。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 B.3, §7.2"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "rb-apply-next",
+      "description": "既知の次の版・進んだ seq は適用",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 3,
+        "known_cursor": 100,
+        "received_version": 4,
+        "received_seq": 101
+      },
+      "expected": {
+        "action": "apply"
+      }
+    },
+    {
+      "id": "rb-apply-skip",
+      "description": "版が飛んでも(他端末が複数回更新)進んでいれば適用",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 3,
+        "known_cursor": 100,
+        "received_version": 7,
+        "received_seq": 130
+      },
+      "expected": {
+        "action": "apply"
+      }
+    },
+    {
+      "id": "rb-version-regress",
+      "description": "受信した version が既知より小さい(ロールバック)→ 警告して適用しない",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 3,
+        "known_cursor": 100,
+        "received_version": 2,
+        "received_seq": 101
+      },
+      "expected": {
+        "action": "warn_rollback"
+      }
+    },
+    {
+      "id": "rb-seq-regress",
+      "description": "seq が既知のカーソルより小さい(サーバーの巻き戻し)→ 警告して適用しない",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 3,
+        "known_cursor": 100,
+        "received_version": 4,
+        "received_seq": 99
+      },
+      "expected": {
+        "action": "warn_rollback"
+      }
+    },
+    {
+      "id": "rb-both-regress",
+      "description": "version も seq も逆行 → 警告して適用しない",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 5,
+        "known_cursor": 200,
+        "received_version": 4,
+        "received_seq": 150
+      },
+      "expected": {
+        "action": "warn_rollback"
+      }
+    },
+    {
+      "id": "rb-new-item",
+      "description": "未知のアイテム(known_version = 0)の version 1 は適用",
+      "source": "ARCH 付録 B.3(ロールバック検出)/ §7.2(同期・受信)",
+      "input": {
+        "known_item_version": 0,
+        "known_cursor": 100,
+        "received_version": 1,
+        "received_seq": 101
+      },
+      "expected": {
+        "action": "apply"
+      }
+    }
+  ]
+}

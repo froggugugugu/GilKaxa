@@ -1,0 +1,241 @@
+{
+  "format_version": 1,
+  "kind": "family_recovery_wrap",
+  "description": "家族リカバリーの封筒(ADR-004 改訂)。復旧の秘密 RS から K_fr_wrap / K_fr_auth を導き、個人秘密鍵(管理者は署名鍵の種も)を family_wrap に包む。片方の断片だけ・別のアカウント・AD の取り違え・改ざんで開けないことの負例つき。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `derive_and_wrap` は入力(RS・accountId・種・ノンス)から期待値をすべて再計算できる。accountId はメンバー ID の文字列(ASCII)。`open_fails` は `rs_candidate_hex` と `key_account_id` から K_fr_wrap を導き、`open_with_ad` の接頭辞(`family` = `GKX-FAMILY-v1`、`recovery`、`ewrap`、`admin_sign`)‖ `ad_account_id` を AD にして開く。",
+  "source": [
+    "docs/adr/ADR_004_family-recovery.md 改訂 判断 1 / 2",
+    "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "family-member",
+      "mode": "derive_and_wrap",
+      "description": "member: 個人秘密鍵 32B を K_fr_wrap(RS から)で包む(72 バイト)",
+      "source": "ADR-004 改訂 判断 1(RS から K_fr_wrap / K_fr_auth を導き、個人秘密鍵を包む。封筒は recovery_wrap と同じ形で鍵と AD だけが違う)。計算はすべて libsodium",
+      "input": {
+        "rs_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "personal_seed_hex": "f54920efbe98a7dcf8667297aba876a05981bc3f143f238c917800e7d509fdab",
+        "wrap_nonce_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101"
+      },
+      "expected": {
+        "rs_master_hex": "e2ed71801fc750ffb8a029ad45500ae8cc52ae9928965f4bfe1f70cdf7fc7a09",
+        "k_fr_wrap_hex": "8d7394d24e95b77373d670ae7bc697d12a85fddb15582bd62198a7f5ed3bbb50",
+        "k_fr_auth_seed_hex": "7ff0c16380b6dc75d3a62dbfae0aae789064b04b69b524ce002dc70a889229e2",
+        "family_auth_pk_hex": "ffc1485fcc6fab724e75b0e6dd6c9c42aa082e65d7a891679510a7a9346a5707",
+        "personal_pk_hex": "e79b593661e6d4a19811210aca7529742c4586c9bacaff9f225b2f48b45cc909",
+        "plaintext_hex": "03055fea0a328032b5183779cd6ca48e0c17115f0b96f74d948b119749e7d623",
+        "ad_hex": "474b582d46414d494c592d763161323637363764662d656133362d346231632d396439342d643338396665303765633661",
+        "family_wrap_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "family_wrap_b64": "IsvVF7Nnj53znhWFb2DqRXcF1RwGY9EBtaJGXaYCE2y4hqN6CYcfdphYM222cYxJ3uzTU2jRWoIfwp2rxW2SNLF+fiRNFQRc",
+        "family_wrap_length": 72
+      }
+    },
+    {
+      "id": "family-admin",
+      "mode": "derive_and_wrap",
+      "description": "admin: 個人秘密鍵 32B に続けて管理者署名鍵の種 32B を包む(104 バイト)",
+      "source": "ADR-004 改訂 判断 1(RS から K_fr_wrap / K_fr_auth を導き、個人秘密鍵を包む。封筒は recovery_wrap と同じ形で鍵と AD だけが違う)。計算はすべて libsodium",
+      "input": {
+        "rs_hex": "560c2303b9f9e4a2bc0882fb59126ad64751b0aba4fa523c93e11bff6806ca60",
+        "account_id": "d183728c-7ec7-4d6e-8621-b2a4dbd4b36c",
+        "personal_seed_hex": "47a3009e7d3c1b99b0375abed8c175ec227f9243f5ce5d32c0f6578f19e09f39",
+        "admin_sign_seed_hex": "7876512d2c3a8c5355aed78740c35b77bbb40038dd3add2ccaeeb4f4815e92a0",
+        "wrap_nonce_hex": "680c0c2e78ed39a0bece16f76e0a13aed47c500cb644dc6c"
+      },
+      "expected": {
+        "rs_master_hex": "0e5efade31b1f3109ef68b2b4464a5fbe61f9db2c89242a072bb54a91f2f2112",
+        "k_fr_wrap_hex": "d76a8393c7b502d18dc5ba0df9cf0620176816216092ebe9313cc30380f40e30",
+        "k_fr_auth_seed_hex": "061d190b0c02d72c76107048b9931c8b5d5dcb6203c827d6ade9607f6d06fef1",
+        "family_auth_pk_hex": "8db8b8144cc19bf308a44133ec6049f2514d8f6c3f2f7e6447d5d4e52d778f4b",
+        "personal_pk_hex": "054a283e18f4952ef489de8cc7abccca28d976819bcebb2e319712b514f02a2f",
+        "plaintext_hex": "495fbe393b86e1f27d768553109f71c0015eb89ff423c893d46f2570f3aa640b7876512d2c3a8c5355aed78740c35b77bbb40038dd3add2ccaeeb4f4815e92a0",
+        "ad_hex": "474b582d46414d494c592d763164313833373238632d376563372d346436652d383632312d623261346462643462333663",
+        "family_wrap_hex": "680c0c2e78ed39a0bece16f76e0a13aed47c500cb644dc6c31939563108596655fa3a07a7a2f77a4111746db30a87fde65d717fd0fb5e7257379ae8a16c691f9d071a158151e12b21a2215601af5c836a15fb179050afe4a3b4885219038f01575fd6da50ebd9a19",
+        "family_wrap_b64": "aAwMLnjtOaC+zhb3bgoTrtR8UAy2RNxsMZOVYxCFlmVfo6B6ei93pBEXRtswqH/eZdcX/Q+15yVzea6KFsaR+dBxoVgVHhKyGiIVYBr1yDahX7F5BQr+SjtIhSGQOPAVdf1tpQ69mhk=",
+        "family_wrap_length": 104
+      }
+    },
+    {
+      "id": "neg-family-share-srv-only",
+      "mode": "open_fails",
+      "description": "サーバーの断片だけ(share_srv を RS とみなして鍵を導く)では開けない。片方の断片だけでは復号できない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "625ed0be94b73f0cc2ef55b296f64cf4bbf4cd1b559de2e61ce71563e12c17dd",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-share-appr-only",
+      "mode": "open_fails",
+      "description": "承認者の断片だけ(share_appr を RS とみなす)では開けない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "92945451f23f6ac201f6e32741d69fdeaf34817971ec0adf6d4aac21229ecf6e",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-zero-rs",
+      "mode": "open_fails",
+      "description": "断片を合わせずに 0 の RS で導いた鍵では開けない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-other-rs",
+      "mode": "open_fails",
+      "description": "別の RS(古い設定の RS)では開けない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "c1ed31b90baf46c72710e5323504cb4fd6d6d046e1ded8fdc6c78c1b2dcee939",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-key-other-account",
+      "mode": "open_fails",
+      "description": "同じ RS でも別のアカウント ID で導いた鍵では開けない(accountId による分離)",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "ee4eda25-65c9-4cc2-b275-780631bfdd8c",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-ad-other-account",
+      "mode": "open_fails",
+      "description": "別のアカウント ID の AD では開けない(別の人の封筒との取り違え)",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "ee4eda25-65c9-4cc2-b275-780631bfdd8c",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-opened-with-recovery-ad",
+      "mode": "open_fails",
+      "description": "family_wrap を recovery_wrap の AD(GKX-RECOVERY-v1)で開こうとすると失敗する",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-opened-with-ewrap-ad",
+      "mode": "open_fails",
+      "description": "family_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "ewrap"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-opened-with-adminsign-ad",
+      "mode": "open_fails",
+      "description": "family_wrap を admin_sign_wrap の AD で開こうとすると失敗する",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "admin_sign"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-ad-envelope-opened-with-family-ad",
+      "mode": "open_fails",
+      "description": "同じ鍵・ノンス・平文でも recovery の AD で包んだ封筒は family の AD では開けない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602136cb886a37a09871f769858336db6718c49deecd35368d15a82f7e409c2ae2cc495427356df3c149ec3",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-family-tampered",
+      "mode": "open_fails",
+      "description": "暗号文を 1 ビット反転すると開けない",
+      "source": "ADR-004 改訂 判断 1 / 2。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "rs_candidate_hex": "f0ca84ef668855cec319b695d720d32a14c04c622471e83971adb942c3b2d8b3",
+        "key_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "envelope_hex": "22cbd517b3678f9df39e15856f60ea457705d51c0663d101b5a2465da602126cb886a37a09871f769858336db6718c49deecd35368d15a821fc29dabc56d9234b17e7e244d15045c",
+        "ad_account_id": "a26767df-ea36-4b1c-9d94-d389fe07ec6a",
+        "open_with_ad": "family"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

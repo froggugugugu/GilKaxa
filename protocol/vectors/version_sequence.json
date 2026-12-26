@@ -1,0 +1,469 @@
+{
+  "format_version": 1,
+  "kind": "version_sequence",
+  "description": "版管理(base_version / version / seq / 409 / 403 / tombstone)の操作列と期待結果。空のサーバーに steps を順に適用する。",
+  "encoding": "`blob_hex` は不透明なバイト列(サーバーは中身を見ない)。`actor_role` は保管庫での役割(editor / viewer)。`op=delete` の blob は空。`latest` は 409 の本文の `latest`(vault_id / item_id / author_member / created_at は省略)。`histories` は `GET .../versions` と同じ version 降順。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 B.3",
+    "protocol/openapi.yaml putItem / deleteItem / listItemVersions"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "seq-basic-append",
+      "description": "新規作成(base 0)→ 更新 → 更新。version は 1,2,3、seq は全アイテム通しで増える",
+      "source": "ARCH 付録 B.3(version = head + 1、seq 採番)",
+      "input": {
+        "steps": [
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "33e80e51cc625e0984fcb2367120682b51a21937533cd158ec2395f042cbd3884ecb3792b0444b51",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 1
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i2",
+            "base_version": 0,
+            "blob_hex": "e1b570d0a65b52e4421138f1834744cd50b37f5e759722a5a7f351838ff19d94754a6a0d876dd765",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 2
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "01b666cbc3d761d4a6a10d6d1eb5562ca62d063ea2263925454519168048130219cababc548fde8e",
+            "expected": {
+              "status": 200,
+              "version": 2,
+              "seq": 3
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 2,
+            "blob_hex": "653e8f485392fd4a87df8442a774e93138d9aae7ebbb4c61af89b53659dd48c50b8418bbb657ec4d",
+            "expected": {
+              "status": 200,
+              "version": 3,
+              "seq": 4
+            }
+          }
+        ]
+      },
+      "expected": {
+        "final_seq": 4,
+        "histories": {
+          "i1": [
+            {
+              "version": 3,
+              "seq": 4,
+              "blob_hex": "653e8f485392fd4a87df8442a774e93138d9aae7ebbb4c61af89b53659dd48c50b8418bbb657ec4d",
+              "deleted": false
+            },
+            {
+              "version": 2,
+              "seq": 3,
+              "blob_hex": "01b666cbc3d761d4a6a10d6d1eb5562ca62d063ea2263925454519168048130219cababc548fde8e",
+              "deleted": false
+            },
+            {
+              "version": 1,
+              "seq": 1,
+              "blob_hex": "33e80e51cc625e0984fcb2367120682b51a21937533cd158ec2395f042cbd3884ecb3792b0444b51",
+              "deleted": false
+            }
+          ],
+          "i2": [
+            {
+              "version": 1,
+              "seq": 2,
+              "blob_hex": "e1b570d0a65b52e4421138f1834744cd50b37f5e759722a5a7f351838ff19d94754a6a0d876dd765",
+              "deleted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seq-conflict-lww",
+      "description": "別端末が先に更新した後の PUT は 409 で最新版を返す。M1 のクライアントは base を最新にして再投稿(LWW)し、上書きされた版は履歴に残る",
+      "source": "ARCH 付録 B.3(不一致 → 409 + 最新版。M1: 最新の上に再投稿 = LWW)",
+      "input": {
+        "steps": [
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "dd163a5bd340c6a2ee5a3ed35dddebda7157ce4216194d60718d1d9ca5434e3841964bb6765d6cb0",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 1
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "fed450f1a29850885ce2d21a174307d155c2897f8e33f5c4818c5012f7b67baa6f3e7fd6d3efb3f0",
+            "expected": {
+              "status": 200,
+              "version": 2,
+              "seq": 2
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "041296b0337730583328cb0bbe5ffc04405192fce80fef724f9b7a049261c28dd2586ffdd7620922",
+            "expected": {
+              "status": 409,
+              "error_code": "version_conflict",
+              "latest": {
+                "version": 2,
+                "seq": 2,
+                "blob_hex": "fed450f1a29850885ce2d21a174307d155c2897f8e33f5c4818c5012f7b67baa6f3e7fd6d3efb3f0",
+                "deleted": false
+              }
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 2,
+            "blob_hex": "a4efd049c4922fb37cdb167785df214f14be1bd5486043349ec117cb202246cd036cdaa360e26ce6",
+            "expected": {
+              "status": 200,
+              "version": 3,
+              "seq": 3
+            }
+          }
+        ]
+      },
+      "expected": {
+        "final_seq": 3,
+        "histories": {
+          "i1": [
+            {
+              "version": 3,
+              "seq": 3,
+              "blob_hex": "a4efd049c4922fb37cdb167785df214f14be1bd5486043349ec117cb202246cd036cdaa360e26ce6",
+              "deleted": false
+            },
+            {
+              "version": 2,
+              "seq": 2,
+              "blob_hex": "fed450f1a29850885ce2d21a174307d155c2897f8e33f5c4818c5012f7b67baa6f3e7fd6d3efb3f0",
+              "deleted": false
+            },
+            {
+              "version": 1,
+              "seq": 1,
+              "blob_hex": "dd163a5bd340c6a2ee5a3ed35dddebda7157ce4216194d60718d1d9ca5434e3841964bb6765d6cb0",
+              "deleted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seq-conflict-edges",
+      "description": "base_version が古い・未来・新規なのに既存、はいずれも 409(一致のみ受理)",
+      "source": "ARCH 付録 B.3",
+      "input": {
+        "steps": [
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "e5fa46b548e4872f49b93a5d6566b926c36c1facc81281174c589e1f0faf0e06012d9042f1d466ab",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 1
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "7746f28ac506a1ebe4797996fb42ae31cb31436a600f9ecd75fde78fa1a24590b9b86d391172bb6c",
+            "expected": {
+              "status": 409,
+              "error_code": "version_conflict",
+              "latest": {
+                "version": 1,
+                "seq": 1,
+                "blob_hex": "e5fa46b548e4872f49b93a5d6566b926c36c1facc81281174c589e1f0faf0e06012d9042f1d466ab",
+                "deleted": false
+              }
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 5,
+            "blob_hex": "0c3b687bfdd8ab8d3b03aca229f9a0bde4dfdf855552f011d867528e9ad1321b9608ffb00f4952d5",
+            "expected": {
+              "status": 409,
+              "error_code": "version_conflict",
+              "latest": {
+                "version": 1,
+                "seq": 1,
+                "blob_hex": "e5fa46b548e4872f49b93a5d6566b926c36c1facc81281174c589e1f0faf0e06012d9042f1d466ab",
+                "deleted": false
+              }
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "5adbae9e93c17be16534251839aa48934e67a243b810648f3db20e64e0592015d07c3eb284973399",
+            "expected": {
+              "status": 200,
+              "version": 2,
+              "seq": 2
+            }
+          }
+        ]
+      },
+      "expected": {
+        "final_seq": 2,
+        "histories": {
+          "i1": [
+            {
+              "version": 2,
+              "seq": 2,
+              "blob_hex": "5adbae9e93c17be16534251839aa48934e67a243b810648f3db20e64e0592015d07c3eb284973399",
+              "deleted": false
+            },
+            {
+              "version": 1,
+              "seq": 1,
+              "blob_hex": "e5fa46b548e4872f49b93a5d6566b926c36c1facc81281174c589e1f0faf0e06012d9042f1d466ab",
+              "deleted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seq-viewer-forbidden",
+      "description": "role=viewer の PUT / DELETE は 403(版も seq も進まない)",
+      "source": "ARCH 付録 B.3(見るだけ権限)/ §12.4",
+      "input": {
+        "steps": [
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "a923988bbc05fa2c34c94e7c73c1e88ef63216b6b54a2b181598e586e9c20b80e98427be10b5ef66",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 1
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "viewer",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "3a1d42d763850637709a22f788f938fb401138df1b1fb59a29b3290259200d0388c3d49ef9f12358",
+            "expected": {
+              "status": 403,
+              "error_code": "viewer_cannot_write"
+            }
+          },
+          {
+            "op": "delete",
+            "actor_role": "viewer",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "",
+            "expected": {
+              "status": 403,
+              "error_code": "viewer_cannot_write"
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "ac89f9d2f7ab1d599bcbd09f44bc73a79e7ec4c47b5523d63b13b85cc8c231def4e7c898bf3bc79f",
+            "expected": {
+              "status": 200,
+              "version": 2,
+              "seq": 2
+            }
+          }
+        ]
+      },
+      "expected": {
+        "final_seq": 2,
+        "histories": {
+          "i1": [
+            {
+              "version": 2,
+              "seq": 2,
+              "blob_hex": "ac89f9d2f7ab1d599bcbd09f44bc73a79e7ec4c47b5523d63b13b85cc8c231def4e7c898bf3bc79f",
+              "deleted": false
+            },
+            {
+              "version": 1,
+              "seq": 1,
+              "blob_hex": "a923988bbc05fa2c34c94e7c73c1e88ef63216b6b54a2b181598e586e9c20b80e98427be10b5ef66",
+              "deleted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "seq-delete-restore",
+      "description": "削除は deleted=true で空 blob の版を追加(version 3)。復元は deleted=false の新しい版(version 4)。未知のアイテムの削除は 404、古い base の削除は 409",
+      "source": "ARCH 付録 B.3(tombstone)/ protocol/openapi.yaml deleteItem【仮定: DELETE の blob は空】",
+      "input": {
+        "steps": [
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 0,
+            "blob_hex": "eda3f305bac116b2f7bc23cd59c83f21830d02b7dbccc7d2d4f58f917435087f92fc2a386b06354a",
+            "expected": {
+              "status": 200,
+              "version": 1,
+              "seq": 1
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "15a3460b901c1377c03013b6adb0a0a276010d2adc9cdaffff2fffc28ac32da00266bfc9ae656aaf",
+            "expected": {
+              "status": 200,
+              "version": 2,
+              "seq": 2
+            }
+          },
+          {
+            "op": "delete",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 1,
+            "blob_hex": "",
+            "expected": {
+              "status": 409,
+              "error_code": "version_conflict",
+              "latest": {
+                "version": 2,
+                "seq": 2,
+                "blob_hex": "15a3460b901c1377c03013b6adb0a0a276010d2adc9cdaffff2fffc28ac32da00266bfc9ae656aaf",
+                "deleted": false
+              }
+            }
+          },
+          {
+            "op": "delete",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 2,
+            "blob_hex": "",
+            "expected": {
+              "status": 200,
+              "version": 3,
+              "seq": 3
+            }
+          },
+          {
+            "op": "put",
+            "actor_role": "editor",
+            "item": "i1",
+            "base_version": 3,
+            "blob_hex": "984505898cafaf421f0cef155c0501482055a795a31c9302220fb7abacf73541100d03451972072b",
+            "expected": {
+              "status": 200,
+              "version": 4,
+              "seq": 4
+            }
+          },
+          {
+            "op": "delete",
+            "actor_role": "editor",
+            "item": "nope",
+            "base_version": 1,
+            "blob_hex": "",
+            "expected": {
+              "status": 404,
+              "error_code": "not_found"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "final_seq": 4,
+        "histories": {
+          "i1": [
+            {
+              "version": 4,
+              "seq": 4,
+              "blob_hex": "984505898cafaf421f0cef155c0501482055a795a31c9302220fb7abacf73541100d03451972072b",
+              "deleted": false
+            },
+            {
+              "version": 3,
+              "seq": 3,
+              "blob_hex": "",
+              "deleted": true
+            },
+            {
+              "version": 2,
+              "seq": 2,
+              "blob_hex": "15a3460b901c1377c03013b6adb0a0a276010d2adc9cdaffff2fffc28ac32da00266bfc9ae656aaf",
+              "deleted": false
+            },
+            {
+              "version": 1,
+              "seq": 1,
+              "blob_hex": "eda3f305bac116b2f7bc23cd59c83f21830d02b7dbccc7d2d4f58f917435087f92fc2a386b06354a",
+              "deleted": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,279 @@
+{
+  "format_version": 1,
+  "kind": "vault_key_wrap_v2",
+  "description": "共有の保管庫の鍵の包み(ADR-020)。wrapped_vk = nonce(24) ‖ crypto_box(平文, nonce, 宛先の personal_pk, 送り主の personal_sk)。平文 = \"GKX-VKWRAP-v2\" ‖ vault_id(16B) ‖ key_generation(u64 BE) ‖ VK(32B)= 69 バイト。全体は 109 バイト。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `wrap` は入力から wrapped_vk を再計算できる(ノンスは入力の固定値。本番はランダム)。`sender_seed_hex` / `recipient_seed_hex` は crypto_box_seed_keypair の種。`wrapped_by` は送り主のメンバー ID(API の項目。暗号の入力ではない)。`open_fails` は、宛先の秘密鍵・送り主とされる公開鍵(`sender_pk_hex`)・期待する保管庫 ID と世代で開こうとして失敗すること。`reason` は `box_open_failed`(長さが 109 でない、または箱が開かない)か `context_mismatch`(箱は開くが、接頭辞・保管庫 ID・世代が期待と違う)。",
+  "source": [
+    "docs/adr/ADR_020_vault-sharing.md 判断 1",
+    "protocol/openapi.yaml VaultKeyWrap",
+    "libsodium crypto_box_easy"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "vkwrap-owner-self",
+      "mode": "wrap",
+      "description": "持ち主が自分宛てに包む(保管庫の作成。送り主 = 宛先)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy",
+      "input": {
+        "sender_seed_hex": "5425312a19ad5030bf2d129e8891e2b34ea7529818101f0ab56d543f74fea47b",
+        "recipient_seed_hex": "5425312a19ad5030bf2d129e8891e2b34ea7529818101f0ab56d543f74fea47b",
+        "wrapped_by": "8bf04711-e4bb-4ac8-8cc2-e392a833e90e",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1,
+        "vault_key_hex": "fb0a7a660ef8e416a6b0a7f6d0dab44f6ccf6ffee978a09af887566b3f657db9",
+        "nonce_hex": "77469d4c587a64ac3ddc64dbac9de4749eaa84d957ceadc7"
+      },
+      "expected": {
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "recipient_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "plaintext_hex": "474b582d564b575241502d763293f86ce840b84fe5b53240d16cea6b130000000000000001fb0a7a660ef8e416a6b0a7f6d0dab44f6ccf6ffee978a09af887566b3f657db9",
+        "wrapped_vk_hex": "77469d4c587a64ac3ddc64dbac9de4749eaa84d957ceadc727d1bef826931f53e1cb17b1d172555f9d946caf97473deff66fa8334c13d116bede6ca0f17a0b7a336058947b78662548aa919fcd9b62c525ff7fe906a09ff545c5f104f38e8d89b58442e78751f6d4476aae6ccc",
+        "wrapped_vk_b64": "d0adTFh6ZKw93GTbrJ3kdJ6qhNlXzq3HJ9G++CaTH1Phyxex0XJVX52UbK+XRz3v9m+oM0wT0Ra+3myg8XoLejNgWJR7eGYlSKqRn82bYsUl/3/pBqCf9UXF8QTzjo2JtYRC54dR9tRHaq5szA==",
+        "wrapped_length": 109
+      }
+    },
+    {
+      "id": "vkwrap-owner-to-member",
+      "mode": "wrap",
+      "description": "持ち主がメンバー宛てに包む(メンバーの追加。世代 1)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy",
+      "input": {
+        "sender_seed_hex": "5425312a19ad5030bf2d129e8891e2b34ea7529818101f0ab56d543f74fea47b",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "wrapped_by": "8bf04711-e4bb-4ac8-8cc2-e392a833e90e",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1,
+        "vault_key_hex": "fb0a7a660ef8e416a6b0a7f6d0dab44f6ccf6ffee978a09af887566b3f657db9",
+        "nonce_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa9"
+      },
+      "expected": {
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "recipient_pk_hex": "6c509525be495670a024f1033893b8655fda11b0479fb8d97ad938aeb47f4b58",
+        "plaintext_hex": "474b582d564b575241502d763293f86ce840b84fe5b53240d16cea6b130000000000000001fb0a7a660ef8e416a6b0a7f6d0dab44f6ccf6ffee978a09af887566b3f657db9",
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "wrapped_vk_b64": "ruafjEVT8K0KJvkrgymulj6nJWd905+pntMU9C/3+lNhKdTT57oX/HvcLgBJYw2CKmy7C+DVXRbPIdDZRAou4UyiPy7SlcHz63Zg7oyyznQxu9PjUScI0qwNgtuRs6zcb/3KvdETQbXq0HuLLA==",
+        "wrapped_length": 109
+      }
+    },
+    {
+      "id": "vkwrap-generation-2",
+      "mode": "wrap",
+      "description": "作り直しの後の世代 2(鍵が変わる)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy",
+      "input": {
+        "sender_seed_hex": "5425312a19ad5030bf2d129e8891e2b34ea7529818101f0ab56d543f74fea47b",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "wrapped_by": "8bf04711-e4bb-4ac8-8cc2-e392a833e90e",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 2,
+        "vault_key_hex": "309dcd1945bacfdc8ce054af4e17631c421d9d66749cf69e26a41ffa0dbf1d0c",
+        "nonce_hex": "803576c2e7211fb842162b574edf283b575a7c68d6fb2ec8"
+      },
+      "expected": {
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "recipient_pk_hex": "6c509525be495670a024f1033893b8655fda11b0479fb8d97ad938aeb47f4b58",
+        "plaintext_hex": "474b582d564b575241502d763293f86ce840b84fe5b53240d16cea6b130000000000000002309dcd1945bacfdc8ce054af4e17631c421d9d66749cf69e26a41ffa0dbf1d0c",
+        "wrapped_vk_hex": "803576c2e7211fb842162b574edf283b575a7c68d6fb2ec829058ab8fa20716f27223615bff104b8c86125c78b3b1db1b70d0c80105f6f6aa17d3cfe46c78e3e450f63e91876794abf7c331ee40a1c963c1f20bbee20d0809441df04c5b3cf633d631721b2ddcb628d0f816ca4",
+        "wrapped_vk_b64": "gDV2wuchH7hCFitXTt8oO1dafGjW+y7IKQWKuPogcW8nIjYVv/EEuMhhJceLOx2xtw0MgBBfb2qhfTz+RseOPkUPY+kYdnlKv3wzHuQKHJY8HyC77iDQgJRB3wTFs89jPWMXIbLdy2KND4FspA==",
+        "wrapped_length": 109
+      }
+    },
+    {
+      "id": "vkwrap-large-generation",
+      "mode": "wrap",
+      "description": "大きな世代(u64 ビッグエンディアンの固定幅)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy",
+      "input": {
+        "sender_seed_hex": "5425312a19ad5030bf2d129e8891e2b34ea7529818101f0ab56d543f74fea47b",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "wrapped_by": "8bf04711-e4bb-4ac8-8cc2-e392a833e90e",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 4294967297,
+        "vault_key_hex": "bef6687fc45c596223a01448036677791ce693de18cfda67dd734ed2c3b17aff",
+        "nonce_hex": "0fb504d2d1bcd06656709a5f9bd676d546fa2450dbe45f90"
+      },
+      "expected": {
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "recipient_pk_hex": "6c509525be495670a024f1033893b8655fda11b0479fb8d97ad938aeb47f4b58",
+        "plaintext_hex": "474b582d564b575241502d763293f86ce840b84fe5b53240d16cea6b130000000100000001bef6687fc45c596223a01448036677791ce693de18cfda67dd734ed2c3b17aff",
+        "wrapped_vk_hex": "0fb504d2d1bcd06656709a5f9bd676d546fa2450dbe45f90261559fe8685fdc4e38b2bb0ad94b22d8479bf6554849b9fffd5cb0f80b4deed05ddf54597806be55e74cdca85433a224922229474903065591371680314dfafbf73dbe2ce668ec24bf17b2008ff32dd050add21da",
+        "wrapped_vk_b64": "D7UE0tG80GZWcJpfm9Z21Ub6JFDb5F+QJhVZ/oaF/cTjiyuwrZSyLYR5v2VUhJuf/9XLD4C03u0F3fVFl4Br5V50zcqFQzoiSSIilHSQMGVZE3FoAxTfr79z2+LOZo7CS/F7IAj/Mt0FCt0h2g==",
+        "wrapped_length": 109
+      }
+    },
+    {
+      "id": "neg-vkwrap-other-vault",
+      "mode": "open_fails",
+      "description": "同じメンバー宛ての包みを、別の保管庫の包みとして渡す(保管庫の入れ替え)。箱は開くが文脈が合わない",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "f968ff97-1809-41c5-b5b4-012c324cc211",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "context_mismatch"
+      }
+    },
+    {
+      "id": "neg-vkwrap-other-generation",
+      "mode": "open_fails",
+      "description": "世代 1 の包みを世代 2 として渡す(世代の入れ替え)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 2
+      },
+      "expected": {
+        "opens": false,
+        "reason": "context_mismatch"
+      }
+    },
+    {
+      "id": "neg-vkwrap-claimed-other-sender",
+      "mode": "open_fails",
+      "description": "送り主を別のメンバーと偽る(wrapped_by の書き換え)。その人の公開鍵では開かない",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "3f59e2a4a5033e46a8e7b0abdb225f4e6b59de9381cea430505d67c4eb27f34e",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-forged-by-server",
+      "mode": "open_fails",
+      "description": "サーバーが自分の鍵で作った包みを持ち主のものとして差し込む(攻撃者の知る VK を使わせる)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "061758d3fbcf04279fbc767440eb2bcaca3551d093c931654c5d020bcee428df9f3c549b217dc0518b8fd712bc01b012195bdd8e3c185dfc4fa61ff49f91d2917216746f20b1cd7d22a1b142805fda2828e48b83dbf4cac19e05e6a44569b6ee2c7388b4d19e4b80c30677fe20",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-wrong-recipient",
+      "mode": "open_fails",
+      "description": "別のメンバー宛ての包みを開こうとする",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "recipient_seed_hex": "fb145adad25d152973ba373fa692b5abbc18560e8dc56c9069e35a5ed538b75c",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-tag-flipped",
+      "mode": "open_fails",
+      "description": "末尾 1 ビットを反転した",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "aee69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2d",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-nonce-flipped",
+      "mode": "open_fails",
+      "description": "ノンスの先頭 1 ビットを反転した",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "afe69f8c4553f0ad0a26f92b8329ae963ea725677dd39fa99ed314f42ff7fa536129d4d3e7ba17fc7bdc2e0049630d822a6cbb0be0d55d16cf21d0d9440a2ee14ca23f2ed295c1f3eb7660ee8cb2ce7431bbd3e3512708d2ac0d82db91b3acdc6ffdcabdd11341b5ead07b8b2c",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-other-prefix",
+      "mode": "open_fails",
+      "description": "同じ送り主・宛先・長さで、接頭辞だけが違う平文(別の用途の包みの流用)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "e7c68a85ea744fb380064f1ac8aaff6aa090fc24af0f6ce251d6af82f7b98df6328edbd94370a6f5f52c9bf9084d18e92eb49848f804769b47d3bbe7d0526051859d09d7b890dbb4cd13c40e17b9862eab06637adb317070f94dc89033c924b582be7ba96e345f77040b586fdf",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "context_mismatch"
+      }
+    },
+    {
+      "id": "neg-vkwrap-bare-key",
+      "mode": "open_fails",
+      "description": "文脈なしで VK だけを箱に入れた包み(長さが違う)",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "fb3c079b1db4909a9b10571b56a086b4b26c7993fb36ea985e6351d73f00555696b88c8472d2aa50b9e67e97a43dd306d54ec2500261fc21ce99d1d4f283f517647c9d19d35107d3",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    },
+    {
+      "id": "neg-vkwrap-m1-sealed",
+      "mode": "open_fails",
+      "description": "M1 の匿名の包み(crypto_box_seal、80 バイト)を共有の包みとして渡す",
+      "source": "ADR-020 判断 1(送り主つき・文脈つきの保管庫の鍵の包み)。libsodium crypto_box_easy / crypto_box_open_easy。負例",
+      "input": {
+        "wrapped_vk_hex": "b176baed6cbcc0d765333af21da4ff8e288a3af390c2ff5817f9e60143160d54a74374df77fa7a62938ed24e0efb04d0484339e4abb43b846d077c55febfce16700bfdbc9008c22b64c201e571513018",
+        "recipient_seed_hex": "84e026565bcd87d3b56a7d78c4a4cd503f874d97b3be75f01507cc67531d7d74",
+        "sender_pk_hex": "c580fc0a2c57c5cc887226fc657110987de2960e1e3db650d564b292cfe61402",
+        "vault_id": "93f86ce8-40b8-4fe5-b532-40d16cea6b13",
+        "key_generation": 1
+      },
+      "expected": {
+        "opens": false,
+        "reason": "box_open_failed"
+      }
+    }
+  ]
+}

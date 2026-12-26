@@ -1,0 +1,186 @@
+{
+  "format_version": 1,
+  "kind": "approve_signature",
+  "description": "メンバー承認(approve)の署名対象。管理者署名鍵が member_id と personal_pk を束縛し、端末は共有時に招待 QR の鍵で検証する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 署名対象は `\"GKX-APPROVE-v1\\n\" ‖ member_id(ASCII) ‖ \"\\n\" ‖ personal_pk(生 32 バイト)`。生バイトを含むため UTF-8 文字列ではなく `message_hex` で持つ。末尾改行なし。",
+  "source": [
+    "protocol/openapi.yaml approveMember",
+    "ARCH 付録 A.5"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "approve-1",
+      "description": "メンバーの承認署名(管理者署名鍵が member_id と personal_pk を束縛する)",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "ed990274df3fb266db46798c59a5965a901323a194876eb83b312c92c7966656e3b7a78b338d5e24c946593d3f3b51a1f23704e3e38c124a04bf877a769b7802",
+        "signature_b64": "7ZkCdN8/smbbRnmMWaWWWpATI6GUh264OzEskseWZlbjt6eLM41eJMlGWT0/O1Gh8jcE4+OMEkoEv4d6dpt4Ag==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "approve-2",
+      "description": "メンバーの承認署名(管理者署名鍵が member_id と personal_pk を束縛する)",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "378d6d2f-22b4-4e30-b85e-a1f04de79967",
+        "personal_pk_hex": "cf96ff5b43838fc74b984e09552d4501fd1d2924dbc540423cc8045897fb8074",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a33373864366432662d323262342d346533302d623835652d6131663034646537393936370acf96ff5b43838fc74b984e09552d4501fd1d2924dbc540423cc8045897fb8074",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "b525b1e68975e6a0c17081912a059414f15e7991cb14c8e8eb5a5cc6c84a04f2c6fb62eb557fe2270c67063367f37502bdeeeddf1cdfa179fe73468f4347540f",
+        "signature_b64": "tSWx5ol15qDBcIGRKgWUFPFeeZHLFMjo61pcxshKBPLG+2LrVX/iJwxnBjNn83UCve7t3xzfoXn+c0aPQ0dUDw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "approve-3",
+      "description": "メンバーの承認署名(管理者署名鍵が member_id と personal_pk を束縛する)",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "aa0fb847-a882-4971-8ba6-cac1e4240dab",
+        "personal_pk_hex": "c76b582a64e1b86e1d6dc9f76e0296d07dcce95b028e2093ce0d93af3a5d1067",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a61613066623834372d613838322d343937312d386261362d6361633165343234306461620ac76b582a64e1b86e1d6dc9f76e0296d07dcce95b028e2093ce0d93af3a5d1067",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "0e526f5d5c01c6055d6fe07db257cd51398945c284722efced815078d5371e85dae53077bca10c87ac309bb610b6d01d1da0c42c620a6fa35bee72d52cade80e",
+        "signature_b64": "DlJvXVwBxgVdb+B9slfNUTmJRcKEci787YFQeNU3HoXa5TB3vKEMh6wwm7YQttAdHaDELGIKb6Nb7nLVLK3oDg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-approve-other-member",
+      "description": "別のメンバー ID に差し替えた(承認を他人に使い回す)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "49167b42-20f9-4977-91dd-ba9b5c4e92ba",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a34393136376234322d323066392d343937372d393164642d6261396235633465393262610ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "ed990274df3fb266db46798c59a5965a901323a194876eb83b312c92c7966656e3b7a78b338d5e24c946593d3f3b51a1f23704e3e38c124a04bf877a769b7802",
+        "signature_b64": "7ZkCdN8/smbbRnmMWaWWWpATI6GUh264OzEskseWZlbjt6eLM41eJMlGWT0/O1Gh8jcE4+OMEkoEv4d6dpt4Ag==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-other-pk",
+      "description": "personal_pk を差し替えた(承認後に公開鍵をすり替える)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "cdbdd3bf223dfd5a0f3e982062f27e51085dee06d86dfcdb509c425666884e2a",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620acdbdd3bf223dfd5a0f3e982062f27e51085dee06d86dfcdb509c425666884e2a",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "ed990274df3fb266db46798c59a5965a901323a194876eb83b312c92c7966656e3b7a78b338d5e24c946593d3f3b51a1f23704e3e38c124a04bf877a769b7802",
+        "signature_b64": "7ZkCdN8/smbbRnmMWaWWWpATI6GUh264OzEskseWZlbjt6eLM41eJMlGWT0/O1Gh8jcE4+OMEkoEv4d6dpt4Ag==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-pk-bitflip",
+      "description": "personal_pk の 1 ビットだけを変えた。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b11754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab11754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "ed990274df3fb266db46798c59a5965a901323a194876eb83b312c92c7966656e3b7a78b338d5e24c946593d3f3b51a1f23704e3e38c124a04bf877a769b7802",
+        "signature_b64": "7ZkCdN8/smbbRnmMWaWWWpATI6GUh264OzEskseWZlbjt6eLM41eJMlGWT0/O1Gh8jcE4+OMEkoEv4d6dpt4Ag==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-sig-bitflip",
+      "description": "署名の 1 ビットだけを変えた",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "ec990274df3fb266db46798c59a5965a901323a194876eb83b312c92c7966656e3b7a78b338d5e24c946593d3f3b51a1f23704e3e38c124a04bf877a769b7802",
+        "signature_b64": "7JkCdN8/smbbRnmMWaWWWpATI6GUh264OzEskseWZlbjt6eLM41eJMlGWT0/O1Gh8jcE4+OMEkoEv4d6dpt4Ag==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-wrong-key",
+      "description": "管理者署名鍵ではない鍵(サーバーが作った鍵・一般メンバーの鍵)で署名した",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "f60798aa76f0edd04d8a004b762cff4cf578f3af28d525ce0cbd48a4e608bec99f6c46c45bc04bc9332e0147081c9e671835f0630aaf034102000ae1577e800f",
+        "signature_b64": "9geYqnbw7dBNigBLdiz/TPV4868o1SXODL1IpOYIvsmfbEbEW8BLyTMuAUcIHJ5nGDXwYwqvA0ECAArhV36ADw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-signed-as-restore",
+      "description": "管理者鍵で、接頭辞だけが違う署名対象(復元の宣言の接頭辞)に署名した値は承認としては検証に失敗する(署名の用途分離)",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "4f7a3e8cc66cf45b40bb58a98e1dcb2baa1d728c0aeacdc76b1359ab6abc7ffe26cb15b6a57d7f770243f61243e7221e747e3188e5aa310c681ce92bb40d6400",
+        "signature_b64": "T3o+jMZs9FtAu1ipjh3LK6odcowK6s3HaxNZq2q8f/4myxW2pX1/dwJD9hJD5yIedH4xiOWqMQxoHOkrtA1kAA==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-approve-signed-as-enroll",
+      "description": "管理者鍵で、接頭辞だけが違う署名対象(端末登録の接頭辞)に署名した値は承認としては検証に失敗する(署名の用途分離)",
+      "source": "protocol/openapi.yaml approveMember【仮定】/ shared/app の ApprovalMessage。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "c0197750-fa5a-4fa7-9a4a-ac1361178dab",
+        "personal_pk_hex": "b01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_seed_hex": "b23910513ac825697052bd3c624e8fe92ebb29adf85f8186ab139dd1b10313ed"
+      },
+      "expected": {
+        "message_hex": "474b582d415050524f56452d76310a63303139373735302d666135612d346661372d396134612d6163313336313137386461620ab01754cd356b788423b02c6286d2f8632bdfa598564abc2acbd0b79b1ac4d514",
+        "admin_sign_pk_hex": "26e3e933c48ae53f804d9b4bc91c06405626b2063432c7e581207fdcbfaff4e8",
+        "signature_hex": "e8424ff6cc30b7a1ed09edac6dffaf89985155ae47a644edd888a60ef237e80ca5da7ae4e68c65b76a2b26f20cb01edb8d05b6a8bf65da6fb8844de79f397a0d",
+        "signature_b64": "6EJP9swwt6HtCe2sbf+viZhRVa5HpkTt2IimDvI36Ayl2nrk5oxlt2orJvIMsB7bjQW2qL9l2m+4hE3nnzl6DQ==",
+        "signature_verifies": false
+      }
+    }
+  ]
+}

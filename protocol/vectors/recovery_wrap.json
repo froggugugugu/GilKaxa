@@ -1,0 +1,204 @@
+{
+  "format_version": 1,
+  "kind": "recovery_wrap",
+  "description": "復旧コード RC から K_rc_wrap / K_rc_auth を導き、SK を混ぜた K_rcsk_wrap で member.recovery_wrap を作る(個人秘密鍵。管理者は署名鍵の種も)。AD の取り違え・別の SK・RC だけの鍵で開けないことの負例つき。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `derive_and_wrap` は入力(RC・SK・accountId・種・ノンス)から期待値をすべて再計算できる。`open_with_ad` は復号に使う AD の種類(`recovery` = `GKX-RECOVERY-v1` ‖ accountId、`ewrap`、`admin_sign`)。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 A.2a, A.3",
+    "libsodium crypto_generichash / crypto_kdf_derive_from_key / crypto_aead_xchacha20poly1305_ietf"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "recovery-member",
+      "mode": "derive_and_wrap",
+      "description": "member: 個人秘密鍵 32B を K_rcsk_wrap(RC と SK から)で包む(72 バイト)",
+      "source": "ARCH 付録 A.2a / A.3(2026-11-28 改訂、Phase 4 の FR-009 復旧コード。2026-11-29 に SK を包みの鍵へ混ぜる改訂 = ADR-016)。導出式と AD は本ベクタで確定。計算はすべて libsodium",
+      "input": {
+        "recovery_code_hex": "b1c6f1087972f945936c5ceea35c3380",
+        "secret_key_hex": "66c4775ea97e0153356907f020fc61dc",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "personal_seed_hex": "11551ffaf745a620bf93a24e5b1c46b3810666efffcf9bce9f273347a5d71f2c",
+        "wrap_nonce_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0ab"
+      },
+      "expected": {
+        "rc_master_hex": "d79d77d3e9b1f4605047c90e316acb4910b017e233f38a91de3c4e9f4ea115f4",
+        "k_rc_wrap_hex": "229e1f39c9a7f623f953a9f7abce9deac4d803deb5599940d464dc8b210912fa",
+        "k_rcsk_wrap_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "k_rc_auth_seed_hex": "fa4427907c871f1af5e17eff79b540ac4af9fe840e635f78cbccff6e73e26ec4",
+        "recovery_auth_pk_hex": "f657b77061f24126dc23d0b8610cc3034841d920fe6275a409be43d6d895cb3b",
+        "personal_pk_hex": "39fdecb195340d5985d938eff3978295b6340c413c716c20eb65e5ad00b99275",
+        "plaintext_hex": "e1d649108d50f4bebb4b4d4a81274eb9a0cb20ec5a60e53ecacdb1981c969d15",
+        "ad_hex": "474b582d5245434f564552592d763135323031343437322d636630632d346233362d613731382d336162613632373866333530",
+        "recovery_wrap_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "recovery_wrap_b64": "sCTQjuB6ejGJx62OAIF6xMSrKOooLfCr0+irX60wqXeijBP+ROt/BnZsh7iROHsMANE0G7Ps9ikC2EmxkEVqnYoJvbdVrcCS",
+        "recovery_wrap_length": 72
+      }
+    },
+    {
+      "id": "recovery-admin",
+      "mode": "derive_and_wrap",
+      "description": "admin: 個人秘密鍵 32B に続けて管理者署名鍵の種 32B を包む(104 バイト)",
+      "source": "ARCH 付録 A.2a / A.3(2026-11-28 改訂、Phase 4 の FR-009 復旧コード。2026-11-29 に SK を包みの鍵へ混ぜる改訂 = ADR-016)。導出式と AD は本ベクタで確定。計算はすべて libsodium",
+      "input": {
+        "recovery_code_hex": "0a285c1d2c05d35a9b182a105e57b355",
+        "secret_key_hex": "de4051857b771ba4898774d1e2ad58a5",
+        "account_id": "6f811766-085d-4fd9-b471-7d3dded8978e",
+        "personal_seed_hex": "c6f9d4f7657fb0efb01579cf35a864c1eb0988a7f41cddb881f28f626322318d",
+        "admin_sign_seed_hex": "72c7508f86ebbca75f7b5abe53863bf0c9ea082c6a5a7be146cc4e2c9e83258d",
+        "wrap_nonce_hex": "b57c2f946cfaa8a4700cf16c26ec16ffc8cc3e6348f42a90"
+      },
+      "expected": {
+        "rc_master_hex": "bde5b4ecd2c806534787b1b573431b6ccff0346aed4444bf084c24b36a205640",
+        "k_rc_wrap_hex": "b68766e5361db85501b7e62dd38afcdbae1926161d50a5424697c41c47948afd",
+        "k_rcsk_wrap_hex": "5b49bae806ed3664d67bd9e39ba174ffac77bad8562fb5a1e52bcfd4df394434",
+        "k_rc_auth_seed_hex": "81dcbe0b753838929a9198b3ac31cea156ba199bcaa086388c3678ee79fa1fb5",
+        "recovery_auth_pk_hex": "f28a2c62bda23a5284f4bc7d5ac673c43024c5512ec39f45cfb21b2d0d1a89e7",
+        "personal_pk_hex": "cebe7c00880cbe81b9b072720f9f37e0d8a576cd91f417ae856af7afce59e71e",
+        "plaintext_hex": "0b71817b8975b7aeadfbd66509f669f52830b4fc354853add0a8dc27e044585872c7508f86ebbca75f7b5abe53863bf0c9ea082c6a5a7be146cc4e2c9e83258d",
+        "ad_hex": "474b582d5245434f564552592d763136663831313736362d303835642d346664392d623437312d376433646465643839373865",
+        "recovery_wrap_hex": "b57c2f946cfaa8a4700cf16c26ec16ffc8cc3e6348f42a901784b5c16ff35411241a96f81aae069695feb33bbce283063632d39e7ba27496e09fd2b7369612b3f8ea72f6f98b7a28ed372b43a519027a87fe2667f8e2caba68a12c3432e79c5cd5528e69b3b1b04c",
+        "recovery_wrap_b64": "tXwvlGz6qKRwDPFsJuwW/8jMPmNI9CqQF4S1wW/zVBEkGpb4Gq4GlpX+szu84oMGNjLTnnuidJbgn9K3NpYSs/jqcvb5i3oo7TcrQ6UZAnqH/iZn+OLKumihLDQy55xc1VKOabOxsEw=",
+        "recovery_wrap_length": 104
+      }
+    },
+    {
+      "id": "neg-recovery-opened-with-ewrap-ad",
+      "mode": "open_fails",
+      "description": "recovery_wrap を E_wrap の AD(GKX-EWRAP-v1)で開こうとすると失敗する(封筒の取り違え防止)",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "ewrap"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-opened-with-adminsign-ad",
+      "mode": "open_fails",
+      "description": "recovery_wrap を admin_sign_wrap の AD(GKX-ADMINSIGN-v1)で開こうとすると失敗する",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "admin_sign"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-ewrap-ad-envelope-opened-with-recovery-ad",
+      "mode": "open_fails",
+      "description": "同じ K_rcsk_wrap・ノンス・平文でも E_wrap の AD で包んだ封筒は recovery の AD では開けない",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf629045611654d2a13d4ec779a9254e8d6e4",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-other-account",
+      "mode": "open_fails",
+      "description": "別のアカウント ID の AD では開けない",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "f2864f27-8ba2-46b1-998d-42bc0ccdce8c",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-tampered",
+      "mode": "open_fails",
+      "description": "暗号文を 1 ビット反転すると開けない",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "7c948743ab2e5cdcec8bd386e528984881be7bf0cdc3665e1f1b9f88f892c95c",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a877a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-key-other-account",
+      "mode": "open_fails",
+      "description": "同じ RC・SK でも別のアカウント ID で導いた鍵では開けない(accountId による分離)",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "dda74821de598d2d6a988ad2601d73c46bac4d4b48c79eb17ae528fa000db465",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-wrong-rc",
+      "mode": "open_fails",
+      "description": "別の復旧コードから導いた鍵では開けない(入力ミス)",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "a95eee76c8f5a86343fb19ec8375ede87e60d2cc7c8368af75934a01f4f9e4b2",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-wrong-sk",
+      "mode": "open_fails",
+      "description": "正しい RC でも別のシークレットキー(別のキットの値)から導いた鍵では開けない(ADR-016)",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "4ce1f5df5b6fb60aaee2d1858d852f3deeb7191bff2edeb9e1ce497e9a152619",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-recovery-rc-only-key",
+      "mode": "open_fails",
+      "description": "SK を混ぜる前の K_rc_wrap(RC だけ)では開けない(RC だけの漏洩では開けない)",
+      "source": "ARCH 付録 A.2a / A.3。負例(AEAD の検証は失敗しなければならない)",
+      "input": {
+        "wrap_key_hex": "229e1f39c9a7f623f953a9f7abce9deac4d803deb5599940d464dc8b210912fa",
+        "envelope_hex": "b024d08ee07a7a3189c7ad8e00817ac4c4ab28ea282df0abd3e8ab5fad30a977a28c13fe44eb7f06766c87b891387b0c00d1341bb3ecf62902d849b190456a9d8a09bdb755adc092",
+        "account_id": "52014472-cf0c-4b36-a718-3aba6278f350",
+        "open_with_ad": "recovery"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

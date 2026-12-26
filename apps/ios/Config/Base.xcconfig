@@ -1,0 +1,5 @@
+// プロジェクト全体の共通設定(pbxproj のプロジェクト単位の Debug / Release がこれを読む)。
+// 署名の Team ID は手元だけの Local.xcconfig(Git 管理外)に置く。無ければ読み飛ばすので、CI(署名なしのシミュレータ)はそのまま通る。
+// Xcode の Signing & Capabilities で Team を選ぶと、ターゲットの設定に DEVELOPMENT_TEAM が書かれて pbxproj に入る。
+// その場合は Local.xcconfig に移し、pbxproj から消す(`make ios-check` が検出する)。
+#include? "Local.xcconfig"
