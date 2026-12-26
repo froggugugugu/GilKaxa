@@ -35,7 +35,9 @@ internal object DeviceRevokedMark {
     /** [deviceId] の端末に印が有るか。別の端末の ID の印は、前の登録の残りなので数えない。 */
     fun isSet(dataDirectory: String, deviceId: String): Boolean = try {
         val text = readAppFile(path(dataDirectory))
-        text != null && text.trim().let { it == deviceId || !gkx.domain.isCanonicalUuid(it) }
+        // 読めなかったとき(null)は、ファイルが在れば印として扱う: Apple の読み取りは、文字列として読めない中身(UTF-8 でない)や
+        // 読み取りの失敗を、例外でなく null で返す。「無い」と区別するために、在るかどうかを別に確かめる
+        if (text == null) exists(dataDirectory) else text.trim().let { it == deviceId || !gkx.domain.isCanonicalUuid(it) }
     } catch (t: Throwable) {
         true
     }
