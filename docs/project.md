@@ -9,7 +9,7 @@ GilKaxa は家族向けのパスワード保管庫。次の 5 つで構成する
 
 - **iOS アプリ** `apps/ios/`(SwiftUI。共通部を XCFramework `GkxApp` で呼ぶ)。自動入力拡張 `apps/ios/AutoFill/`(ターゲット `GilKaxaAutoFill`。本体に同梱。Face ID の後に候補の一覧と入力を出す。読み取り専用)。本体と拡張の両方に入るソースは `apps/ios/Shared/`。共有の保管庫の画面は `apps/ios/GilKaxa/Vaults/`(口は `VaultsGateway`)、家族リカバリーの画面は `apps/ios/GilKaxa/Recovery/`(口は `RecoveryWatchGateway` = 見張り・停止・取り消し、`RecoverySetupGateway` = 設定と承認、`RecoveryNewDeviceBackend` = 新しい端末)で、Mac と共用する。XCUITest は `make ios-uitest`(Loopback)と `make ios-uitest-server`(Docker の実 gilkaxad)
 - **Mac アプリ** ターゲット `GilKaxaMac`(iOS と同じ Xcode プロジェクト `apps/ios/GilKaxa.xcodeproj`。arm64・最小 macOS 14。Bundle ID は iOS と同じ。作りかけ。ADR-021〜023)。入口は iOS と同じ `GilKaxaApp` で、ソースは `apps/ios/GilKaxa/` と `apps/ios/Shared/` を iOS と共用する。Mac だけのソースは `apps/ios/Mac/`(3 ペインの画面 `ThreePaneView`、QR の読み取り、キットの印刷と PDF の保存)。テストは `apps/ios/Tests/`(iOS と共用)と `apps/ios/MacTests/`(Mac 固有)。導入の QR は画像か PDF のファイル(選ぶ・ドロップ)かカメラで読み、キットは印刷か保存のダイアログで PDF に保存する。ロックは `MacLockMonitor`(`apps/ios/GilKaxa/Security/`)が、画面のロック・スリープ・ユーザーの切り替え・無操作で行う(ウインドウが背面に回っただけではロックしない)。生体の呼び名は Touch ID(`BiometryWording`)。資格情報プロバイダ拡張はターゲット `GilKaxaMacAutoFill`(本体に同梱。ソースは iOS の拡張と同じ `apps/ios/AutoFill/` と `apps/ios/Shared/`、Info.plist とエンタイトルメントは `apps/ios/MacAutoFill/`。パスワード・パスキー・ワンタイムコード(macOS 15 以降)。保存の提案は無い。署名した版での動作は未確認 = S-8・H34)。Chrome 拡張の中継ヘルパーはターゲット `GilKaxaNativeHost`(`GilKaxa.app/Contents/Helpers/` に同梱。ソースは `apps/ios/NativeHost/` と、アプリと共用の `apps/ios/BridgeWire/`。通す拡張の ID はビルド設定 `GKX_CHROME_EXTENSION_ID` で、未定のあいだは空 = 誰も通さない)。Chrome へのホストの登録は設定(⌘,)の「Chrome の連携」(`apps/ios/Mac/ChromeSetup*.swift`。利用者が選んだ Chrome のフォルダにマニフェスト `app.gilkaxa.host.json` を書く・消す。ADR-025 (b))。アプリの受け口と承認パネルは `apps/ios/Mac/Bridge/`(署名した版での動作は未確認 = S-10・H35)
-- **Chrome 拡張** `apps/extensions/chrome/`(MV3。権限は `activeTab`・`scripting`・`nativeMessaging` だけ。Mac アプリとネイティブメッセージングで話す。ADR-024・025)
+- **Chrome 拡張** `apps/extensions/chrome/`(MV3。権限は `activeTab`・`scripting`・`nativeMessaging` だけ。Mac アプリとネイティブメッセージングで話す。ADR-023〜025。利用者向けの手順は `ops/mac-chrome.md`)
 
 契約は `protocol/`(OpenAPI と相互運用テストベクタ。拡張と Mac アプリのあいだの電文は `protocol/native-messaging/`)で結ぶ。
 
@@ -51,6 +51,7 @@ make ios-spike-s2        # 実機で Secure Enclave の包みと無効化(STEP=1
 make ios-spike-s4        # 実機に入っている Debug ビルドを S-4 の計測の用意で起動(IOS_DEVICE= COUNT=。手順は docs/spikes/S-4.md)
 make mac-build           # Mac アプリ(GilKaxaMac)を署名なしで作る(MAC_DEST 既定は platform=macOS,arch=arm64。MAC_DD = derivedData、MAC_SIGN = 署名を切る引数)
 make mac-test            # Mac アプリのテスト(XCODE_ARGS は ios-test と同じ。署名なし。エンタイトルメントが付かないので Keychain・App Group・Touch ID の実際の挙動は確かめられない)
+make mac-bridge-test     # 拡張からアプリまでの結合(拡張の service_worker.js を node で動かす → 実物の中継ヘルパー → テストのホストの受け口。モックの生体・合成のデータ。node が要る。tools/chrome-bridge-test/README.md)
 make ext-test            # Chrome 拡張のテスト(node --test。npm の依存なし)
 make ext-package         # ウェブストアへ上げる zip を apps/extensions/chrome/dist/ に作る(入れるファイルは scripts/package.sh の一覧)
 make ci-lock-gradle      # CI 用。ロックファイルの再生成(差分判定は CI の git diff)

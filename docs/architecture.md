@@ -15,8 +15,8 @@
 - ログは `ops.NewLogger`(JSON)で出す。許可リスト(`server/internal/ops/logging.go` の `logAllowedKeys`)に無い属性は値を `[REDACTED]` に伏せる。新しい属性は許可リストに足す。
 - **共通部**: 組み立ての入口は `shared/app/.../gkx/app/wiring`。`AppFactory` が起動(libsodium → ローカル DB → 導入済みの判定。失敗は `LaunchException`)を行い `AppRuntime` を返す。`AppRuntime` は `AppState`(`NotEnrolled` / `Locked` / `Unlocked` / `Closed`)を持ち、解錠すると `UnlockedVault`(アイテム・同期・管理系のユースケースの束)になる。Swift にはここだけを公開する。
 - **iOS**: `apps/ios/GilKaxa/App/GilKaxaApp.swift` から `DI/AppContainer.swift` が `AppFactory` を呼ぶ。
-- **Mac**(作りかけ): ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj`。ADR-021)。共通部は同じ `GkxApp` を macOS(arm64)向けに取り込む。入口は iOS と同じ `GilKaxaApp`。`GilKaxaMac` は `apps/ios/GilKaxa/` と `apps/ios/Shared/` を、`GilKaxaMacTests` は `apps/ios/Tests/` と `apps/ios/MacTests/` を取り込む。OS の差は `GilKaxa/Theme/PlatformCompat.swift` と、ファイル単位の `#if os(...)` に寄せる(pbxproj の除外で分けない)。Mac だけのソースは `apps/ios/Mac/`: 本体は 3 ペイン(`ThreePaneView`。左 = 区分、中央 = 一覧か管理、右 = 詳細。一覧・詳細・管理・同期の画面は iOS と同じものを並べるだけで、並べ方の決まりは純粋な関数 `ThreePane` に置く)、導入の QR の読み取り(`MacQRScannerView` / `QRFileReader`)、キットの印刷と PDF の保存(`MacKitExport.swift`)。ロックのきっかけは `GilKaxa/Security/MacLockMonitor.swift`(ADR-022 (d))。
-- **Chrome 拡張**: `apps/extensions/chrome/service_worker.js`(MV3)。Mac アプリとネイティブメッセージングで話し、保管庫の中身を持たない(ADR-024・025)。
+- **Mac**(作りかけ): ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj`。ADR-021)。共通部は同じ `GkxApp` を macOS(arm64)向けに取り込む。入口は iOS と同じ `GilKaxaApp`。`GilKaxaMac` は `apps/ios/GilKaxa/` と `apps/ios/Shared/` を、`GilKaxaMacTests` は `apps/ios/Tests/` と `apps/ios/MacTests/` を取り込む。OS の差は `GilKaxa/Theme/PlatformCompat.swift` と、ファイル単位の `#if os(...)` に寄せる(pbxproj の除外で分けない)。Mac だけのソースは `apps/ios/Mac/`: 本体は 3 ペイン(`ThreePaneView`。左 = 区分、中央 = 一覧か管理、右 = 詳細。一覧・詳細・管理・同期の画面は iOS と同じものを並べるだけで、並べ方の決まりは純粋な関数 `ThreePane` に置く)、導入の QR の読み取り(`MacQRScannerView` / `QRFileReader`)、キットの印刷と PDF の保存(`MacKitExport.swift`)。ロックのきっかけは `GilKaxa/Security/MacLockMonitor.swift`(ADR-022 (d))。本体には 2 つを同梱する: 資格情報プロバイダ拡張 `GilKaxaMacAutoFill`(`Contents/PlugIns/`。ソースは iOS の拡張と同じ `AutoFill/` と `Shared/`)と、Chrome 拡張の中継ヘルパー `GilKaxaNativeHost`(`Contents/Helpers/`。ソースは `NativeHost/` と `BridgeWire/` だけで、共通部と `Shared/` をリンクしない)。Chrome 拡張の受け口は `Mac/Bridge/`(ソケットの待ち受け `BridgeListener` → 形の検査 `BridgeMessages` → 承認 `BridgeCoordinator` / `BridgeApprovalModel` → パネル。保管庫は自動入力拡張と同じ口 `AutoFillBackend` で読み取り専用に開く)、ホストの登録は `Mac/ChromeSetup*.swift`(設定の「Chrome の連携」)。
+- **Chrome 拡張**: `apps/extensions/chrome/service_worker.js`(MV3)。Mac アプリとネイティブメッセージングで話し、保管庫の中身を持たない(ADR-023〜025)。経路は 拡張 → 中継ヘルパー(stdin / stdout)→ UNIX ドメインソケット → Mac アプリの受け口で、枠と上限は `protocol/native-messaging/README.md`。認可の判断は、アプリの承認パネル(生体と利用者の選択)だけに置く。
 
 ## ディレクトリ構成
 
@@ -43,11 +43,15 @@ shared/
 ├── platform/              # L0 端末鍵・OS 暗号・乱数・時計・HTTP・TLS 固定
 └── testvectors/           # テストベクタの読み込み
 apps/ios/                  # SwiftUI アプリ。画面は機能別(Onboarding / Unlock / Items / Vaults / Recovery / Sync / Admin / Security)。Tests/ と UITests/ を持つ
-├── Mac/                   # Mac だけのソース(3 ペイン・QR の読み取り・キットの印刷と PDF の保存)
+├── Mac/                   # Mac だけのソース(3 ペイン・QR の読み取り・キットの印刷と PDF の保存・Chrome の連携の設定)
+│   └── Bridge/            # Chrome 拡張の受け口と承認パネル
+├── MacAutoFill/           # Mac の資格情報プロバイダ拡張の Info.plist とエンタイトルメント(ソースは AutoFill/ と Shared/)
+├── NativeHost/            # Chrome 拡張の中継ヘルパー(main.swift だけ)
+├── BridgeWire/            # ヘルパーと受け口で共用する枠・上限・ソケットのパス・相手の署名の確認(共通部と Shared/ を使わない)
 ├── MacTests/              # Mac 固有のテスト(ターゲット GilKaxaMacTests。Tests/ も同じターゲットに入る)
 apps/extensions/chrome/    # Chrome 拡張(MV3)。test/ と scripts/package.sh
 protocol/                  # openapi.yaml、vectors/(契約の一次情報)、native-messaging/(拡張と Mac アプリの電文の契約)
-tools/                     # check-layers.sh、check-keychain.sh など
+tools/                     # check-layers.sh、check-keychain.sh など。chrome-bridge-test/ は拡張からアプリまでの結合の運転役(node)
 ```
 
 共通部の各モジュールは `src/commonMain`、`src/jvmMain`、`src/appleMain`(iOS と macOS で共用)に分かれる。`expect` / `actual` は `platform` と `crypto` にある。
@@ -96,7 +100,7 @@ tools/                     # check-layers.sh、check-keychain.sh など
 - **サーバー**: テストは対象パッケージと同じディレクトリに `*_test.go` として置く。ファジングは `*_fuzz_test.go`(`internal/auth`、`internal/api` など)。結合テストは `server/cmd/gilkaxad/integration_test.go` と `server/internal/api/*_test.go`(`httptest` と一時 SQLite)。
 - **共通部**: テストは各モジュールの `src/commonTest`、`src/jvmTest`、`src/appleTest`(iOS シミュレータと macOS で走る)に置く。iOS だけのテストは `src/iosTest`(`shared/app` の `KeychainDeviceKeyVaultTest` だけ)。プロトコルのベクタ検証は `shared/crypto/src/commonTest/kotlin/gkx/crypto/ProtocolVectorsTest.kt` と `shared/sync/src/commonTest/kotlin/gkx/sync/VersionSequenceVectorTest.kt`。
 - **iOS**: `apps/ios/Tests`(ViewModel と、共通部との橋渡し `*BridgeTests`)。共通部の `LoopbackServer`(DEBUG・テスト専用の模擬サーバー)で本物の `AppFactory` / `UnlockedVault` を通信なしで動かす。XCUITest(`apps/ios/UITests`)は `LoopbackUITests`(5 シナリオ。`make ios-test` にも含まれ約 8 分)と `RealServerUITests`(`make ios-uitest-server` だけで動く)。`make ios-test`。
-- **Mac**: `apps/ios/Tests`(iOS と共用)と `apps/ios/MacTests`(Mac 固有。`make mac-test`。署名なし。実物の Keychain を使うテストは Skip)。**Chrome 拡張**: `apps/extensions/chrome/test`(`make ext-test`)。
+- **Mac**: `apps/ios/Tests`(iOS と共用)と `apps/ios/MacTests`(Mac 固有。`make mac-test`。署名なし。実物の Keychain を使うテストは Skip)。**Chrome 拡張**: `apps/extensions/chrome/test`(`make ext-test`)。拡張からアプリまでの結合は `make mac-bridge-test`(`MacTests/ChromeBridgeIntegrationTests` が受け口を立て、`tools/chrome-bridge-test/run.mjs` が拡張の `service_worker.js` と実物のヘルパーを動かす。モックの生体・合成のデータ。node が無ければ `make mac-test` の中では Skip)。
 - **結合**: `make interop-test` と `make restore-interop-test` は Docker 上の実 `gilkaxad` に Kotlin のクライアントを通す(`shared/sync/src/jvmTest/.../interop/`)。
 - **テスト用の口**: 時計を進める口はビルドタグ `gkxtest` のファイル(`server/cmd/gilkaxad/testhooks_gkxtest.go`)にだけ書く。配布物に入らないことは `make server-check-testhooks` と `make server-image-smoke` が確かめる。
 - **CI**: `.github/workflows/ci.yml` の `server` / `shared-ios`(`make ios-check` と `make mac-test` を含む)/ `lockfiles`。

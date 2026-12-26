@@ -98,7 +98,7 @@ flowchart LR
 | コード品質      | `go vet`・`govulncheck`・`gosec` v2.30.0(`make server-vet`)。CI は `.github/workflows/ci.yml`(必須チェック: `server` / `shared-ios` / `lockfiles`。`shared-ios` は `make ios-check` と `make mac-test` も回す) |
 | 依存方向チェック | `tools/check-layers.sh`(UI から暗号への import)と Gradle の `checkLayers`(`build.gradle.kts`)。Keychain の指定は `tools/check-keychain.sh`(`make ios-check`) |
 | Git Hooks       | §9 を参照(M1 のリポジトリ側には未設定) |
-| テスト          | Go: `go test` と `go test -fuzz`(`make server-fuzz-all`)。結合: `make interop-test` / `make restore-interop-test`(Docker の実 gilkaxad)。iOS: `make ios-test`。Mac: `make mac-test`(署名なし)。Chrome 拡張: `make ext-test`(node --test)。KMP: `./gradlew allTests`(JVM・iOS シミュレータ・macOS)。ベクタ: `make vectors-check`。テスト用の口が配布物に無いこと: `make server-check-testhooks` |
+| テスト          | Go: `go test` と `go test -fuzz`(`make server-fuzz-all`)。結合: `make interop-test` / `make restore-interop-test`(Docker の実 gilkaxad)。iOS: `make ios-test`。Mac: `make mac-test`(署名なし)。Chrome 拡張: `make ext-test`(node --test)。拡張からアプリまでの結合: `make mac-bridge-test`(node と Xcode)。KMP: `./gradlew allTests`(JVM・iOS シミュレータ・macOS)。ベクタ: `make vectors-check`。テスト用の口が配布物に無いこと: `make server-check-testhooks` |
 
 ---
 
@@ -147,6 +147,7 @@ make ios-devices / ios-spike-s3 / ios-spike-s2   # 実機(H4)のスパイク S-3
 make mac-build                    # xcodebuild build(既定の宛先は platform=macOS,arch=arm64)
 make mac-test                     # xcodebuild test(署名なしではエンタイトルメントが付かない。Keychain・App Group・Touch ID の実際の挙動は確かめられない)
 make mac-test XCODE_ARGS=GKX_SKIP_GRADLE=1  # 既存の XCFramework を使い Gradle を回さない(ios-* / mac-* で共通。共通部の今の変更は入らない)
+make mac-bridge-test              # 拡張からアプリまでの結合(拡張の service_worker.js を node で動かす → 実物の中継ヘルパー → テストのホストの受け口。モックの生体・合成のデータ。node が要る)
 
 # Chrome 拡張(apps/extensions/chrome。node と zip だけ)
 make ext-test                     # node --test
