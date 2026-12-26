@@ -475,6 +475,7 @@ class ItemRepository(
 
     /**
      * ゴミ箱: 削除から [TRASH_RETENTION_SECONDS] 以内のアイテム(新しい削除が先頭)。期限は端末の時計で数える(表示の規則。
+     * 残り([TrashedItem.expiresAt] − 今)は 0 より大きく [TRASH_RETENTION_SECONDS] 以下。削除の時刻が端末の時計より先でも超えない。
      * 版の順序の判定には使わない)。同期のたびに読み直されるので、自動ロックの期限は延ばさない。
      */
     fun trash(vaultId: String? = null): List<TrashedItem> {
@@ -485,7 +486,8 @@ class ItemRepository(
             db.latestItems(v).map { it.itemId }.sorted().mapNotNull { id ->
                 val versions = effectiveVersions(v, id)
                 val tomb = versions.lastOrNull()?.takeIf { it.deleted } ?: return@mapNotNull null
-                val expires = tomb.createdAt + TRASH_RETENTION_SECONDS
+                // 削除の時刻はサーバーの時計で付くことがある。端末の時計より先でも、残りが保持の期間を超えないように抑える
+                val expires = minOf(tomb.createdAt, now) + TRASH_RETENTION_SECONDS
                 if (expires <= now) return@mapNotNull null
                 TrashedItem(v, id, lastContentBeforeDelete(versions), tomb.createdAt, tomb.authorMember, expires, isPending = tomb.seq == null)
             }

@@ -82,6 +82,25 @@ class TrashAndHistoryTest {
     }
 
     @Test
+    fun trashNeverShowsMoreThanThirtyDaysLeftWhenTheDeleteIsAheadOfTheDeviceClock() {
+        val (a, _) = pair()
+        val id = a.repo.create(login("v1"), SHARED)
+        a.repo.delete(SHARED, id)
+        a.sync()
+        val deletedAt = a.repo.trash().single().deletedAt
+        // 削除の時刻(サーバーの時計)が、この端末の時計より 21 日先
+        val behind = ManualClock((deletedAt - 21 * 24 * 60 * 60) * 1000)
+        val repo = ItemRepository(a.db, a.session, behind, a.keys)
+        val now = behind.nowEpochMillis() / 1000
+        val t = repo.trash().single()
+        assertEquals(deletedAt, t.deletedAt, "削除の時刻(保存値)は変えない")
+        assertEquals(now + ItemRepository.TRASH_RETENTION_SECONDS, t.expiresAt, "残りは 30 日まで")
+        // 端末の時計が削除の時刻に追いついた後は、削除の時刻から数える
+        behind.advanceBy(22 * day)
+        assertEquals(deletedAt + ItemRepository.TRASH_RETENTION_SECONDS, repo.trash().single().expiresAt)
+    }
+
+    @Test
     fun restoringAHistoryVersionWritesItAsTheNextVersion() {
         val (a, b) = pair()
         val id = a.repo.create(login("v1"), SHARED)
