@@ -379,6 +379,49 @@ class FamilyRecoveryInteropTest {
         assertEquals(RecoveryError.NotAvailableYet, go { n2.finish("新しいパスワード-2", "新しい端末") }.err())
     }
 
+    /**
+     * ADR-004 改訂 判断 8: 進行中の要求は、家族全員の端末の同期の応答(`recovery_pending`)に載る。端末はそれを読み、
+     * 止めた後・完了した後の同期では消える。
+     */
+    @Test
+    fun requestInProgressReachesEveryFamilyDeviceThroughSyncAndDisappearsAfterCancelAndCompletion() = world { w ->
+        val (a, b, c) = Triple(w.a, w.b, w.c)
+        val all = listOf(a, b, c)
+        for (d in all) assertTrue(d.engine.recoveryPending.isEmpty(), "始まる前は無い: ${d.name}")
+
+        // 1) 要求が始まる → 管理者(承認者でも本人でもない)・本人・承認者の同期に載る
+        val n1 = w.newDevice()
+        val first = w.configureAndApprove(n1)
+        for (d in all) {
+            assertIs<SyncStatus.Idle>(d.sync(), "同期: ${d.name}")
+            val p = d.engine.recoveryPending.single()
+            assertEquals(b.account.memberId, p.memberId, "だれの要求か: ${d.name}")
+            assertEquals(wait, p.availableAt - p.requestedAt, "待機は 48 時間")
+        }
+        // 止める → 次の同期で消える
+        go { b.watch.cancel(first) }.ok()
+        for (d in all) {
+            assertIs<SyncStatus.Idle>(d.sync())
+            assertTrue(d.engine.recoveryPending.isEmpty(), "止めた後は消える: ${d.name}")
+        }
+
+        // 2) もう 1 度始める → 待機が明けても、完了するまでは載り続ける。完了すると消える
+        val n2 = w.newDevice()
+        val ticket = n2.begin(a.connectQrFor(b.account.memberId)).ok()
+        go { c.setup.approve(ticket.recoveryQr) }.ok()
+        assertIs<SyncStatus.Idle>(a.sync())
+        val started = a.engine.recoveryPending.single()
+        w.advance(wait + 60)
+        assertIs<SyncStatus.Idle>(a.sync())
+        val ready = a.engine.recoveryPending.single()
+        assertEquals(Triple(b.account.memberId, started.requestedAt, started.availableAt), Triple(ready.memberId, ready.requestedAt, ready.availableAt))
+        go { n2.finish("新しいパスワード-5", "新しい端末") }.ok()
+        for (d in all) {
+            assertIs<SyncStatus.Idle>(d.sync())
+            assertTrue(d.engine.recoveryPending.isEmpty(), "完了した後は消える: ${d.name}")
+        }
+    }
+
     @Test
     fun substitutedMaterialIsRejectedByTheRosterCheckAndNothingIsCompleted() = world { w ->
         val (b, c) = w.b to w.c
