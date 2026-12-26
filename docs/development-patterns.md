@@ -83,6 +83,7 @@
 - サーバーの時計を進める結合(`make family-recovery-interop-test`)は、端末側の署名の時刻も同じだけ進める(進めないと端末署名が時刻のずれで拒まれる)。iOS の 48 時間の XCUITest は Loopback の `LoopbackServer.advanceClock` で行う(実サーバーの配布するバイナリには時計を進める口が無いので通らない)。
 - 30 日の削除(古い世代の版・ゴミ箱)の結合は、保存してある版を古くして起動し直すことで起こす(`DockerServer.restartWithAgedItemVersions`)。削除ジョブは起動の直後と 1 時間ごとにしか走らず、テスト用の時計は起動のたびに戻るので、時計を進めても起きない
 - 応答を書き換えるテストで公開鍵を文字列置換すると、同じ応答の名簿の中の同じ値まで変わる。JSON のキーごと置き換える。
+- Loopback(`LoopbackServer`)に固定の日付を置かない(その日付が過去になると、端末の時計で数える表示が合わなくなる)。版・メンバーの日時と招待の期限は実時刻(`itemClock`)。家族リカバリーの時計(`now`)は、作ったときの実時刻から始まり `advanceClock` でだけ進む(端末は応答の `now` との差で残り時間を出すので、進めた後に端末の時計とずれてよい)。
 - Loopback の同期は `members` を返す(`LoopbackServer`)。同期の応答にメンバーが居ない前提のテストは見直す。
 - 非暗号用の乱数は `NonCryptoRandomSource`(`shared/platform`)を使う。**暗号用途に使ってはいけない**。鍵・nonce・ソルトには `shared/crypto` の乱数を使う。
 
