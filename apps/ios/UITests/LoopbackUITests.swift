@@ -194,8 +194,9 @@ final class LoopbackUITests: XCTestCase {
         app.buttons["detail.move"].tapVisible(in: app)
         let destination = app.button(prefix: "move.to.", containing: "家族")
         destination.wait().tap()
-        app.alerts["「家族」へ移しますか?"].wait()
-        app.tapHittable(id: "move.cancel", orLabel: "キャンセル")
+        XCTAssertEqual(app.element("move.confirm.title").wait().label, "「家族」へ移しますか?")
+        XCTAssertTrue(app.element("move.confirm.audience").wait().label.contains("あなただけの保管庫"), "見える人の案内が出る")
+        app.buttons["move.cancel"].tap()
         XCTAssertTrue(destination.exists, "取り消すと、移す先を選ぶ画面に戻る")
         app.navigationBars.buttons["キャンセル"].wait().tap()
         app.element("detail.vault").wait().waitForLabel("==", "保管庫: 個人")
@@ -203,8 +204,8 @@ final class LoopbackUITests: XCTestCase {
         // 承認すると移り、一覧に共有の印が付く
         app.buttons["detail.move"].tapVisible(in: app)
         destination.wait().tap()
-        app.alerts["「家族」へ移しますか?"].wait()
-        app.tapHittable(id: "move.confirm", orLabel: "移す")
+        app.element("move.confirm.title").wait()
+        app.buttons["move.confirm"].tapVisible(in: app)
         items.list.wait()
         items.row(named: "銀行").wait()
         XCTAssertEqual(app.count(prefix: "items.row."), 1, "移したあとも 1 件(元は削除、移動先に 1 件)")
@@ -434,6 +435,39 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertEqual(secondReview, "1:子の銀行", "本人の端末の一覧には自分の個人保管庫のログインだけが出る")
     }
 
+    /// 家族の削除(FR-022): 管理者には削除のボタンが出ず、子は名前を出した確認の後にだけ削除され、「削除済み」になる。
+    func testAdminRemovesAFamilyMemberAfterConfirmingTheName() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let panel = LoopbackPanel(app: app)
+        items.list.wait()
+        var secondId = ""
+        panel.with { secondId = $0.enrollSecondDevice() }
+        XCTAssertFalse(secondId.isEmpty)
+        let admin = items.openAdmin()
+        admin.approvePending(named: "子")
+
+        // 家族の節: 削除のボタンは 1 つだけ(子)。管理者(自分)には出ない
+        // (確認の中のボタンにも同じ識別子が付くので、文言でも絞る)
+        let removeButtons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "admin.family.remove.", "家族から削除"))
+        let remove = removeButtons.firstMatch
+        remove.tapVisible(in: app)
+        XCTAssertEqual(removeButtons.count, 1)
+        // 確認には相手の名前が出る。キャンセルでは削除しない
+        app.element(containing: "「子」を家族から削除しますか?").wait(UIWait.normal, "名前を出した確認")
+        app.element(containing: "取り消せません").wait()
+        app.tapHittable(id: "admin.family.remove.confirm", orLabel: "「子」を削除")
+
+        app.element("admin.family.removed").wait(UIWait.slow, "削除の結果が出る")
+        remove.waitForDisappearance(UIWait.slow)
+        app.element(containing: "家族から削除済み").wait(UIWait.slow, "一覧で「削除済み」になる")
+
+        // 削除された人の端末は同期できない
+        var secondSync = ""
+        panel.with { secondSync = $0.syncSecondDevice() }
+        XCTAssertNotEqual(secondSync, "同期済み", "削除された人の端末は同期できない: \(secondSync)")
+    }
+
     // MARK: 家族リカバリー(T129)
 
     /// 承認者にサーバーの管理者を選ぶと注意が出る(選べる)。別の端末が始めた復旧は、本人の端末の知らせから止められ、48 時間が過ぎても完了できない。
@@ -564,6 +598,44 @@ final class LoopbackUITests: XCTestCase {
     // MARK: ゴミ箱(FR-025)
 
     /// 削除したアイテムはゴミ箱に出て、戻すと一覧に戻る。
+    /// 取り消せる完了が 1 件だけのとき、取り消した後に「復旧を取り消しました」が出る(帯ごと画面が消えない)。見本の口で確かめる。
+    func testUndoingTheOnlyRecoveryShowsTheDoneScreen() {
+        let app = AppLauncher.launch(.loopback, extra: ["-gkxDemoItems", "1", "-gkxPhase", "unlocked", "-gkxDemoRecovery", "undoOne"])
+        app.buttons["recovery.undo.open"].wait(UIWait.slow).tap()
+        app.secureTextFields["recovery.undo.password"].replaceText("old-password-for-demo", in: app)
+        app.buttons["recovery.undo.submit"].tapVisible(in: app)
+        app.element("recovery.undo.done").wait(UIWait.slow)
+        app.buttons["recovery.undo.close"].tap()
+        app.element("recovery.undo").waitForDisappearance(UIWait.slow)
+    }
+
+    /// 履歴の版を選んで戻す(T132): 前の版を「新しい版として保存」すると、内容が戻り、履歴は 1 版増える。
+    func testRestoringAnOlderVersionFromTheHistorySavesItAsANewVersion() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let edit = items.add()
+        edit.fillLogin(name: "銀行", username: "hanako", password: "first-pw", url: "https://bank.example")
+        edit.save()
+        let detail = items.open(named: "銀行")
+        let editing = detail.edit()
+        editing.setPassword("second-pw")
+        editing.save()
+        detail.password.wait()
+        detail.toggleReveal()
+        detail.password.waitForLabel("==", "second-pw")
+
+        app.buttons["detail.history"].tapVisible(in: app)
+        app.element("history.row.2").wait(UIWait.normal, "編集の版が履歴に出る")
+        XCTAssertFalse(app.buttons["history.restore.2"].exists, "いまの版には、戻すボタンを出さない")
+        app.buttons["history.restore.1"].tapVisible(in: app)
+        app.tapHittable(id: "history.restore.confirm", orLabel: "保存")
+        app.element("history.row.3").wait(UIWait.slow, "戻した内容が新しい版として残る")
+        app.navigationBars["履歴"].buttons["閉じる"].tap()
+        app.element("history.row.1").waitForDisappearance()
+        detail.password.waitForLabel("==", "first-pw")
+        XCTAssertEqual(detail.historyVersionCount(), 3, "前の版も、戻す前の版も残る")
+    }
+
     func testDeletedItemGoesToTheTrashAndCanBeRestored() {
         onboardAsAdmin()
         let items = ItemsScreen(app: app)
@@ -727,5 +799,58 @@ final class LoopbackUITests: XCTestCase {
         reminder.wait(UIWait.slow, "承認者を選べるようになったら入口が出る")
         reminder.tap()
         app.element("recovery.current.none").wait(UIWait.slow)
+    }
+
+    /// 承認済みで導入を終える(T138): 案内の次の段は「承認者を選ぶ」→ 選んで戻ると承認者は設定済みになり、次の段は自動入力へ進む。
+    func testSetupGuideLetsAnApprovedMemberChooseAnApproverThenMovesOnToAutoFill() {
+        app.terminate()
+        app = AppLauncher.launch(.loopback, setupGuide: true)
+        let panel = LoopbackPanel(app: app)
+        var invite = ""
+        panel.with {
+            $0.family("father", until: "father")
+            invite = $0.familyText("invite", prefix: "gkx://invite?")
+        }
+        let onboarding = OnboardingScreen(app: app)
+        onboarding.waitForInviteStep()
+        onboarding.useInvite(invite)
+        onboarding.submitPassword(password, displayName: "子", deviceName: "子の iPhone")
+        let kit = onboarding.readKit()
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        // 導入を終える前に、父が承認しておく
+        panel.with { $0.family("approveMember", until: "approved") }
+        onboarding.finish()
+
+        // 次の段は「承認者を選ぶ」(目立つボタン)。自動入力の段も並んでいる
+        // LabeledContent は、題と値を label か value のどちらかに出す(両方を見る)
+        func approverStatus(_ text: String) -> Bool {
+            let found = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier == %@ AND (label CONTAINS %@ OR value CONTAINS %@)", "setup.approver.status", text, text)
+            ).firstMatch
+            return found.waitForExistence(timeout: UIWait.slow)
+        }
+        XCTAssertTrue(approverStatus("未設定"), "導入の直後に案内が出る")
+        XCTAssertTrue(app.buttons["setup.autofill.open"].exists)
+        app.buttons["setup.approver.choose"].wait(UIWait.slow).tap()
+
+        // 父を選ぶ(サーバーの管理者なので注意が出るが、選べる)
+        app.element("recovery.current.none").wait(UIWait.slow)
+        app.buttons["父(サーバーの管理者)"].tapVisible(in: app)
+        app.secureTextFields["recovery.password"].replaceText(password, in: app)
+        app.buttons["recovery.submit"].tapVisible(in: app)
+        app.element("recovery.current.approver").wait(UIWait.slow)
+        // 戻るボタンは、案内のシートの中のナビゲーションバーのもの(後ろの一覧のバーではない)
+        app.navigationBars["家族リカバリー"].buttons.element(boundBy: 0).tap()
+
+        // 案内に戻ると、承認者は設定済み。残りは自動入力の段
+        XCTAssertTrue(approverStatus("設定済み"), "承認者が設定済みになる")
+        XCTAssertFalse(app.buttons["setup.approver.choose"].exists)
+        XCTAssertTrue(app.buttons["setup.autofill.open"].wait().exists, "次は自動入力の段")
+        XCTAssertFalse(app.element("setup.done").exists)
+        app.buttons["setup.close"].tap()
+        ItemsScreen(app: app).list.wait()
+        XCTAssertFalse(app.buttons["items.approverReminder"].exists, "承認者を決めたら、一覧の入口は出さない")
     }
 }
