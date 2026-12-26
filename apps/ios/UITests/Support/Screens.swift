@@ -348,6 +348,22 @@ struct LoopbackPanel {
         return staged
     }
 
+    /// 家族リカバリーの相手役の操作を押し、段階の印が [status] で始まるまで待つ。印を返す。
+    @discardableResult
+    func family(_ button: String, until status: String) -> String {
+        scrollIntoView(app.buttons["debug.loopback.family.\(button)"]).tapVisible(in: app)
+        let text = app.staticTexts["debug.loopback.family.status"]
+        text.waitForLabel("BEGINSWITH", "family=\(status)", timeout: UIWait.slow)
+        return text.label.replacingOccurrences(of: "family=", with: "")
+    }
+
+    /// 家族リカバリーの相手役が出した文字列(招待・接続 QR)。
+    func familyText(_ id: String, prefix: String) -> String {
+        let text = scrollIntoView(app.staticTexts["debug.loopback.family.\(id)"])
+        text.waitForLabel("BEGINSWITH", prefix)
+        return text.label
+    }
+
     /// パネルを開いて操作し、閉じる。
     func with(_ body: (LoopbackPanel) -> Void) {
         open()

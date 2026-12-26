@@ -185,6 +185,122 @@ final class LoopbackHarness: ObservableObject {
         let list = vault.passwordChangeReview()
         secondReview = "\(list.count):" + list.map(\.name).joined(separator: ",")
     }
+
+    // MARK: 家族リカバリー(T129。相手の端末 = 父・子・新しい端末を、同じ模擬サーバーの上にプロセス内で作る)
+
+    /// 主の端末の本人(パネルを開いたときに解錠中なら控える。ロック中に復旧を始めるシナリオ用)。
+    var lastMainMemberId: String?
+
+    /// 段階の印(`none` / `father` / `approved` / `requested` / `finish=<結果>` / `staged` / `approvedPending` / `advanced` / `error:<理由>`)。
+    @Published private(set) var familyStatus = "none"
+    /// 父(管理者)が出した招待(名簿を検証できる本物の招待。`server.issueInvite` の member 招待では共有も家族リカバリーも使えない)。
+    @Published private(set) var familyInvite = ""
+    /// 子の新しい端末に読ませる接続 QR。
+    @Published private(set) var familyConnectQr = ""
+
+    private static let familyPassword = "family recovery password 1"
+    private var fatherRuntime: AppRuntime?
+    private var father: UnlockedVault?
+    private var child: UnlockedVault?
+    private var otherRuntime: AppRuntime?
+    private var otherNewDevice: LiveRecoveryNewDeviceBackend?
+
+    private func enroll(invite: String, name: String, label: String) async -> (AppRuntime, UnlockedVault)? {
+        guard let runtime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory(label), loopback: server).launch(),
+              let setup = (runtime.currentState as? AppStateNotEnrolled)?.setup else { return nil }
+        let backend = LiveOnboardingBackend(setup: setup)
+        guard await backend.scanInvite(invite) == nil,
+              await backend.submitPassword(displayName: name, deviceName: "\(name)の iPhone", masterPassword: Self.familyPassword) == nil,
+              case .savingKit(let progress) = backend.step else { return nil }
+        backend.markKitSaved(.other)
+        backend.confirmKit(secretKey: progress.kit.secretKey, recoveryCode: progress.kit.recoveryCode)
+        _ = await backend.finish()
+        guard let vault = (runtime.currentState as? AppStateUnlocked)?.vault else { return nil }
+        return (runtime, vault)
+    }
+
+    private func adminGateway() -> KotlinAdminGateway? { KotlinAdminGateway.make(from: fatherRuntime?.currentState) }
+
+    /// 父(管理者)の端末を作り、メンバーの招待を出す。この端末(主)は、その招待で導入する。
+    func createFather() async {
+        guard father == nil else { return }
+        familyStatus = "working"
+        guard let (runtime, vault) = await enroll(invite: server.issueInvite(role: "admin"), name: "父", label: "father") else { familyStatus = "error:father"; return }
+        fatherRuntime = runtime
+        father = vault
+        _ = try? await vault.syncNow()
+        guard let invite = try? await adminGateway()?.inviteMember().get() else { familyStatus = "error:invite"; return }
+        familyInvite = invite.qr
+        familyStatus = "father"
+    }
+
+    /// 父が、承認待ちのメンバーを全員承認する(指紋の読み合わせは省く)。`main` は主の端末(承認を受け取るために同期する)。
+    func fatherApprovesPending(main: UnlockedVault?) async {
+        familyStatus = "working"
+        guard let admin = adminGateway(), let pending = try? await admin.pendingMembers().get(), !pending.isEmpty else { familyStatus = "error:pending"; return }
+        for p in pending {
+            if case .failure(let f) = await admin.approve(memberId: p.id, confirmedFingerprint: p.fingerprintText) { familyStatus = "error:approve \(f)"; return }
+        }
+        _ = try? await father?.syncNow()
+        _ = try? await main?.syncNow()
+        familyStatus = "approved"
+    }
+
+    /// 別の新しい端末が、メンバー [memberId](主の端末の本人)の復旧を始め、父が承認する(48 時間の待機が始まる)。
+    func startRecovery(ofMember memberId: String?) async {
+        familyStatus = "working"
+        guard let father, let memberId, let qr = father.connectQrForMember(memberId: memberId) else { familyStatus = "error:connectQr"; return }
+        guard let runtime = try? AppFactory(dataDirectory: DebugLaunch.newDataDirectory("recovering"), loopback: server).launch(),
+              let setup = (runtime.currentState as? AppStateNotEnrolled)?.setup else { familyStatus = "error:newDevice"; return }
+        let backend = LiveRecoveryNewDeviceBackend(setup: setup)
+        guard case .success(let ticket) = backend.begin(connectQr: qr) else { familyStatus = "error:begin"; return }
+        if let f = await KotlinRecoverySetupGateway(vault: father).approve(recoveryQr: ticket.recoveryQr) { familyStatus = "error:approve \(f)"; return }
+        otherRuntime = runtime
+        otherNewDevice = backend
+        familyStatus = "requested"
+    }
+
+    /// 模擬サーバーの時計を 48 時間進め、別の新しい端末で完了を試す(止めてあれば完了できない)。
+    func finishOtherAfter48Hours() async {
+        guard let backend = otherNewDevice else { familyStatus = "error:noNewDevice"; return }
+        familyStatus = "working"
+        server.advanceClock(seconds: 172_801)
+        switch await backend.finish(newPassword: "taken over password 1", deviceName: "別の端末") {
+        case .success: familyStatus = "finish=ok"
+        case .failure(let f): familyStatus = "finish=\(f)"
+        }
+    }
+
+    /// 父(管理者)と子(メンバー)の家を作り、子が父を承認者に選ぶ。子の新しい端末に読ませる接続 QR を出す。
+    func stageFamily() async {
+        await createFather()
+        guard let father, !familyInvite.isEmpty else { return }
+        familyStatus = "working"
+        guard let (_, vault) = await enroll(invite: familyInvite, name: "子", label: "child") else { familyStatus = "error:child"; return }
+        child = vault
+        await fatherApprovesPending(main: vault)
+        guard familyStatus == "approved" else { return }
+        familyStatus = "working"
+        if case .failure(let f) = await KotlinRecoverySetupGateway(vault: vault).setApprover(memberId: father.memberId, secretKey: "", masterPassword: Self.familyPassword) {
+            familyStatus = "error:configure \(f)"; return
+        }
+        guard let qr = father.connectQrForMember(memberId: vault.memberId) else { familyStatus = "error:connectQr"; return }
+        familyConnectQr = qr
+        familyStatus = "staged"
+    }
+
+    /// 父が、主の端末(未導入)が始めた復旧を承認する。
+    func fatherApprovesRecovery(startedBy runtime: AppRuntime?) async {
+        familyStatus = "working"
+        guard let father, let qr = (runtime?.currentState as? AppStateNotEnrolled)?.setup.pendingFamilyRecovery()?.recoveryQr else { familyStatus = "error:noPending"; return }
+        if let f = await KotlinRecoverySetupGateway(vault: father).approve(recoveryQr: qr) { familyStatus = "error:approve \(f)"; return }
+        familyStatus = "approvedPending"
+    }
+
+    func advance48Hours() {
+        server.advanceClock(seconds: 172_801)
+        familyStatus = "advanced"
+    }
 }
 
 /// 操作パネルを開くボタン(画面の左下)。`-gkxLoopback 1` のときだけ出す。
@@ -235,6 +351,10 @@ private struct LoopbackDebugPanel: View {
     @EnvironmentObject private var container: AppContainer
     @Environment(\.dismiss) private var dismiss
 
+    private var mainVault: UnlockedVault? { (container.app?.runtime?.currentState as? AppStateUnlocked)?.vault }
+    /// ロック中の主の端末の本人(ロックの前に控えたもの)。
+    private var lockedMemberId: String? { harness.lastMainMemberId }
+
     var body: some View {
         NavigationStack {
             List {
@@ -283,6 +403,35 @@ private struct LoopbackDebugPanel: View {
                     .accessibilityIdentifier("debug.loopback.stagePasskey")
                     Text("stagedPasskey=\(harness.stagedPasskey)").accessibilityIdentifier("debug.loopback.stagedPasskey")
                 }
+                Section("家族リカバリー(相手の端末の代わり)") {
+                    Text("family=\(harness.familyStatus)").accessibilityIdentifier("debug.loopback.family.status")
+                    Button("父(管理者)を作り、招待を出す") { Task { await harness.createFather() } }
+                        .accessibilityIdentifier("debug.loopback.family.father")
+                    Text(harness.familyInvite.isEmpty ? "(未発行)" : harness.familyInvite)
+                        .font(.caption.monospaced()).lineLimit(2)
+                        .accessibilityIdentifier("debug.loopback.family.invite")
+                    Button("父が、承認待ちのメンバーを承認する") {
+                        Task { await harness.fatherApprovesPending(main: mainVault); container.refreshRecoveryWatch() }
+                    }
+                    .accessibilityIdentifier("debug.loopback.family.approveMember")
+                    Button("別の端末がこの人の復旧を始め、父が承認する") {
+                        Task { await harness.startRecovery(ofMember: mainVault?.memberId ?? lockedMemberId); container.refreshRecoveryWatch() }
+                    }
+                    .accessibilityIdentifier("debug.loopback.family.recoverMain")
+                    Button("48 時間進めて、別の端末で完了を試す") {
+                        Task { await harness.finishOtherAfter48Hours(); container.refreshRecoveryWatch() }
+                    }
+                    .accessibilityIdentifier("debug.loopback.family.finishOther")
+                    Button("父と子の家を作り、子が父を承認者にする") { Task { await harness.stageFamily() } }
+                        .accessibilityIdentifier("debug.loopback.family.stage")
+                    Text(harness.familyConnectQr.isEmpty ? "(接続 QR なし)" : harness.familyConnectQr)
+                        .font(.caption.monospaced()).lineLimit(2)
+                        .accessibilityIdentifier("debug.loopback.family.connectQr")
+                    Button("父が、この端末の始めた復旧を承認する") { Task { await harness.fatherApprovesRecovery(startedBy: container.app?.runtime) } }
+                        .accessibilityIdentifier("debug.loopback.family.approvePending")
+                    Button("時計を 48 時間進める") { harness.advance48Hours() }
+                        .accessibilityIdentifier("debug.loopback.family.advance")
+                }
             }
             .navigationTitle("Loopback(DEBUG)")
             .navigationBarTitleDisplayMode(.inline)
@@ -291,7 +440,10 @@ private struct LoopbackDebugPanel: View {
                     Button("閉じる") { dismiss() }.accessibilityIdentifier("debug.loopback.close")
                 }
             }
-            .onAppear { harness.refresh() }
+            .onAppear {
+                harness.refresh()
+                if let id = mainVault?.memberId { harness.lastMainMemberId = id }
+            }
         }
     }
 }

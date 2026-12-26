@@ -89,6 +89,26 @@ final class AppContainer: ObservableObject, SessionLocker {
     private var identityWatch: Watch?
     /// 接続の復帰を Kotlin の自動同期に知らせる(`AppRuntime.onNetworkAvailable`)。
     private var network: NetworkMonitor?
+    /// 家族リカバリーの見張り(FR-023)。起動時・前面への復帰・状態の変化で読む。ロック中・端末の無効化の後も読み続ける。
+    private(set) lazy var recoveryWatch = RecoveryWatchModel(gateway: { [weak self] in self?.recoveryWatchGateway() })
+
+    private func recoveryWatchGateway() -> RecoveryWatchGateway? {
+        #if DEBUG
+        if ItemsBackend.demoEnabled { return RecoveryBackend.demoWatch }
+        #endif
+        guard let runtime = app?.runtime, !(runtime.currentState is AppStateNotEnrolled) else { return nil }
+        return KotlinRecoveryWatchGateway(runtime: runtime)
+    }
+
+    /// 家族リカバリーの状態を読み直す(失敗しても画面は止めない)。
+    func refreshRecoveryWatch() {
+        Task { await recoveryWatch.refresh() }
+    }
+
+    /// 家族リカバリーで復旧した直後: 新しいキットの保存の画面を出す(保存を確認するまで覆う)。
+    func showRecoveredKit(_ kit: KitSaveDriver) {
+        recoveryWatch.recoveredKit = RecoveredKitBackend(driver: kit) { [weak self] in self?.recoveryWatch.recoveredKit = nil }
+    }
 
     init(factory: StageFactory = .live, router: AppRouter? = nil, identities: CredentialIdentitySync? = nil) {
         self.router = router ?? AppRouter()
@@ -132,6 +152,7 @@ final class AppContainer: ObservableObject, SessionLocker {
             MainActor.assumeIsolated {
                 self?.router.apply(state)
                 self?.syncCredentialIdentities(for: state)
+                self?.refreshRecoveryWatch()
             }
         }
     }
@@ -170,7 +191,7 @@ final class AppContainer: ObservableObject, SessionLocker {
         switch phase {
         case .background: autoLock.didEnterBackground()
         case .active:
-            if !autoLock.didBecomeActive() { didComeToForeground() }
+            if !autoLock.didBecomeActive() { didComeToForeground() } else { refreshRecoveryWatch() } // ロックしたときも見張りは読む
         default: break
         }
     }
@@ -179,6 +200,7 @@ final class AppContainer: ObservableObject, SessionLocker {
     func didComeToForeground() {
         applyAutoLockSetting()
         app?.runtime?.onForeground()
+        refreshRecoveryWatch()
     }
 
     #if os(macOS)

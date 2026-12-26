@@ -166,6 +166,53 @@ final class LoopbackUITests: XCTestCase {
         XCTAssertTrue(items.row(named: "Wi-Fi").exists)
     }
 
+    // MARK: 3a. 共有の保管庫へ移すときの確認(T123。FR-021)
+
+    func testMovingToASharedVaultAsksFirstAndCancelKeepsItPersonal() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let edit = items.add()
+        edit.fillLogin(name: "銀行", username: "hanako", password: "s3cret", url: "https://bank.example")
+        edit.save()
+        items.row(named: "銀行").wait()
+
+        // 共有の保管庫を作る(一覧の「保管庫」のメニュー → 保管庫を管理 → 作成)
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["保管庫を管理"].wait().tap()
+        app.buttons["vaults.create"].wait().tap()
+        app.textFields["vaults.create.name"].wait().tap()
+        app.typeText("家族")
+        app.buttons["vaults.create.confirm"].waitForEnabled()
+        app.buttons["vaults.create.confirm"].tap()
+        app.button(prefix: "vaults.row.", containing: "家族").wait(UIWait.slow, "共有の保管庫が一覧に出る")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 新しいアイテムは個人にある。移す前に確認が出て、取り消すと移らない
+        _ = items.open(named: "銀行")
+        let vaultRow = app.element("detail.vault").wait()
+        vaultRow.waitForLabel("==", "保管庫: 個人")
+        app.buttons["detail.move"].tapVisible(in: app)
+        let destination = app.button(prefix: "move.to.", containing: "家族")
+        destination.wait().tap()
+        app.alerts["「家族」へ移しますか?"].wait()
+        app.tapHittable(id: "move.cancel", orLabel: "キャンセル")
+        XCTAssertTrue(destination.exists, "取り消すと、移す先を選ぶ画面に戻る")
+        app.navigationBars.buttons["キャンセル"].wait().tap()
+        app.element("detail.vault").wait().waitForLabel("==", "保管庫: 個人")
+
+        // 承認すると移り、一覧に共有の印が付く
+        app.buttons["detail.move"].tapVisible(in: app)
+        destination.wait().tap()
+        app.alerts["「家族」へ移しますか?"].wait()
+        app.tapHittable(id: "move.confirm", orLabel: "移す")
+        items.list.wait()
+        items.row(named: "銀行").wait()
+        XCTAssertEqual(app.count(prefix: "items.row."), 1, "移したあとも 1 件(元は削除、移動先に 1 件)")
+        XCTAssertEqual(app.count(prefix: "items.badge.shared."), 1)
+        _ = items.open(named: "銀行")
+        app.element("detail.vault").wait().waitForLabel("==", "保管庫: 家族")
+    }
+
     // MARK: 3b. ワンタイムコードとカード(T114)
 
     func testTotpCodeAndCreditCardCreateEditDelete() {
@@ -385,5 +432,103 @@ final class LoopbackUITests: XCTestCase {
         var secondReview = ""
         panel.with { secondReview = $0.secondDeviceReview() }
         XCTAssertEqual(secondReview, "1:子の銀行", "本人の端末の一覧には自分の個人保管庫のログインだけが出る")
+    }
+
+    // MARK: 家族リカバリー(T129)
+
+    /// 承認者にサーバーの管理者を選ぶと注意が出る(選べる)。別の端末が始めた復旧は、本人の端末の知らせから止められ、48 時間が過ぎても完了できない。
+    func testChoosingTheServerAdminAsApproverWarnsAndTheMemberCanStopARecovery() {
+        let panel = LoopbackPanel(app: app)
+        var invite = ""
+        panel.with {
+            $0.family("father", until: "father")
+            invite = $0.familyText("invite", prefix: "gkx://invite?")
+        }
+        // 父(管理者)の本物の招待で、この端末を「子」として導入する
+        let onboarding = OnboardingScreen(app: app)
+        onboarding.waitForInviteStep()
+        onboarding.useInvite(invite)
+        onboarding.submitPassword(password, displayName: "子", deviceName: "子の iPhone")
+        let kit = onboarding.readKit()
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        onboarding.finish()
+        panel.with { $0.family("approveMember", until: "approved") }
+
+        // 設定: 選べるのは父(サーバーの管理者)。選ぶと「異なる人にしてください」が出るが、設定はできる
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["items.menu.familyRecovery"].wait().tap()
+        app.element("recovery.current.none").wait(UIWait.slow)
+        app.buttons["父(サーバーの管理者)"].tapVisible(in: app)
+        XCTAssertTrue(app.element("recovery.adminWarning").wait().label.contains("異なる人にしてください"))
+        app.secureTextFields["recovery.password"].replaceText(password, in: app)
+        app.buttons["recovery.submit"].tapVisible(in: app)
+        app.element("recovery.current.approver").wait(UIWait.slow)
+        XCTAssertTrue(app.element("recovery.current.adminWarning").wait().label.contains("異なる人にしてください"))
+
+        // 別の端末がこの人の復旧を始め、父が承認する → どの画面でも上に知らせが出て、止められる
+        panel.with { $0.family("recoverMain", until: "requested") }
+        let alert = app.element("recovery.alert").wait(UIWait.slow)
+        XCTAssertTrue(alert.label.contains("あと 4"), "残り時間: \(alert.label)")
+        XCTAssertTrue(alert.label.contains("承認者: 父"), alert.label)
+        app.buttons["recovery.alert.stop"].tap()
+        app.tapHittable(id: "recovery.alert.stop.confirm", orLabel: "止める")
+        alert.waitForDisappearance(UIWait.slow)
+
+        // 止めた復旧は、48 時間が過ぎても完了できない
+        var result = ""
+        panel.with { result = $0.family("finishOther", until: "finish=") }
+        XCTAssertEqual(result, "finish=notAvailableYet")
+    }
+
+    /// 新しい端末: 接続 QR → 復旧の QR と照合の語 → 承認から 48 時間は完了できない → 過ぎたら新しいパスワードで完了し、新しいキットを保存するまで進めない。
+    func testFamilyRecoveryOnANewDeviceWaits48HoursThenSavesANewKit() {
+        let panel = LoopbackPanel(app: app)
+        var connectQr = ""
+        panel.with {
+            $0.family("stage", until: "staged")
+            connectQr = $0.familyText("connectQr", prefix: "gkx://connect?")
+        }
+        let entry = app.buttons["onboarding.familyRecovery"]
+        entry.tapVisible(in: app)
+        app.element("recovery.new.debug.qrText").replaceText(connectQr, in: app)
+        app.buttons["recovery.new.debug.qrSubmit"].tapVisible(in: app)
+        app.element("recovery.new.qr").wait(UIWait.slow)
+        let words = app.element("recovery.words").wait().label
+        XCTAssertTrue(words.hasPrefix("照合の語: "), words)
+
+        // 閉じても、始めた復旧は残る(続きから)。父が承認する
+        app.buttons["recovery.new.close"].tap()
+        entry.wait().waitForLabel("CONTAINS", "続き")
+        panel.with { $0.family("approvePending", until: "approvedPending") }
+
+        // 48 時間が過ぎる前は完了できない
+        func tryFinish() {
+            entry.tapVisible(in: app)
+            XCTAssertEqual(app.element("recovery.words").wait().label, words, "開き直しても同じ照合の語")
+            app.secureTextFields["recovery.new.password"].replaceText("brand new password 1", in: app)
+            app.secureTextFields["recovery.new.passwordConfirm"].replaceText("brand new password 1", in: app)
+            app.buttons["recovery.new.finish"].tapVisible(in: app)
+        }
+        tryFinish()
+        XCTAssertTrue(app.element("recovery.error.message").wait(UIWait.slow).label.contains("48 時間"))
+        app.buttons["recovery.error.dismiss"].tapVisible(in: app)
+        app.buttons["recovery.new.close"].tap()
+
+        panel.with { $0.family("advance", until: "advanced") }
+        tryFinish()
+
+        // 完了: 新しいキットの保存を確認するまで、一覧へ進めない
+        app.element("recovery.kit.note").wait(UIWait.slow)
+        XCTAssertFalse(ItemsScreen(app: app).list.exists)
+        let onboarding = OnboardingScreen(app: app)
+        let kit = onboarding.readKit()
+        XCTAssertFalse(kit.secretKey.isEmpty)
+        onboarding.claimSavedByOtherMeans()
+        onboarding.enterKit(secretKey: kit.secretKey, recoveryCode: kit.recoveryCode)
+        app.element("onboarding.kit.confirmed").wait(UIWait.slow)
+        XCTAssertEqual(onboarding.finishButton.label, "保存を確認して閉じる")
+        onboarding.finish()
     }
 }

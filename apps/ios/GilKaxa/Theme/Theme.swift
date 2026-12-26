@@ -60,6 +60,29 @@ enum Theme {
         static let openWebsite = "safari"
     }
 
+    /// 保管庫の見分け(T123)。個人はアクセント色、共有は保管庫ごとにシステムの色を 1 つ当てる(ID から決まり、端末をまたいで同じ)。
+    enum VaultStyle {
+        static let personalSymbol = "person.crop.circle.fill"
+        static let sharedSymbol = "person.2.fill"
+        /// 鍵の作り直し待ち
+        static let rotationPending = "arrow.triangle.2.circlepath"
+        private static let sharedTints: [Color] = [.teal, .indigo, .purple, .pink, .brown, .mint]
+
+        static func symbol(isPersonal: Bool) -> String { isPersonal ? personalSymbol : sharedSymbol }
+
+        static func tint(vaultId: String, isPersonal: Bool) -> Color {
+            if isPersonal { return Palette.accent }
+            let sum = vaultId.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % 9973 }
+            return sharedTints[sum % sharedTints.count]
+        }
+
+        /// メンバーの顔(頭文字)の地の色。
+        static func memberTint(memberId: String) -> Color {
+            let sum = memberId.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % 9973 }
+            return sharedTints[sum % sharedTints.count]
+        }
+    }
+
     enum Spacing {
         static let xs: CGFloat = 4
         static let s: CGFloat = 8

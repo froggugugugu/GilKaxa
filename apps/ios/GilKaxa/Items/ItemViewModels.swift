@@ -41,9 +41,8 @@ final class ItemListViewModel: ObservableObject {
     var filtered: [ItemSummary] { items.filter { Self.matches($0, query: query) } }
 
     /// 種類でも絞る(Mac の 3 ペインの左の選択。nil は種類で絞らない)。
-    func filtered(kind: ItemKind?) -> [ItemSummary] {
-        guard let kind else { return filtered }
-        return filtered.filter { $0.kind == kind }
+    func filtered(kind: ItemKind?, vaultId: String? = nil) -> [ItemSummary] {
+        filtered.filter { (kind == nil || $0.kind == kind) && (vaultId == nil || $0.vaultId == vaultId) }
     }
 
     static func matches(_ item: ItemSummary, query: String) -> Bool {

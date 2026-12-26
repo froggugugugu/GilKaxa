@@ -77,10 +77,10 @@ final class ThreePaneTests: XCTestCase {
         XCTAssertFalse(member.contains { $0.isAdmin })
         XCTAssertFalse(member.map(\.title).contains("家族と端末"))
         XCTAssertFalse(member.map(\.title).contains("サーバーの状態"))
-        XCTAssertEqual(member, [.all, .kind(.login), .kind(.secureNote), .kind(.creditCard), .kind(.passkey)])
+        XCTAssertEqual(member, [.all, .kind(.login), .kind(.secureNote), .kind(.creditCard), .kind(.passkey), .familyRecovery])
 
         let admin = ThreePane.sidebar(isAdmin: true)
-        XCTAssertEqual(admin.map(\.title), ["アイテム", "管理"])
+        XCTAssertEqual(admin.map(\.title), ["アイテム", "アカウント", "管理"])
         XCTAssertEqual(admin.last?.items.map(\.title), ["家族と端末", "サーバーの状態"])
     }
 
@@ -88,6 +88,39 @@ final class ThreePaneTests: XCTestCase {
         XCTAssertEqual(ThreePane.validSidebar(.admin(.family), isAdmin: false), .all)
         XCTAssertEqual(ThreePane.validSidebar(.admin(.family), isAdmin: true), .admin(.family))
         XCTAssertEqual(ThreePane.validSidebar(.kind(.login), isAdmin: false), .kind(.login))
+    }
+
+    // MARK: 保管庫の区分(T123)
+
+    private func sharedVault(_ id: String, _ name: String) -> VaultModel {
+        VaultModel(id: id, isPersonal: false, name: name, isOwner: true, canEdit: true, rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [])
+    }
+
+    func testVaultsAreListedInTheSidebarAndFilterTheList() {
+        let vaults = [InMemoryVaultsGateway.personal, sharedVault("s1", "家族")]
+        let sections = ThreePane.sidebar(isAdmin: true, vaults: vaults)
+        XCTAssertEqual(sections.map(\.title), ["アイテム", "保管庫", "アカウント", "管理"])
+        XCTAssertEqual(sections[1].items.map(\.title), ["個人", "家族", "保管庫を管理"])
+        XCTAssertEqual(ThreePane.sidebar(isAdmin: false).map(\.title), ["アイテム", "アカウント"], "保管庫を読めないうちは区分を出さない")
+
+        let all = gateway.list()
+        let personal = SidebarItem.vault(SidebarVault(InMemoryVaultsGateway.personal))
+        let family = SidebarItem.vault(SidebarVault(sharedVault("s1", "家族")))
+        XCTAssertEqual(ThreePane.items(all, for: personal).count, all.count, "見本のアイテムは個人の保管庫にある")
+        XCTAssertTrue(ThreePane.items(all, for: family).isEmpty)
+        XCTAssertEqual(ThreePane.vaultFilter(for: family), "s1")
+        XCTAssertNil(ThreePane.vaultFilter(for: .all))
+        XCTAssertNil(ThreePane.kindFilter(for: family))
+        XCTAssertTrue(ThreePane.items(all, for: .manageVaults).isEmpty)
+        XCTAssertEqual(ThreePane.detail(sidebar: .manageVaults, selectedItemId: loginId, visible: all), DetailPane.none)
+    }
+
+    func testVaultSelectionSurvivesARenameAndFallsBackWhenTheVaultIsGone() {
+        let selected = SidebarItem.vault(SidebarVault(sharedVault("s1", "家族")))
+        XCTAssertEqual(selected, .vault(SidebarVault(sharedVault("s1", "うち"))), "同じ保管庫かどうかは ID で決める")
+        XCTAssertEqual(ThreePane.validSidebar(selected, vaults: [InMemoryVaultsGateway.personal, sharedVault("s1", "うち")]), selected)
+        XCTAssertEqual(ThreePane.validSidebar(selected, vaults: [InMemoryVaultsGateway.personal]), .all, "抜けた保管庫の選択は「すべて」へ戻す")
+        XCTAssertEqual(ThreePane.validSidebar(.kind(.login), vaults: []), .kind(.login))
     }
 
     // MARK: 右のペインの閉じ方(削除のあと)

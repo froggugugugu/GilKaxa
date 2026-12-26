@@ -26,7 +26,11 @@ struct RootView: View {
         #endif
     }
 
-    @ViewBuilder private var screen: some View {
+    private var screen: some View {
+        RecoveryOverlay(watch: container.recoveryWatch, showsBanner: router.phase != .onboarding) { phaseScreen }
+    }
+
+    @ViewBuilder private var phaseScreen: some View {
         switch router.phase {
         case .onboarding: OnboardingView()
         case .locked: UnlockView()
@@ -37,6 +41,26 @@ struct RootView: View {
             MainView()
             #endif
         case .deviceKeyMissing: DeviceKeyMissingView()
+        }
+    }
+}
+
+/// 家族リカバリーの知らせ(進行中の自分への要求・取り消せる完了)を、導入のほかのどの画面の上にも出す。ロック中でも止められる。
+/// 家族リカバリーで復旧した直後は、新しいキットの保存の画面に置き換える(保存を確認するまで、ほかの画面へ進めない。
+/// 導入の画面の覆いが閉じるのと重ならないよう、覆い(cover)にはしない)。
+private struct RecoveryOverlay<Content: View>: View {
+    @ObservedObject var watch: RecoveryWatchModel
+    let showsBanner: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if let kit = watch.recoveredKit {
+            RecoveredKitView(backend: kit)
+        } else {
+            content()
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if showsBanner, watch.alert != nil || !watch.undos.isEmpty { RecoveryBanner(watch: watch) }
+                }
         }
     }
 }
@@ -57,6 +81,9 @@ struct MainView: View {
                     case .admin: AdminView()
                     case .syncStatus: SyncStatusDetailView()
                     case .passwordReview: PasswordReviewView()
+                        case .vaults: VaultListView()
+                        case .vaultDetail(let id): VaultDetailView(vaultId: id)
+                        case .familyRecovery: FamilyRecoveryView()
                     }
                 }
         }

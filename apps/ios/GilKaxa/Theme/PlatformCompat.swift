@@ -77,6 +77,12 @@ extension View {
     ) -> some View {
         sheet(item: item, onDismiss: onDismiss, content: content)
     }
+
+    func fullScreenCover<Content: View>(
+        isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+    }
 }
 
 extension ToolbarItemPlacement {

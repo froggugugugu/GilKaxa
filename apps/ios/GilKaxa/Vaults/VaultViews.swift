@@ -1,0 +1,437 @@
+import SwiftUI
+
+/// 保管庫の印(色とアイコン)。読み上げない(名前を隣に出す)。
+struct VaultIcon: View {
+    let vault: VaultModel
+
+    var body: some View {
+        Image(systemName: Theme.VaultStyle.symbol(isPersonal: vault.isPersonal))
+            .foregroundStyle(Theme.VaultStyle.tint(vaultId: vault.id, isPersonal: vault.isPersonal))
+            .accessibilityHidden(true)
+    }
+}
+
+/// メンバーの顔(頭文字の丸)。読み上げない(名前を隣に出す)。
+struct MemberAvatar: View {
+    let member: VaultMemberModel
+    @ScaledMetric private var size: CGFloat = 32
+
+    var body: some View {
+        Text(String(member.name.prefix(1)))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Theme.VaultStyle.memberTint(memberId: member.memberId), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - 一覧
+
+/// 保管庫の一覧(iOS は一覧の「保管庫」のメニューから、Mac は左のペインの「保管庫を管理」から開く)。
+struct VaultListView: View {
+    @EnvironmentObject private var container: AppContainer
+
+    var body: some View {
+        VaultListContent(model: VaultListViewModel(gateway: VaultsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)))
+    }
+}
+
+struct VaultListContent: View {
+    @EnvironmentObject private var router: AppRouter
+    @StateObject private var model: VaultListViewModel
+    @State private var showCreate = false
+
+    init(model: VaultListViewModel) { _model = StateObject(wrappedValue: model) }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(model.vaults) { v in
+                    Button { router.push(.vaultDetail(id: v.id)) } label: { VaultRow(vault: v) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("vaults.row.\(v.id)")
+                }
+            } footer: {
+                Text("新しいアイテムは、いつも個人の保管庫に保存します。家族に見せるものだけを、共有の保管庫へ移してください。")
+            }
+            Section {
+                Button("共有の保管庫を作成", systemImage: "plus") { showCreate = true }
+                    .accessibilityIdentifier("vaults.create")
+            }
+        }
+        .accessibilityIdentifier("vaults.list")
+        .navigationTitle("保管庫")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showCreate) {
+            NavigationStack { VaultCreateView(model: model) { _ in showCreate = false } }.macSheetSize()
+        }
+        .onAppear { model.start() }
+        .onDisappear { model.stop() }
+    }
+}
+
+struct VaultRow: View {
+    let vault: VaultModel
+
+    var body: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            VaultIcon(vault: vault)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text(vault.title).font(.body).foregroundStyle(Theme.Palette.primaryText)
+                Text(subtitle).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+            }
+            Spacer(minLength: 0)
+            if vault.rotationPending {
+                Image(systemName: Theme.VaultStyle.rotationPending).foregroundStyle(Theme.Palette.warning)
+                    .imageScale(.small).accessibilityLabel("鍵の作り直し待ち")
+            }
+            if vault.ownerChanged {
+                Image(systemName: Theme.Symbol.securityWarning).foregroundStyle(Theme.Palette.warning)
+                    .imageScale(.small).accessibilityLabel("持ち主が変わりました")
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var subtitle: String {
+        if vault.isPersonal { return "あなただけ" }
+        let role = vault.isOwner ? "持ち主" : (vault.canEdit ? "編集できる" : "見るだけ")
+        return "共有・\(vault.members.count) 人・\(role)"
+    }
+}
+
+/// 共有の保管庫の作成(名前だけ。メンバーは作ってから足す)。
+struct VaultCreateView: View {
+    @ObservedObject var model: VaultListViewModel
+    let onDone: (String?) -> Void
+    @State private var name = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("名前(例: 家族)", text: $name)
+                    .accessibilityIdentifier("vaults.create.name")
+            } footer: {
+                Text("作った人が持ち主になります。メンバーは、作ったあとに足します。")
+            }
+        }
+        .navigationTitle("共有の保管庫を作成")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { onDone(nil) } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("作成") {
+                    Task { if let id = await model.create(name: name) { onDone(id) } }
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
+                .accessibilityIdentifier("vaults.create.confirm")
+            }
+        }
+        .alert("作成できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(model.errorMessage ?? "") }
+    }
+}
+
+// MARK: - 保管庫 1 つ
+
+struct VaultDetailView: View {
+    @EnvironmentObject private var container: AppContainer
+    let vaultId: String
+
+    var body: some View {
+        VaultDetailContent(model: VaultDetailViewModel(vaultId: vaultId, gateway: VaultsBackend.gateway(for: container)))
+    }
+}
+
+struct VaultDetailContent: View {
+    @EnvironmentObject private var router: AppRouter
+    @StateObject private var model: VaultDetailViewModel
+    @State private var showAdd = false
+    @State private var removing: VaultMemberModel?
+    @State private var confirmLeave = false
+
+    init(model: VaultDetailViewModel) { _model = StateObject(wrappedValue: model) }
+
+    var body: some View {
+        Group {
+            if let v = model.vault {
+                content(v)
+            } else if model.loaded {
+                ContentUnavailableView("保管庫が見つかりません", systemImage: "questionmark.folder")
+                    .accessibilityIdentifier("vault.notFound")
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(model.vault?.title ?? "保管庫")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(model.busy)
+        .alert("操作できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(model.errorMessage ?? "") }
+        .confirmationDialog(
+            "\(removing?.name ?? "")を保管庫から外しますか?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing
+        ) { m in
+            Button("外す", role: .destructive) { Task { await model.remove(memberId: m.memberId) } }
+                .accessibilityIdentifier("vault.member.remove.confirm")
+            Button("キャンセル", role: .cancel) {}
+        } message: { _ in
+            Text("外したあと、保管庫の鍵を作り直します。すでに見た人は控えているかもしれません。この保管庫のパスワードの変更をおすすめします。")
+        }
+        .confirmationDialog("この保管庫を抜けますか?", isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button("抜ける", role: .destructive) {
+                Task { if await model.leave() { router.closeDetail() } }
+            }
+            .accessibilityIdentifier("vault.leave.confirm")
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("この端末から、この保管庫のアイテムが消えます。もう一度入るには、持ち主に足してもらいます。")
+        }
+        .sheet(isPresented: $showAdd, onDismiss: { model.reload() }) {
+            NavigationStack { VaultAddMemberView(model: model) { showAdd = false } }.macSheetSize()
+        }
+        .onAppear { model.reload() }
+    }
+
+    @ViewBuilder
+    private func content(_ v: VaultModel) -> some View {
+        List {
+            if let notice = model.ownerChangeNotice {
+                Section {
+                    Label(notice, systemImage: Theme.Symbol.securityWarning)
+                        .font(.footnote).foregroundStyle(Theme.Palette.warning)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("vault.ownerChanged")
+                    Button("確認しました") { model.acknowledgeOwnerChange() }
+                        .accessibilityIdentifier("vault.ownerChanged.acknowledge")
+                }
+            }
+            if let notice = model.rotationNotice {
+                Section {
+                    Label(notice, systemImage: Theme.VaultStyle.rotationPending)
+                        .font(.footnote).foregroundStyle(Theme.Palette.warning)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("vault.rotationPending")
+                    if v.isOwner {
+                        Button("今すぐ作り直す") { Task { await model.rotateNow() } }
+                            .accessibilityIdentifier("vault.rotate")
+                    }
+                }
+            }
+            if v.isPersonal {
+                Section {
+                    LabeledContent("種類", value: "個人")
+                } footer: {
+                    Text("あなただけが見られる保管庫です。管理者にも見えません。新しいアイテムは、いつもここに保存します。")
+                }
+            } else {
+                Section {
+                    ForEach(v.members) { m in memberRow(m, in: v) }
+                } header: {
+                    Text("メンバー(\(v.members.count) 人)").accessibilityIdentifier("vault.members")
+                } footer: {
+                    Text(v.isOwner ? "メンバーを押すと、権限を変えたり、外したりできます。" : "メンバーを変えられるのは、持ち主だけです。")
+                }
+                if v.isOwner {
+                    Section {
+                        Button("メンバーを追加", systemImage: "person.badge.plus") { showAdd = true }
+                            .disabled(model.candidates.isEmpty)
+                            .accessibilityIdentifier("vault.addMember")
+                    } footer: {
+                        if model.candidates.isEmpty { Text("足せる家族がいません(全員がメンバーか、まだ承認されていません)。") }
+                    }
+                } else {
+                    Section {
+                        Button("この保管庫を抜ける", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmLeave = true }
+                            .accessibilityIdentifier("vault.leave")
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func memberRow(_ m: VaultMemberModel, in v: VaultModel) -> some View {
+        let row = HStack(spacing: Theme.Spacing.m) {
+            MemberAvatar(member: m)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text(m.name).font(.body).foregroundStyle(Theme.Palette.primaryText)
+                if !m.active {
+                    Text("名簿にいません(家族から削除されたか、まだ確かめられていません)")
+                        .font(.footnote).foregroundStyle(Theme.Palette.warning)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(m.roleText).font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+
+        if v.isOwner, !m.isOwner {
+            Menu {
+                Button(m.canEdit ? "見るだけにする" : "編集できるようにする") {
+                    Task { await model.setCanEdit(!m.canEdit, memberId: m.memberId) }
+                }
+                .accessibilityIdentifier("vault.member.role")
+                Button("保管庫から外す", role: .destructive) { removing = m }
+                    .accessibilityIdentifier("vault.member.remove")
+            } label: { row }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("vault.member.\(m.memberId)")
+        } else {
+            row.accessibilityIdentifier("vault.member.\(m.memberId)")
+        }
+    }
+}
+
+/// メンバーの追加(持ち主だけ)。相手と権限を選び、何人目に見えるようになるかを確かめてから足す。
+struct VaultAddMemberView: View {
+    @ObservedObject var model: VaultDetailViewModel
+    let onDone: () -> Void
+    @State private var selected: String?
+    @State private var canEdit = false
+
+    var body: some View {
+        Form {
+            Section("追加する人") {
+                Picker("追加する人", selection: $selected) {
+                    ForEach(model.candidates) { c in
+                        Text(c.displayName).tag(c.memberId as String?)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .accessibilityIdentifier("vault.add.candidates")
+            }
+            Section {
+                Toggle("編集できるようにする", isOn: $canEdit)
+                    .accessibilityIdentifier("vault.add.canEdit")
+            } footer: {
+                Text("追加すると、この保管庫のすべてのアイテムが、その人に見えるようになります。オフにすると、見るだけになります。")
+            }
+        }
+        .navigationTitle("メンバーを追加")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { onDone() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("追加") {
+                    guard let id = selected else { return }
+                    Task { if await model.add(memberId: id, canEdit: canEdit) { onDone() } }
+                }
+                .disabled(selected == nil || model.busy)
+                .accessibilityIdentifier("vault.add.confirm")
+            }
+        }
+        .alert("追加できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(model.errorMessage ?? "") }
+    }
+}
+
+// MARK: - アイテムの保管庫(詳細画面の節)
+
+/// アイテムの詳細の「保管庫」の節。どの保管庫にあるかを出し、別の保管庫へ移す入口を置く(移す前に必ず確認を出す。FR-021)。
+struct ItemVaultSection: View {
+    @EnvironmentObject private var container: AppContainer
+    let summary: ItemSummary
+    /// 移し終えたとき(元のアイテムは削除になるので、詳細を閉じる)。
+    let onMoved: () -> Void
+
+    var body: some View {
+        ItemVaultSectionContent(
+            model: ItemMoveViewModel(itemId: summary.itemId, vaultId: summary.vaultId, kind: summary.kind, gateway: VaultsBackend.gateway(for: container)),
+            onMoved: onMoved
+        )
+    }
+}
+
+struct ItemVaultSectionContent: View {
+    @StateObject private var model: ItemMoveViewModel
+    @State private var showMove = false
+    private let onMoved: () -> Void
+
+    init(model: ItemMoveViewModel, onMoved: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: model)
+        self.onMoved = onMoved
+    }
+
+    var body: some View {
+        Section {
+            // この行は常に出す(読み込みのきっかけと、移す先を選ぶ画面を、この行に付けるため)
+            HStack(spacing: Theme.Spacing.s) {
+                Text("保管庫")
+                Spacer(minLength: 0)
+                if let v = model.current {
+                    VaultIcon(vault: v)
+                    Text(v.title).foregroundStyle(Theme.Palette.secondaryText)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("保管庫: \(model.current?.title ?? "")")
+            .accessibilityIdentifier("detail.vault")
+            .onAppear { model.reload() }
+            .sheet(isPresented: $showMove) {
+                NavigationStack {
+                    ItemMoveView(model: model) { moved in
+                        showMove = false
+                        if moved { onMoved() }
+                    }
+                }
+                .macSheetSize()
+            }
+            if !model.destinations.isEmpty {
+                Button("別の保管庫へ移す", systemImage: "arrow.right.square") { showMove = true }
+                    .accessibilityIdentifier("detail.move")
+            }
+        } footer: {
+            if let v = model.current, !v.isPersonal, !v.others.isEmpty {
+                Text("この保管庫のメンバー(\(v.others.map(\.name).joined(separator: "、")))にも見えています。")
+            }
+        }
+    }
+}
+
+/// 移す先の保管庫を選ぶ画面。選ぶと確認を出し、承認したときだけ移す(FR-021)。
+struct ItemMoveView: View {
+    @ObservedObject var model: ItemMoveViewModel
+    /// 閉じるとき(移したなら true)。
+    let onDone: (Bool) -> Void
+    @State private var pending: VaultModel?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(model.destinations) { d in
+                    Button { pending = d } label: { VaultRow(vault: d) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("move.to.\(d.id)")
+                }
+            } footer: {
+                Text("移すと、元の保管庫からは削除されます。")
+            }
+        }
+        .navigationTitle("移す先の保管庫")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { onDone(false) } } }
+        .alert(
+            pending.flatMap { model.confirmation(to: $0)?.title } ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending
+        ) { d in
+            Button("移す") {
+                if model.move(to: d) != nil { onDone(true) }
+            }
+            .accessibilityIdentifier("move.confirm")
+            Button("キャンセル", role: .cancel) {}
+                .accessibilityIdentifier("move.cancel")
+        } message: { d in
+            Text(model.confirmation(to: d)?.message ?? "")
+        }
+        .alert("移せませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(model.errorMessage ?? "") }
+    }
+}

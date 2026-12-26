@@ -9,7 +9,11 @@ struct OnboardingView: View {
 
     var body: some View {
         if let setup = (container.app?.state as? AppStateNotEnrolled)?.setup {
-            OnboardingHost(backend: LiveOnboardingBackend(setup: setup), kitBackend: LiveKitAccessBackend(setup: setup))
+            OnboardingHost(
+                backend: LiveOnboardingBackend(setup: setup), kitBackend: LiveKitAccessBackend(setup: setup),
+                recoveryBackend: LiveRecoveryNewDeviceBackend(setup: setup),
+                onRecovered: { [weak container] kit in container?.showRecoveredKit(kit) }
+            )
         } else {
             OnboardingUnavailableView()
         }
@@ -36,20 +40,35 @@ struct OnboardingUnavailableView: View {
 struct OnboardingHost: View {
     @StateObject private var model: OnboardingViewModel
     private let kitBackend: KitAccessBackend?
+    private let recoveryBackend: RecoveryNewDeviceBackend?
+    private let onRecovered: (KitSaveDriver) -> Void
 
-    init(backend: OnboardingBackend, kitBackend: KitAccessBackend? = nil) {
+    init(
+        backend: OnboardingBackend, kitBackend: KitAccessBackend? = nil,
+        recoveryBackend: RecoveryNewDeviceBackend? = nil, onRecovered: @escaping (KitSaveDriver) -> Void = { _ in }
+    ) {
         _model = StateObject(wrappedValue: OnboardingViewModel(backend: backend))
         self.kitBackend = kitBackend
+        self.recoveryBackend = recoveryBackend
+        self.onRecovered = onRecovered
     }
 
-    var body: some View { OnboardingContent(model: model, kitBackend: kitBackend) }
+    var body: some View {
+        OnboardingContent(model: model, kitBackend: kitBackend, recoveryBackend: recoveryBackend, onRecovered: onRecovered)
+    }
 }
 
 struct OnboardingContent: View {
     @ObservedObject var model: OnboardingViewModel
     /// キットの入口(新しい端末の登録・パスワードを忘れたときの復旧)。nil なら入口を出さない(プレビュー・テスト)。
     var kitBackend: KitAccessBackend?
+    /// 家族リカバリーの入口(マスターパスワードもキットも無い人)。nil なら入口を出さない。
+    var recoveryBackend: RecoveryNewDeviceBackend?
+    var onRecovered: (KitSaveDriver) -> Void = { _ in }
     @State private var kitMode: KitAccessMode?
+    @State private var showFamilyRecovery = false
+    /// 始めた家族リカバリーが端末に残っているか(入口の文言を「続きへ」にする)。画面が出たときと、復旧の画面を閉じたときに読む。
+    @State private var hasPendingRecovery = false
 
     var body: some View {
         NavigationStack {
@@ -83,6 +102,12 @@ struct OnboardingContent: View {
         .fullScreenCover(item: $kitMode) { mode in
             if let kitBackend { KitAccessView(mode: mode, backend: kitBackend) { kitMode = nil } }
         }
+        .onAppear { hasPendingRecovery = recoveryBackend?.pending() != nil }
+        .fullScreenCover(isPresented: $showFamilyRecovery, onDismiss: { hasPendingRecovery = recoveryBackend?.pending() != nil }) {
+            if let recoveryBackend {
+                RecoveryNewDeviceView(backend: recoveryBackend, onCompleted: onRecovered) { showFamilyRecovery = false }.macSheetSize()
+            }
+        }
     }
 
     private var progressText: String {
@@ -99,6 +124,9 @@ struct OnboardingContent: View {
         case .awaitingInvite:
             InviteScanStep(model: model)
             if kitBackend != nil { KitAccessEntry { kitMode = $0 } }
+            if recoveryBackend != nil {
+                FamilyRecoveryEntry(hasPending: hasPendingRecovery) { showFamilyRecovery = true }
+            }
         case .connected(let c): PasswordStep(model: model, info: c)
         case .savingKit(let p): KitStep(model: model, progress: p)
         case .awaitingApproval: Section { AwaitingApprovalView() }
@@ -358,6 +386,8 @@ struct PasswordStep: View {
 struct KitStep: View {
     @ObservedObject var model: OnboardingViewModel
     let progress: KitProgress
+    /// 最後のボタンの文言(家族リカバリーの後のキットの保存では「保存を確認して閉じる」)。
+    var finishTitle = "導入を完了する"
 
     @State private var pdfURL: URL?
     @State private var exportError = false
@@ -514,7 +544,7 @@ struct KitStep: View {
             }
         }
         Section {
-            Button { Task { await model.finish() } } label: { Text("導入を完了する").frame(maxWidth: .infinity, minHeight: 44) }
+            Button { Task { await model.finish() } } label: { Text(finishTitle).frame(maxWidth: .infinity, minHeight: 44) }
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(!model.canFinish)
                 .accessibilityIdentifier("onboarding.finish")
