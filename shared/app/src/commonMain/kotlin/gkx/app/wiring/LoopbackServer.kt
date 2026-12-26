@@ -81,6 +81,8 @@ class LoopbackServer(
         var status: String,
         var approvalSig: String?,
     ) {
+        var createdAt: Long = 0
+
         /** 最後に家族リカバリーで復旧された時刻と、その復旧が取り消された時刻(同期の任意の項目)。 */
         var familyRecoveredAt: Long? = null
         var familyRecoveryUndoneAt: Long? = null
@@ -148,14 +150,14 @@ class LoopbackServer(
     private val recoveryUndos = HashMap<String, ArrayList<RecoveryUndo>>() // 本人 -> 退避(古い順)
 
     /**
-     * サーバーの時計(Unix 秒)。家族リカバリーの待機・失効・取り消しの期限に使う(固定の値から始め、[advanceClock] で進める)。
-     * アイテムの版の日時には使わない([itemClock])。
+     * サーバーの時計(Unix 秒)。家族リカバリーの待機・失効・取り消しの期限に使う。作ったときの実時刻から始まり、
+     * [advanceClock] でだけ進む(自分では進まない。同じ操作の列から同じ結果になる)。アイテムの版の日時には使わない([itemClock])。
      */
-    var now: Long = 1_800_000_000L
+    var now: Long = SystemClock.nowEpochMillis() / 1000
         private set
 
     /**
-     * アイテムの版の `created_at` を付ける時計。既定は実時刻(端末の時計と同じ)。
+     * アイテムの版・メンバーの `created_at` と、招待の期限を付ける時計。既定は実時刻(端末の時計と同じ)。
      * 固定の日付にすると、その日付が過去になったときに、端末の時計で数える表示(ゴミ箱の 30 日)が合わなくなる。
      */
     var itemClock: Clock = SystemClock
@@ -328,7 +330,7 @@ class LoopbackServer(
             id, o.str("display_name"), role, o.str("personal_pk"), o.str("account_auth_pk"), o.str("e_wrap_personal_sk"),
             o.strOrNull("admin_sign_wrap"), o.str("kdf_salt"), kp.long("opslimit"), kp.long("memlimit"), status,
             if (role == "admin") b64(ByteArray(64) { 9 }) else null,
-        )
+        ).also { it.createdAt = itemClock.nowEpochMillis() / 1000 }
         devices[dev.str("id")] = Device(dev.str("id"), id, dev.str("name"), now)
         invites.remove(token)
         val v = o["personal_vault"].obj("personal_vault")
@@ -349,7 +351,7 @@ class LoopbackServer(
     private fun memberJson(m: Member) =
         "{\"id\":\"${m.id}\",\"display_name\":${Json.quote(m.displayName)},\"role\":\"${m.role}\",\"personal_pk\":\"${m.personalPk}\"," +
             "\"account_auth_pk\":\"${m.accountAuthPk}\",\"approval_sig\":${m.approvalSig?.let { "\"$it\"" } ?: "null"}," +
-            "\"status\":\"${m.status}\",\"created_at\":1800000000}"
+            "\"status\":\"${m.status}\",\"created_at\":${m.createdAt}}"
 
     private fun deviceJson(d: Device) =
         "{\"id\":\"${d.id}\",\"member_id\":\"${d.memberId}\",\"name\":${Json.quote(d.name)},\"status\":\"${d.status}\",\"last_seen\":null}"
@@ -930,7 +932,7 @@ class LoopbackServer(
             issued++
             val token = "loopback-admin-invite-${issued.toString().padStart(4, '0')}"
             invites[token] = "member"
-            resp(201, "{\"token\":\"$token\",\"expires_at\":1800086400}")
+            resp(201, "{\"token\":\"$token\",\"expires_at\":${itemClock.nowEpochMillis() / 1000 + INVITE_TTL_SECONDS}}")
         }
         path == "/v1/admin/roster" && r.method == "PUT" -> storeRoster(body(r), r.body.decodeToString()) ?: resp(200, rosterJson!!)
         path.startsWith("/v1/admin/members/") && path.endsWith("/approve") && r.method == "POST" -> {
@@ -1025,6 +1027,9 @@ class LoopbackServer(
         private val RECOVERY_REQUEST_PATH = Regex("^/v1/recovery/requests/([^/]+)/(cancel|collect|complete)$")
 
         /** 無効化された端末が要求を見張れるのは、無効化が要求の開始の 30 日前より後のとき。 */
+        /** 招待の期限(発行から 24 時間。この模擬サーバーは期限を判定しない。表示用)。 */
+        private const val INVITE_TTL_SECONDS = 24L * 3600
+
         private const val REVOKED_WATCH_SECONDS = 30L * 24 * 3600
 
         /** `status` の `incoming` / `approved` に入れる期間(直近 30 日)。 */
