@@ -35,7 +35,7 @@
 - 画面は共通部を直接呼ばず、機能ごとの `*Gateway` / `*Backend` のプロトコル越しに使う(`apps/ios/GilKaxa/Items/ItemsGateway.swift` など)。Kotlin への橋渡しは `Kotlin*Gateway` に閉じ、ViewModel はテストでモックに差し替える。
 - 画面から暗号(`sodium` / `shared.crypto`)を import しない(`make check-layers`)。ハードコード色と URL の手入力欄は `make ios-check` が検出する。
 - 組み立ては `gkx.app.wiring` の `AppFactory` / `AppRuntime` / `UnlockedVault` を通す。アイテムの入力検証は共通部の `ItemForm`、同期の表示は `SyncStatusInfo` を使い、Swift で再実装しない。
-- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。`-gkxDemoItems 1` は、解錠なしで画面を確かめるための見本(メモリ上の口。アイテム・保管庫・家族リカバリー)で、`-gkxDemoRecovery alert|undo` を足すと「自分への要求が進んでいる」「取り消せる完了が 2 件ある」の見本になる。Loopback の操作パネルの `debug.loopback.family.*` は、家族(父 = 管理者)と別の端末の役をプロセス内で動かす(招待・承認・復旧の開始と承認・48 時間の時計)。`-gkxSpikeS4 <件数>` は S-4 の計測の用意(合成のログインを App Group の `GilKaxa-S4` に作る。そのあいだ DEBUG の拡張はそこを読む。本体を普通に起動すると片付く。`docs/spikes/S-4.md`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
+- `LoopbackServer`(`shared/app` の `wiring`)は DEBUG・テスト専用。端末署名を検証しないので本番のコードから使わない。Swift から触るのは `#if DEBUG` の `DebugLaunch.swift` だけ(`make ios-check` が `#if DEBUG` の外からの参照を検出する)(起動引数 `-gkxLoopback 1` / `-gkxFreshData 1` / `-gkxAutoLockSeconds`)。`-gkxDemoItems 1` は、解錠なしで画面を確かめるための見本(メモリ上の口。アイテム・保管庫・家族リカバリー)で、`-gkxDemoRecovery alert|undo` を足すと「自分への要求が進んでいる」「取り消せる完了が 2 件ある」の見本になる。Loopback の操作パネルの `debug.loopback.family.*` は、家族(父 = 管理者)と別の端末の役をプロセス内で動かす(招待・承認・復旧の開始と承認・48 時間の時計)。見本の画面は `-gkxDemoItems 1`(メモリ上の口。ゴミ箱 2 件・衝突 1 件・共有の保管庫「家族」を含む。`-gkxDemoRecovery alert|undo` で家族リカバリーの知らせも出す)。`-gkxSpikeS4 <件数>` は S-4 の計測の用意(合成のログインを App Group の `GilKaxa-S4` に作る。そのあいだ DEBUG の拡張はそこを読む。本体を普通に起動すると片付く。`docs/spikes/S-4.md`)。Loopback の「オンラインに戻す」は接続の復帰として自動同期を起こす。
 
 ---
 
@@ -72,6 +72,7 @@
 - `make server-test` はリポジトリ全体を読み取り専用で `/repo` にマウントし、`server/` だけを書き込み可にする。テストは `protocol/vectors/` を `../../../` から読むため、この配置が前提。
 - iOS: `make ios-test`(Xcode と iPhone 17 のシミュレータが前提。`IOS_DEST` で変更)。共通部は `make ios-xcframework` で書き出した `GkxApp` を使う。XCUITest は `make ios-uitest`(DEBUG の起動引数 `-gkxLoopback 1` でプロセス内の模擬サーバー)と `make ios-uitest-server`(Docker の実 gilkaxad。無ければ Skip)。
 - 結合: `make interop-test` と `make restore-interop-test` は Docker 必須(無いと Skip で exit 0)。Docker があるのに結合が Skip された場合は Makefile が失敗にする。
+- 結合で失敗したテストの名前と例外は、`-q` でもコンソールに出る(`shared/sync/build.gradle.kts` の `testLogging`)。
 - `make server-fuzz-all` は `Makefile` の `FUZZ_ALL` を順に回す。Fuzz の対象を足したらそこへ足す。
 - サーバーのテスト用の口(時計を進める `/v1/test/advance-clock`)は、ビルドタグ `gkxtest` のファイルにだけ書く(`TestTestClockOnlyInTaggedFile` が検査)。配布するバイナリは `GILKAXA_TEST_CLOCK` を未知の環境変数として起動を拒む。確認は `make server-check-testhooks`。
 - サーバーのテストで名簿を作るときは `t121RosterOf`(`server/internal/api/vaults_test.go`)を使う(名簿はメンバーの表と照合される)。
@@ -166,12 +167,17 @@
 | OS ごとの差を pbxproj の除外(ターゲットごとのファイルの出し入れ)で分けて、どのファイルがどちらに入るか追えなくなる | 除外はプロジェクトファイルの中にしか現れない | ファイル単位の `#if os(...)` と `Theme/PlatformCompat.swift` に寄せる |
 | 自分のコミットに、ほかの人の変更が紛れる(またはその逆) | 索引に載せた変更(`git mv` / `git add`)は、次に誰がコミットしても入る(同じ作業ツリーを複数のエージェントが使う) | コミットの前に `git diff --cached --stat` を見る |
 | シミュレータが見つからず `make ios-test` が始まらない | 新しい iOS のランタイムが入ると、`name=` の宛先は OS:latest を探して見つからない | 宛先は ID で指定する(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`) |
+| 結合のテストが、サーバーを起こした直後の最初の要求で接続エラーになることがある | 公開したポートは、中のサーバーが待ち受ける前に Docker が開く(TCP がつながっても、すぐ切られる) | 起動は待ち受け開始のログで待つ(`DockerServer.waitUntilServing`、`apps/ios/scripts/uitest-server-control.py` の `start_container`。ログの文言 `待受を開始しました` に依る) |
 | Chrome 拡張の入力がページで `ReferenceError` になる | `chrome.scripting.executeScript` は関数の本文だけを送る | `apps/extensions/chrome/fill.js` の関数は、外の名前(import・ファイルの上の定数)を参照しない |
 | XCUITest で、List の行の中の `Menu` の項目が見つからない | 行の中のメニューの項目は、開いても要素として見つからない | 行の中に `Menu` を置かず、sheet で選ばせる(別の保管庫へ移す先は sheet の一覧にした) |
 | XCUITest で、画面の下のボタンを押した後の失敗の表示が見つからない | 失敗を `Form` の先頭に出すと、画面の外の行になり要素が作られない | 失敗は、押したボタンのそばに出す |
-| `fullScreenCover(isPresented:)` を閉じても、画面が前の状態のまま | `fullScreenCover(isPresented:)` に渡しただけの `@State` は、変わっても body を読み直さない | `onDismiss` で読み直す |
-| 覆いを閉じた直後に出すはずの別の覆いが出ない | 覆いが閉じるのと同時に、別の覆いを出そうとしている | 同時に出さない。根の画面の置き換えで出す(家族リカバリーの完了の直後の、新しいキットの保存の画面。`RootView` の `RecoveryOverlay`) |
+| `fullScreenCover(isPresented:)` を閉じても、画面が前の状態のまま | `fullScreenCover(isPresented:)` に `$x` で渡しただけの `@State` は、変わっても body を読み直さない(推測。確かめたのは、閉じた後も入口の文言が変わらなかったことと、`onDismiss` で読み直すと直ったこと) | `onDismiss` で読み直す |
+| 覆いを閉じた直後に出すはずの別の覆いが出ない | 覆いが閉じるのと同時に、別の覆いを出そうとしている(推測。再現はしていない。導入の画面の覆いが閉じる時に重なるので、先に避けた) | 同時に出さない。根の画面の置き換えで出す(家族リカバリーの完了の直後の、新しいキットの保存の画面。`RootView` の `RecoveryOverlay`) |
 | XCUITest で、Form の `.pickerStyle(.inline)` の選択肢が見つからない | 選択肢は Button として現れる(セルや静的なテキストではない) | `buttons[...]` で探す |
+| XCUITest で、List の行の中の `Text` の識別子が見つからない | 行の入れ物(`VStack`)に識別子を付けると、中の要素の識別子が見えなくなる(節だけでなく行の入れ物でも起きる) | 入れ物には付けず、確かめたい要素に付ける(`TrashContent`) |
+| XCUITest で、`ContentUnavailableView` に付けた識別子が見つからない | 原因は未確認(空の状態の識別子 `trash.empty` が見つからなかった) | 空の状態は、消えるはずの要素が消えたことで確かめる(`waitForDisappearance`) |
+| List の `Section` に付けた `.sheet` が出ない | `Section` に付けた sheet が出なかった(XCUITest で sheet の中の要素が見つからず、行へ移すと出た。仕組みは未確認) | sheet と alert は、行(ボタン)か List の外側に付ける(`ItemTagsSection`・`ItemVaultSection`) |
+| Loopback の XCUITest で、ゴミ箱の残りが 30 日を超える(「あと 51 日」) | 模擬サーバーの時計が端末より 3 週間ほど進んでいて、削除の時刻がその時計で付く。残りは端末の時計で数える | XCUITest では日数の数を確かめない(数え方は単体テスト `ItemCareTests`) |
 | Mac の無人のテストで、キットの PDF を書くところが 513(書き込みの権限が無い)で落ちることがある | `KitDocument.writePDF` は `.completeFileProtection`(ロック中は読めない保護)を付けて書く。Mac の画面がロックされているあいだは作れない(推測) | Mac のテストは保護なしで一時ファイルに書く(`MacOnboardingTests`)。本体の書き方は変えない |
 | Mac の画面の取得(スクリーンショット)に、ほかのウインドウや画面全体が写る | 画面全体や範囲の指定で撮っている | ウインドウ ID を指定して撮る(`screencapture -l <ウインドウ ID>`) |
 | QR の読み取りが、中身が空の QR で「読めた」として先へ進む | OS(CoreImage)は空の文字列の QR も検出して返す | 読み取り側で、空の文字列は「読めなかった」に倒す(`QRFileReader` の `nonEmpty`) |
