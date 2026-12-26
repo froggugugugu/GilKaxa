@@ -28,6 +28,37 @@ final class SetupGuideTests: XCTestCase {
         XCTAssertNil(c.model)
     }
 
+    /// 読み直しのあいだにロックされたら(clear)、遅れて届いた応答で案内を立てない。古い応答で新しい内容も上書きしない。
+    func testAStaleReadNeitherReopensAfterLockNorOverwritesANewerRead() async {
+        @MainActor final class SlowFirst: SetupGuideGateway {
+            var calls = 0
+            func guide() async -> SetupGuideModel? {
+                calls += 1
+                if calls == 1 {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    return SetupGuideModel(next: .chooseApprover, approver: .choose, autoFillEnabled: false)
+                }
+                return SetupGuideModel(next: .done, approver: .configured, autoFillEnabled: true)
+            }
+        }
+        let locked = SlowFirst()
+        let c = SetupGuideCoordinator { locked }
+        let start = Task { await c.startAfterOnboarding() }
+        while locked.calls == 0 { await Task.yield() }
+        c.clear() // ロック
+        await start.value
+        XCTAssertNil(c.model)
+        XCTAssertFalse(c.presented, "ロックの後に案内を出さない")
+
+        let gateway = SlowFirst()
+        let c2 = SetupGuideCoordinator { gateway }
+        let first = Task { await c2.refresh() }
+        while gateway.calls == 0 { await Task.yield() }
+        await c2.refresh()
+        await first.value
+        XCTAssertEqual(c2.model?.next, .done, "後から読んだ内容が残る")
+    }
+
     func testDisabledCoordinatorNeverReads() async {
         let gateway = InMemorySetupGuideGateway(model(.chooseApprover, .choose))
         let c = SetupGuideCoordinator(enabled: false) { gateway }

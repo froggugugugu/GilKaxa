@@ -25,11 +25,11 @@ struct SaveLoginView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .locked:
-            ProgressView("Face ID で解錠しています").accessibilityIdentifier("autofill.unlocking")
+            ProgressView("\(BiometryWording.name) で解錠しています").accessibilityIdentifier("autofill.unlocking")
         case .retry:
             AutoFillMessageView(
-                symbol: "faceid", title: "解錠できませんでした",
-                message: "Face ID が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
+                symbol: BiometryWording.symbol, title: "解錠できませんでした",
+                message: "\(BiometryWording.name) が通りませんでした。もう一度試すか、GilKaxa のアプリを開いてパスワードで解錠してください。",
                 actionTitle: "再試行", action: { Task { await model.prepare(request) } }
             )
         case .needsApp:

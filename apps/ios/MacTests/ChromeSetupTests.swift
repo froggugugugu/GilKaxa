@@ -44,6 +44,22 @@ final class ChromeSetupTests: XCTestCase {
         try registration.unregister(inChosenFolder: chrome) // 無ければ何もしない
     }
 
+    /// ダウンロードしたまま開いたアプリ(App Translocation の一時的な場所)では、その場所をマニフェストに書かない。
+    func testRegisterIsRefusedWhileTheAppRunsFromAppTranslocation() async throws {
+        let moved = URL(fileURLWithPath: "/private/var/folders/ab/cd/T/AppTranslocation/8F1E2D3C-0000-4000-8000-000000000001/d/GilKaxa.app/Contents/Helpers/GilKaxaNativeHost.app/Contents/MacOS/GilKaxaNativeHost")
+        let translocated = ChromeHostRegistration(extensionId: extensionId, helperExecutable: moved)
+        XCTAssertTrue(translocated.isTranslocated)
+        XCTAssertFalse(registration.isTranslocated)
+        XCTAssertThrowsError(try translocated.register(inChosenFolder: chrome)) { XCTAssertEqual($0 as? ChromeHostError, .translocated) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "何も書かない")
+
+        let chosen = chrome
+        let model = ChromeSetupModel(registration: translocated, enabled: true) { chosen }
+        await model.register()
+        XCTAssertEqual(model.notice, .failed(.translocated))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testChoosingTheHostsFolderItselfWorksToo() throws {
         try FileManager.default.createDirectory(at: hosts, withIntermediateDirectories: true)
         try registration.register(inChosenFolder: hosts)

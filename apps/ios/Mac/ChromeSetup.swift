@@ -12,6 +12,9 @@ enum ChromeHostError: Error, Equatable {
     /// 同じ名前のファイルが GilKaxa のものではない(上書きも削除もしない)。
     case foreignFile
     case writeFailed
+    /// アプリが App Translocation の場所(ダウンロードしたまま開いたときの、一時的な読み取り専用の写し)から動いている。
+    /// その場所は次の起動で変わるので、マニフェストに書かない。
+    case translocated
 }
 
 struct ChromeHostRegistration {
@@ -45,6 +48,9 @@ struct ChromeHostRegistration {
     }
 
     var isAvailable: Bool { manifest() != nil }
+
+    /// ヘルパーが App Translocation の場所にある(パスに `/AppTranslocation/`)。
+    var isTranslocated: Bool { helperExecutable?.path.contains("/AppTranslocation/") ?? false }
 
     /// マニフェストの中身(Chrome の Native Messaging の形)。作れなければ nil。
     func manifest() -> Data? {
@@ -82,6 +88,7 @@ struct ChromeHostRegistration {
     /// マニフェストを書く。GilKaxa のものでないファイルがあれば上書きしない。
     func register(inChosenFolder chosen: URL) throws {
         guard let data = manifest() else { throw ChromeHostError.unavailable }
+        guard !isTranslocated else { throw ChromeHostError.translocated }
         guard let folder = Self.hostsFolder(for: chosen) else { throw ChromeHostError.notChromeFolder }
         guard status(inChosenFolder: chosen) != .foreign else { throw ChromeHostError.foreignFile }
         do {

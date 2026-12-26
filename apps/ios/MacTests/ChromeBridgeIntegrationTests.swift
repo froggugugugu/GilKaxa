@@ -150,5 +150,20 @@ final class ChromeBridgeIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(results["match"]?["helperStderrBytes"] as? Int, 0)
         XCTAssertEqual(results["noMatch"]?["helperStderrBytes"] as? Int, 0)
+
+        // 無効化の印(ADR-018 (g)): 本体が残した印がある置き場では、候補の有無を出さずに not_ready(パネルで生体も求めない)
+        let account = try JSONSerialization.jsonObject(with: Data(contentsOf: dataDirectory.appendingPathComponent("account.json"))) as? [String: Any]
+        let deviceId = try XCTUnwrap(account?["device_id"] as? String)
+        try Data(deviceId.utf8).write(to: dataDirectory.appendingPathComponent("device-revoked"))
+        let offeredBefore = approver.offered.count
+        let requestId = UUID().uuidString.lowercased()
+        let request = try JSONSerialization.data(withJSONObject: ["version": 1, "type": "fill", "requestId": requestId, "origin": "https://www.bank.example"])
+        var answer: [String: Any]?
+        _ = coordinator.receive(request) { answer = (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        for _ in 0..<400 where answer == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(answer?["type"] as? String, "error")
+        XCTAssertEqual(answer?["code"] as? String, "not_ready")
+        XCTAssertEqual(answer?["requestId"] as? String, requestId)
+        XCTAssertEqual(approver.offered.count, offeredBefore, "候補を出していない")
     }
 }

@@ -9,15 +9,48 @@ final class RecoveryWatchModel: ObservableObject {
     @Published var errorMessage: String?
     /// 復旧で作り直したキットの保存の確認(新しい端末で完了した直後。保存を確認するまで画面を覆う)。
     @Published var recoveredKit: RecoveredKitBackend?
+    /// 取り消しの画面を出しているか。出しているあいだは、取り消せる完了が無くなっても帯を残す
+    ///(画面は帯に付いているので、帯が消えると「取り消しました」を出す前に閉じてしまう)。
+    @Published var undoPresented = false
+    /// 家族のだれか(自分のほか)の進行中の復旧。同期のたびに読み直す(家族全員の端末に知らせる。ADR-004 判断 8)。
+    @Published private(set) var familyNotices: [RecoveryNoticeModel] = []
+    /// [familyNotices] を読んだ時点([uptime] の値)。
+    private var familyReadAt: TimeInterval = 0
 
     private let gateway: () -> RecoveryWatchGateway?
     private let uptime: () -> TimeInterval
-    /// 状態を読んだ時点(端末の起動からの経過。壁時計は使わない)。
+    /// 状態を読んだ時点([uptime] の値。壁時計は使わない)。
     private var readAt: TimeInterval = 0
+    /// 読み直しの通し番号(後から始めた読み直しを、古い応答で上書きしない)。
+    private var generation = 0
 
-    init(gateway: @escaping () -> RecoveryWatchGateway?, uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+    /// スリープのあいだも進む、単調な時計(秒)。`ProcessInfo.systemUptime` はスリープ中に止まるので、
+    /// 残り時間が実際より長く出る。壁時計と違い、利用者が時刻を変えても動かない。
+    nonisolated static func continuousSeconds() -> TimeInterval {
+        TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000
+    }
+
+    init(gateway: @escaping () -> RecoveryWatchGateway?, uptime: @escaping () -> TimeInterval = { RecoveryWatchModel.continuousSeconds() }) {
         self.gateway = gateway
         self.uptime = uptime
+    }
+
+    /// 帯を出すか。
+    var showsBanner: Bool { alert != nil || !undos.isEmpty || undoPresented || !familyNotices.isEmpty }
+
+    /// 家族の知らせを読み直す(通信しない。同期の状態が変わるたび・ロック・解錠で呼ぶ)。
+    func refreshFamily() {
+        let read = (gateway()?.familyInProgress ?? []).filter { !$0.isSelf }
+        familyReadAt = uptime()
+        if read != familyNotices { familyNotices = read }
+    }
+
+    /// 家族の知らせの文(本人向けの「止める」の帯とは別。止めるのは本人・承認者・管理者)。
+    func familyMessage(_ n: RecoveryNoticeModel) -> String {
+        let elapsed = Int64(max(0, uptime() - familyReadAt))
+        let left = n.remaining(elapsed)
+        let when = left > 0 ? "\(RecoveryRemainingText.text(seconds: left))で、新しい端末が保管庫を開けるようになります" : "待機の 48 時間が過ぎています"
+        return "\(n.memberName)のアカウントの復旧が進んでいます(\(when))。本人に心当たりがあるか、確かめてください。"
     }
 
     /// 進行中の自分への要求。
@@ -29,8 +62,13 @@ final class RecoveryWatchModel: ObservableObject {
     var elapsedSeconds: Int64 { Int64(max(0, uptime() - readAt)) }
 
     func refresh() async {
+        refreshFamily()
+        generation += 1
+        let mine = generation
         guard let g = gateway() else { status = nil; return }
-        switch await g.status() {
+        let result = await g.status()
+        guard mine == generation else { return }
+        switch result {
         case .success(let s):
             readAt = uptime()
             status = s

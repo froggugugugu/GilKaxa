@@ -75,6 +75,110 @@ final class RecoveryTests: XCTestCase {
         XCTAssertNil(model.status)
     }
 
+    /// 読み直しが失敗し続けても、残り時間は読んだ時点からの経過で減る(「あと 48 時間」のまま残らない)。
+    func testRemainingTimeKeepsCountingDownWhenRefreshFails() async {
+        var s = RecoveryStatusModel()
+        s.incoming = [InMemoryRecoveryWatchGateway.request("r1", seconds: 172_800)]
+        let gateway = InMemoryRecoveryWatchGateway(s)
+        var now: TimeInterval = 1_000
+        let model = watch(gateway) { now }
+        await model.refresh()
+        gateway.statusFailure = .network
+        now += 3_600 * 10 // スリープを含めて 10 時間
+        await model.refresh()
+        let alert = model.alert!
+        XCTAssertTrue(model.alertMessage(alert).contains("あと 38 時間"), model.alertMessage(alert))
+        now += 3_600 * 40
+        XCTAssertEqual(model.remainingText(alert), "まもなく")
+    }
+
+    /// 既定の時計は、スリープ中も進む単調な時計(起動からの経過 `systemUptime` はスリープ中に止まる)。
+    func testDefaultClockIsMonotonicAndNeverBehindTheAwakeUptime() {
+        let a = RecoveryWatchModel.continuousSeconds()
+        let awake = ProcessInfo.processInfo.systemUptime
+        let b = RecoveryWatchModel.continuousSeconds()
+        XCTAssertGreaterThanOrEqual(b, a)
+        XCTAssertGreaterThanOrEqual(b, awake - 1, "スリープの分だけ、起きていた時間より長い(短くはならない)")
+        XCTAssertEqual(TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000, b, accuracy: 1)
+    }
+
+    /// 遅れて届いた古い応答で、後から読んだ内容を上書きしない。
+    func testAStaleStatusDoesNotOverwriteANewerOne() async {
+        @MainActor final class SlowFirst: RecoveryWatchGateway {
+            var calls = 0
+            var familyInProgress: [RecoveryNoticeModel] { [] }
+            func status() async -> Result<RecoveryStatusModel, RecoveryFailure> {
+                calls += 1
+                var s = RecoveryStatusModel()
+                if calls == 1 {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    s.incoming = [InMemoryRecoveryWatchGateway.request("old")]
+                    s.alert = s.incoming.first
+                }
+                return .success(s)
+            }
+            func cancel(requestId: String) async -> RecoveryFailure? { nil }
+            func undo(requestId: String, secretKey: String, oldPassword: String) async -> RecoveryFailure? { nil }
+        }
+        let gateway = SlowFirst()
+        let model = RecoveryWatchModel(gateway: { gateway }, uptime: { 0 })
+        let first = Task { await model.refresh() }
+        while gateway.calls == 0 { await Task.yield() }
+        await model.refresh() // 後から始めた読み直し(止めた後の状態)
+        XCTAssertNil(model.alert)
+        await first.value
+        XCTAssertNil(model.alert, "古い応答で、止めた知らせが戻らない")
+        XCTAssertEqual(gateway.calls, 2)
+    }
+
+    /// 取り消せる完了が 1 件だけでも、取り消しの画面を出しているあいだは帯を残す(「取り消しました」を出す前に閉じない)。
+    func testBannerStaysWhileTheUndoScreenIsOpenEvenAfterTheLastUndoIsGone() async {
+        var s = RecoveryStatusModel()
+        s.undos = [RecoveryUndoModel(requestId: "u1", completedAt: Date(), secondsLeft: 86_400)]
+        let model = watch(InMemoryRecoveryWatchGateway(s))
+        await model.refresh()
+        XCTAssertTrue(model.showsBanner)
+        model.undoPresented = true
+        let screen = RecoveryUndoViewModel(watch: model)
+        screen.oldPassword = "old"
+        await screen.submit()
+        XCTAssertTrue(screen.done)
+        XCTAssertTrue(model.undos.isEmpty)
+        XCTAssertTrue(model.showsBanner, "画面を閉じるまで残す")
+        model.undoPresented = false
+        XCTAssertFalse(model.showsBanner)
+    }
+
+    /// 家族のだれかの復旧: 自分のほかの人の分だけを帯に出す。本人向けの帯(止める)とは別の文で、残りは経過で減る。
+    func testFamilyNoticesShowOthersOnlyAndCountDown() async {
+        let gateway = InMemoryRecoveryWatchGateway()
+        gateway.familyInProgress = [
+            RecoveryNoticeModel(memberId: "m-child", memberName: "子", isSelf: false, remaining: { max(0, 172_800 - $0) }),
+            RecoveryNoticeModel(memberId: "m-me", memberName: "あなた", isSelf: true, remaining: { max(0, 100 - $0) }),
+        ]
+        var now: TimeInterval = 0
+        let model = watch(gateway) { now }
+        XCTAssertFalse(model.showsBanner)
+        model.refreshFamily()
+        XCTAssertEqual(model.familyNotices.map(\.memberId), ["m-child"])
+        XCTAssertTrue(model.showsBanner, "家族の復旧だけでも帯を出す")
+        XCTAssertNil(model.alert, "本人向けの「止める」は出さない")
+        let text = model.familyMessage(model.familyNotices[0])
+        XCTAssertTrue(text.contains("子のアカウントの復旧が進んでいます"), text)
+        XCTAssertTrue(text.contains("あと 48 時間"), text)
+        XCTAssertFalse(text.contains("止めてください"), "本人向けの文と区別する")
+        now = 3_600 * 47
+        XCTAssertTrue(model.familyMessage(model.familyNotices[0]).contains("あと 1 時間"))
+        now = 3_600 * 49
+        XCTAssertTrue(model.familyMessage(model.familyNotices[0]).contains("48 時間が過ぎています"))
+
+        // ロック(同期の値が空になる)・復旧の終わりで消える
+        gateway.familyInProgress = []
+        await model.refresh()
+        XCTAssertTrue(model.familyNotices.isEmpty)
+        XCTAssertFalse(model.showsBanner)
+    }
+
     func testCancelFailureIsShown() async {
         var s = RecoveryStatusModel()
         s.incoming = [InMemoryRecoveryWatchGateway.request()]
@@ -466,11 +570,27 @@ final class RecoveryTests: XCTestCase {
         let approveFailure = await fatherSetup.approve(recoveryQr: ticket.recoveryQr)
         XCTAssertNil(approveFailure)
 
+        // 家族の端末(ここでは父): 次の同期で、子の復旧が進んでいることが分かる(ADR-004 判断 8。画面を開かなくても帯に出す)
+        _ = try await father.syncNow()
+        let seenByFather = father.familyRecoveriesInProgress
+        XCTAssertEqual(seenByFather.count, 1)
+        XCTAssertEqual(seenByFather.first?.isSelf, false)
+        XCTAssertEqual(seenByFather.first?.memberDisplayName, "子")
+        XCTAssertEqual(Double(seenByFather.first?.secondsUntilAvailable ?? 0), 172_800, accuracy: 60)
+
         // 本人の端末: 進行中の知らせが出て、止められる。残りは約 48 時間
         let childWatch = RecoveryWatchModel(gateway: { KotlinRecoveryWatchGateway(runtime: childRuntime) })
+        _ = try await child.syncNow()
         await childWatch.refresh()
+        XCTAssertTrue(childWatch.familyNotices.isEmpty, "自分への要求は、家族の知らせには出さない(止められる帯で出す)")
         let alert = try XCTUnwrap(childWatch.alert)
         XCTAssertEqual(alert.stage, .waiting)
+        // 「進行中」と「知らせる 1 件」は Kotlin の値の写し
+        let kotlin = (try await childRuntime.familyRecoveryStatus() as? RecoveryResultOk<AnyObject>)?.value as? FamilyRecoveryStatus
+        XCTAssertNotNil(kotlin)
+        XCTAssertEqual(kotlin?.alert?.requestId, alert.requestId)
+        XCTAssertEqual(alert.inProgress, kotlin?.alert?.stage.inProgress)
+        XCTAssertTrue(alert.inProgress)
         XCTAssertTrue(alert.canCancel)
         XCTAssertEqual(alert.approverName, "父")
         XCTAssertEqual(alert.remaining(0), 172_800, accuracy: 5)

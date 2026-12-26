@@ -82,7 +82,7 @@ enum RecoveryMapper {
             requestId: v.requestId, memberId: v.memberId,
             memberName: v.memberId == selfMemberId ? "あなた" : name(v.memberDisplayName, memberId: v.memberId),
             approverName: v.approverMemberId == selfMemberId ? "あなた" : name(v.approverDisplayName, memberId: v.approverMemberId),
-            stage: stage(v.stage), canCancel: v.canCancel, configLost: v.configLost,
+            stage: stage(v.stage), inProgress: v.stage.inProgress, canCancel: v.canCancel, configLost: v.configLost,
             remaining: { v.remainingSeconds(elapsedSinceReadSeconds: $0) }
         )
     }
@@ -97,7 +97,8 @@ enum RecoveryMapper {
                     remaining: { n.remainingSeconds(elapsedSinceReadSeconds: $0) }
                 )
             },
-            undos: s.undos.map { RecoveryUndoModel(requestId: $0.requestId, completedAt: date($0.completedAt), secondsLeft: $0.secondsLeft) }
+            undos: s.undos.map { RecoveryUndoModel(requestId: $0.requestId, completedAt: date($0.completedAt), secondsLeft: $0.secondsLeft) },
+            alert: s.alert.map { request($0, selfMemberId: selfMemberId) }
         )
     }
 
@@ -117,6 +118,18 @@ final class KotlinRecoveryWatchGateway: RecoveryWatchGateway {
 
     /// 自分のメンバー ID(解錠中だけ分かる。分からなくても、本人への要求は `incoming` で区別できる)。
     private var selfMemberId: String? { (runtime.currentState as? AppStateUnlocked)?.vault.memberId }
+
+    var familyInProgress: [RecoveryNoticeModel] {
+        guard let vault = (runtime.currentState as? AppStateUnlocked)?.vault else { return [] }
+        return vault.familyRecoveriesInProgress.map { p in
+            let left = p.secondsUntilAvailable
+            return RecoveryNoticeModel(
+                memberId: p.memberId,
+                memberName: p.isSelf ? "あなた" : RecoveryMapper.name(p.memberDisplayName, memberId: p.memberId), isSelf: p.isSelf,
+                remaining: { max(0, left - max(0, $0)) }
+            )
+        }
+    }
 
     func status() async -> Result<RecoveryStatusModel, RecoveryFailure> {
         let me = selfMemberId

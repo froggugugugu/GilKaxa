@@ -205,6 +205,7 @@ final class AppContainer: ObservableObject, SessionLocker {
             identityWatch = vault.watchSyncStatus { [weak self, weak vault] info in
                 MainActor.assumeIsolated {
                     guard let self, let vault, !vault.isLocked else { return }
+                    self.recoveryWatch.refreshFamily() // 家族の復旧の知らせ(同期の応答から)
                     if SyncState(kotlin: info) == .deviceRevoked { self.identities.clear() } else { self.identities.update(vault.credentialIdentities, passkeys: vault.passkeyCredentialIdentities) }
                 }
             }

@@ -7,8 +7,6 @@ import Foundation
 enum RecoveryStageModel: Equatable {
     case waiting, ready, collected, cancelled, completed, expired, unknown
 
-    var inProgress: Bool { self == .waiting || self == .ready || self == .collected }
-
     var title: String {
         switch self {
         case .waiting: return "待機中"
@@ -48,6 +46,8 @@ struct RecoveryRequestModel: Identifiable, Equatable {
     let memberName: String
     let approverName: String
     let stage: RecoveryStageModel
+    /// 進行中か(Kotlin の `RecoveryStage.inProgress` の写し。Swift で段階から決めない)。
+    let inProgress: Bool
     /// この端末から止められるか(Kotlin の判定)。
     let canCancel: Bool
     /// 断片が渡った後に完了せず終わった(本人の設定は消えている)。
@@ -59,7 +59,7 @@ struct RecoveryRequestModel: Identifiable, Equatable {
 
     static func == (a: RecoveryRequestModel, b: RecoveryRequestModel) -> Bool {
         a.requestId == b.requestId && a.memberId == b.memberId && a.memberName == b.memberName && a.approverName == b.approverName
-            && a.stage == b.stage && a.canCancel == b.canCancel && a.configLost == b.configLost && a.remaining(0) == b.remaining(0)
+            && a.stage == b.stage && a.inProgress == b.inProgress && a.canCancel == b.canCancel && a.configLost == b.configLost && a.remaining(0) == b.remaining(0)
     }
 }
 
@@ -98,8 +98,8 @@ struct RecoveryStatusModel: Equatable {
     /// この端末が取り消せる完了(新しい順)。
     var undos: [RecoveryUndoModel] = []
 
-    /// 進行中の自分への要求(あれば 1 件)。
-    var alert: RecoveryRequestModel? { incoming.first { $0.stage.inProgress } }
+    /// 進行中の自分への要求(あれば 1 件。Kotlin の `FamilyRecoveryStatus.alert` の写し)。
+    var alert: RecoveryRequestModel?
 }
 
 /// 自分のアカウントが家族リカバリーで復旧された記録(`FamilyRecoveryRecord` の写し)。
@@ -211,6 +211,9 @@ enum RecoveryFailure: Error, Equatable {
 /// 見張り・停止・取り消しの口(`AppRuntime`。ロック中でも、無効化された本人の端末でも使える)。
 @MainActor
 protocol RecoveryWatchGateway: AnyObject {
+    /// 家族のだれかの進行中の復旧(同期の応答から。`UnlockedVault.familyRecoveriesInProgress` の写し)。
+    /// 通信しない。ロック中・未同期は空。残り時間は端末の時計で数えた目安。
+    var familyInProgress: [RecoveryNoticeModel] { get }
     func status() async -> Result<RecoveryStatusModel, RecoveryFailure>
     func cancel(requestId: String) async -> RecoveryFailure?
     /// 完了を取り消す。`oldPassword` は、選んだ完了の直前のマスターパスワード。`secretKey` が空なら端末に置いた SK。
@@ -247,6 +250,7 @@ final class InMemoryRecoveryWatchGateway: RecoveryWatchGateway {
     var current = RecoveryStatusModel()
     var statusFailure: RecoveryFailure?
     var nextFailure: RecoveryFailure?
+    var familyInProgress: [RecoveryNoticeModel] = []
     private(set) var statusCalls = 0
     private(set) var cancelled: [String] = []
     private(set) var undone: [(requestId: String, secretKey: String, oldPassword: String)] = []
@@ -259,6 +263,8 @@ final class InMemoryRecoveryWatchGateway: RecoveryWatchGateway {
     ) -> RecoveryRequestModel {
         RecoveryRequestModel(
             requestId: id, memberId: "m-\(id)", memberName: member, approverName: approver, stage: stage,
+            // 見本とテストの値(本物は Kotlin が決める)
+            inProgress: stage == .waiting || stage == .ready || stage == .collected,
             canCancel: canCancel, configLost: configLost, remaining: { max(0, seconds - max(0, $0)) }
         )
     }
@@ -266,7 +272,10 @@ final class InMemoryRecoveryWatchGateway: RecoveryWatchGateway {
     func status() async -> Result<RecoveryStatusModel, RecoveryFailure> {
         statusCalls += 1
         if let f = statusFailure { return .failure(f) }
-        return .success(current)
+        // Kotlin の役: 進行中の自分への要求を 1 件選ぶ
+        var s = current
+        s.alert = s.incoming.first { $0.inProgress }
+        return .success(s)
     }
 
     private func replaceStage(_ list: [RecoveryRequestModel], _ requestId: String) -> [RecoveryRequestModel] {
@@ -274,7 +283,7 @@ final class InMemoryRecoveryWatchGateway: RecoveryWatchGateway {
             r.requestId == requestId
                 ? RecoveryRequestModel(
                     requestId: r.requestId, memberId: r.memberId, memberName: r.memberName, approverName: r.approverName,
-                    stage: .cancelled, canCancel: false, configLost: r.configLost, remaining: r.remaining
+                    stage: .cancelled, inProgress: false, canCancel: false, configLost: r.configLost, remaining: r.remaining
                 )
                 : r
         }

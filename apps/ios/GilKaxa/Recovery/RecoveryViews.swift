@@ -49,7 +49,6 @@ struct VerificationWordsView: View {
 struct RecoveryBanner: View {
     @ObservedObject var watch: RecoveryWatchModel
     @State private var stopping: RecoveryRequestModel?
-    @State private var showUndo = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -62,12 +61,21 @@ struct RecoveryBanner: View {
                     ) { stopping = r }
                 }
             }
+            // 家族のだれかの復旧(本人向けの赤い帯とは区別する: 色は注意、ボタンは無い)
+            ForEach(watch.familyNotices) { n in
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    row(
+                        symbol: "person.2.badge.key", tint: Theme.Palette.warning, text: watch.familyMessage(n),
+                        id: "recovery.familyNotice.\(n.memberId)", action: nil, actionId: ""
+                    ) {}
+                }
+            }
             if !watch.undos.isEmpty {
                 row(
                     symbol: Theme.Symbol.securityWarning, tint: Theme.Palette.warning,
                     text: "あなたのアカウントは、家族リカバリーで復旧されました。心当たりが無ければ、取り消せます(\(RecoveryRemainingText.days(seconds: watch.undos[0].secondsLeft)))。",
                     id: "recovery.undo", action: "取り消す", actionId: "recovery.undo.open"
-                ) { showUndo = true }
+                ) { watch.undoPresented = true }
             }
         }
         .confirmationDialog("復旧を止めますか?", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible, presenting: stopping) { r in
@@ -80,8 +88,8 @@ struct RecoveryBanner: View {
         .alert("操作できませんでした", isPresented: Binding(get: { watch.errorMessage != nil }, set: { if !$0 { watch.errorMessage = nil } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(watch.errorMessage ?? "") }
-        .sheet(isPresented: $showUndo) {
-            NavigationStack { RecoveryUndoView(model: RecoveryUndoViewModel(watch: watch)) { showUndo = false } }.macSheetSize()
+        .sheet(isPresented: $watch.undoPresented) {
+            NavigationStack { RecoveryUndoView(model: RecoveryUndoViewModel(watch: watch)) { watch.undoPresented = false } }.macSheetSize()
         }
     }
 
@@ -412,8 +420,8 @@ struct FamilyRecoveryContent: View {
 
     @ViewBuilder private var requestsSection: some View {
         if let s = watch.status {
-            let mine = s.incoming.filter { $0.stage.inProgress || $0.configLost }
-            let approved = s.approved.filter { $0.stage.inProgress }
+            let mine = s.incoming.filter { $0.inProgress || $0.configLost }
+            let approved = s.approved.filter { $0.inProgress }
             // 自分への要求・自分が承認した要求は上の行で出すので、家族の知らせからは除く
             let shown = Set(mine.map(\.memberId) + approved.map(\.memberId))
             let family = s.family.filter { !$0.isSelf && !shown.contains($0.memberId) }
@@ -436,7 +444,7 @@ struct FamilyRecoveryContent: View {
         TimelineView(.periodic(from: .now, by: 60)) { _ in
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text("\(r.memberName)の復旧(承認者: \(r.approverName))").font(.body)
-                Text(r.configLost && !r.stage.inProgress
+                Text(r.configLost && !r.inProgress
                     ? "完了せずに終わりました。家族リカバリーの設定は消えています。設定し直してください。"
                     : [r.stage.title, watch.remainingText(r)].compactMap { $0 }.joined(separator: "・"))
                     .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
@@ -483,6 +491,8 @@ enum RecoveryBackend {
         switch UserDefaults.standard.string(forKey: "gkxDemoRecovery") {
         case "alert":
             s.incoming = [InMemoryRecoveryWatchGateway.request("demo-request", approver: "花子", seconds: 172_800 - 60)]
+        case "undoOne": // 取り消せる完了が 1 件(取り消すと帯に出すものが無くなる)
+            s.undos = [RecoveryUndoModel(requestId: "demo-undo-1", completedAt: Date().addingTimeInterval(-86_400), secondsLeft: 29 * 86_400)]
         case "undo":
             s.undos = [
                 RecoveryUndoModel(requestId: "demo-undo-2", completedAt: Date().addingTimeInterval(-86_400), secondsLeft: 29 * 86_400),

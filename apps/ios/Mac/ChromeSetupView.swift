@@ -92,6 +92,7 @@ extension ChromeSetupModel.Notice {
         case .failed(.notChromeFolder): return "Chrome のフォルダではありません。「Google」の中の「Chrome」を選んでください。"
         case .failed(.foreignFile): return "同じ名前の、GilKaxa のものではない設定があります。変更していません。"
         case .failed(.unavailable): return "この版では Chrome の連携を使えません。"
+        case .failed(.translocated): return "GilKaxa を「アプリケーション」フォルダへ移してから開き直し、もう一度お試しください。いまの場所では、連携を設定できません。"
         case .failed(.writeFailed): return "設定を書き込めませんでした。フォルダを選び直して、もう一度お試しください。"
         }
     }

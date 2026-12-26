@@ -60,6 +60,8 @@ final class KotlinSetupGuideGateway: SetupGuideGateway {
         let enabled = await autoFillEnabled()
         #endif
         guard !vault.isLocked, let g = try? await vault.setupGuide(autoFillEnabled: enabled) else { return nil }
+        // 問い合わせのあいだにロックされたら、案内を立てない
+        guard !vault.isLocked else { return nil }
         let next: SetupStepModel = g.next == .chooseApprover ? .chooseApprover : (g.next == .enableAutofill ? .enableAutoFill : .done)
         let approver: ApproverSetupModel
         switch g.approver {
@@ -95,6 +97,8 @@ final class SetupGuideCoordinator: ObservableObject {
 
     private let gateway: () -> SetupGuideGateway?
     private let enabled: Bool
+    /// 読み直しの通し番号(後から始めた読み直しや、ロックでの片付けを、古い応答で上書きしない)。
+    private var generation = 0
 
     /// [enabled] が false なら何もしない(XCUITest の既定。DEBUG の起動引数 `-gkxSkipSetupGuide 1`)。
     init(enabled: Bool = true, gateway: @escaping () -> SetupGuideGateway?) {
@@ -108,7 +112,11 @@ final class SetupGuideCoordinator: ObservableObject {
     /// 読み直す(解錠の直後・設定の画面から戻ったとき・前面への復帰)。読めなければ前の値を消す。
     func refresh() async {
         guard enabled else { return }
-        model = await gateway()?.guide()
+        generation += 1
+        let mine = generation
+        let read = await gateway()?.guide()
+        guard mine == generation else { return }
+        model = read
     }
 
     /// 導入を終えた直後: することが残っていれば案内を出す。
@@ -121,6 +129,7 @@ final class SetupGuideCoordinator: ObservableObject {
 
     /// ロック・未導入に戻ったら消す。
     func clear() {
+        generation += 1
         model = nil
         presented = false
     }

@@ -492,6 +492,18 @@ final class KotlinAutoFillBackendTests: XCTestCase {
         guard case .unlocked(let stillWorks) = await backend.unlock() else { return XCTFail("ほかの backend には影響しない") }
         stillWorks.close()
 
+        // 無効化の印(ADR-018 (g)): 本体が残した印がある置き場は、生体を求めずに「本体を開く」に倒す
+        let account = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("account.json"))) as? [String: Any]
+        let deviceId = try XCTUnwrap(account?["device_id"] as? String)
+        let mark = dir.appendingPathComponent("device-revoked")
+        try Data(deviceId.utf8).write(to: mark)
+        let askedBeforeRevoked = auth.asked
+        guard case .needsApp = await backend.unlock() else { return XCTFail("無効化された端末では開かない") }
+        XCTAssertEqual(auth.asked, askedBeforeRevoked, "生体の確認を出さない")
+        try FileManager.default.removeItem(at: mark)
+        guard case .unlocked(let reopened) = await backend.unlock() else { return XCTFail("印が無ければ開く") }
+        reopened.close()
+
         // 生体の失敗・取り消し・未登録・無効化: 値に届かない
         auth.result = .failed
         guard case .failed = await backend.unlock() else { return XCTFail("Face ID の失敗") }

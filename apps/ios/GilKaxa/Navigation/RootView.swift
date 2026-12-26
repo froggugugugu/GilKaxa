@@ -62,7 +62,7 @@ private struct RecoveryOverlay<Content: View>: View {
         } else {
             content()
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if showsBanner, watch.alert != nil || !watch.undos.isEmpty { RecoveryBanner(watch: watch) }
+                    if showsBanner, watch.showsBanner { RecoveryBanner(watch: watch) }
                 }
         }
     }
