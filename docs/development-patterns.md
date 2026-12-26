@@ -154,6 +154,8 @@
 | 自動入力拡張(`apps/ios/AutoFill/`)で、本体の `Theme` や `PlatformCompat` の名前が見つからない | 拡張のターゲットに入るのは `AutoFill/` と `Shared/` だけ(`GilKaxa/` は入らない)。iOS と Mac の拡張は同じソースを使う | 本体と拡張の両方で要るものは `Shared/` に置く(`BiometryWording`、macOS 用の修飾子の代わり `ViewCompat.swift`)。OS の差は `#if os(...)`(Mac の拡張は `NSHostingController`・`loadView` で大きさを決める・保存の入口は iOS だけ) |
 | 中継ヘルパー(`GilKaxaNativeHost`)のテストで、応答が返らずに終了コード 0 で終わる | テストが要求を書いた直後に stdin を閉じている。ヘルパーは stdin の EOF を「拡張が先に切断した」と読み、応答を待たずにソケットを閉じる | Chrome と同じく、応答が返るまで stdin を開けておく(`NativeHostTests.runHost`。先に切る検査だけ `closeStdinEarly`) |
 | Chrome 拡張の受け口・ヘルパーのテストでソケットを作れない | UNIX ドメインソケットのパスは 104 バイトまで。`NSTemporaryDirectory()` の下は長い | テストのソケットは `/tmp/gkx-…/host.sock` に置く。本番のパスは `BridgeWire.socketPath()`(App Group のコンテナ直下。署名なしのビルドでは nil = 待ち受けない) |
+| `make mac-bridge-test` が node を見つけられない・`make mac-test` の中で結合が Skip される | テストのプロセスの PATH に node の場所が入らない | `make mac-bridge-test` は `command -v node` の結果を `TEST_RUNNER_GKX_NODE` で渡す(xcodebuild は `TEST_RUNNER_` を外してテストへ渡す)。`make mac-test` の中では `/opt/homebrew/bin`・`/usr/local/bin`・`/usr/bin` を探し、無ければ Skip |
+| 拡張のテストの偽物(`apps/extensions/chrome/test/fakes.js`)を変えたら `make mac-bridge-test` が落ちる | 結合の運転役 `tools/chrome-bridge-test/run.mjs` が `fakeChrome` と `input` を読む | 偽物の形を変えるときは `run.mjs` も直し、`make mac-bridge-test` を回す |
 | DEBUG の操作パネルに行を足したら、別の XCUITest が要素を見つけられなくなった | List は画面の外の行を作らない。途中に行を足すと、既存の行が画面の外へ出る | 行は最後に足す。起動引数で済むならパネルに足さない(`-gkxSelfCheck bad\|ok`)。テストは `tapVisible(in:)` で押す |
 | XCUITest のランナーが起動前に kill される・途中で打ち切られる | 同じ derivedData への xcodebuild の同時実行、または同じ Mac のほかのプロジェクトのビルドとテスト(load average が高い) | iOS のビルドとテストは同時に 1 つ。専用のシミュレータを ID で指定して(`IOS_DEST='platform=iOS Simulator,id=<UDID>'`)使い、負荷の低いときにフォアグラウンドで回す。並行して回すなら derivedData を分ける |
 | メンバー一覧が再起動で消える | `LocalSyncStore.members`(同期の応答のサーバーの申告)はメモリのみ | 起動後の同期で再取得する。共有の判断には使わない(検証できた名簿をローカル DB の `roster_state` / `roster_member` に保存して使う) |
@@ -210,6 +212,7 @@
 - 管理者向けのサーバーの異常は `ServerHealth`(判定)と `ServerHealthMonitor`(読むきっかけ = 管理者の解錠の直後と前面への復帰。60 秒以内は読み直さない。ロックで消す。自動ロックの期限を延ばさない)が持つ。Swift は表示だけ。`self_check` の `id` / `code` は文字列のまま扱う(列挙にしない。同期の応答で未知の列挙の値を受けると同期全体が止まるのと同じ落とし穴を作らない)
 - 拡張の画面(`apps/ios/AutoFill`)は、呼ばれるたびに生体を求め、生体が通るまで候補も値も出さない。QuickType バーの候補が選ばれたときも「画面が要る」と答えてから生体を通す(`provideCredentialWithoutUserInteraction` では値を返さない)。開けない理由(未導入・本体で未解錠・生体が使えない・生体の登録の変更・DB の版が違う)はまとめて「GilKaxa を開いて解錠してください」に倒す。画面を閉じるときに鍵をゼロ化する
 - 401 `device_revoked` は `SyncStatusKind.DEVICE_REVOKED`(他の 401 は `AUTH_FAILED`)。
+- 端末の無効化は置き場の印 `device-revoked`(`DeviceRevokedMark`。中身は端末の ID。ADR-018 (g))にも残す。本体が同期か家族リカバリーの見張りで知ったときに置き、`AutoFillReader.open` は印が有れば `AutoFillUnavailable.DEVICE_REVOKED` で開かない。消えるのは、新しい端末として登録したときと、同じ端末の同期が通ったときだけ(家族リカバリーの取り消しでは消さない)。値を出す入口を足すときは、この印を見る(`AutoFillReader.open` を通すか `DeviceRevokedMark.isSet`)
 - 同期の状態は `Incomplete` / `AwaitingApproval` / `MemberDisabled` を持つ。拒否された変更は `retryRejected` / `discardRejected` で利用者が選ぶ。承認待ち・無効のメンバーの書き込みはクライアントが保留し、承認後に送る。
 - リカバリーキットと接続 QR には管理者署名公開鍵 `ak` が入る(新端末登録・復旧での信頼の起点)。
 - libsodium の版(1.0.22)は読み込み時に照合する。
