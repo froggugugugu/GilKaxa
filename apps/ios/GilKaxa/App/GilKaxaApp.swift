@@ -7,6 +7,13 @@ struct GilKaxaApp: App {
     @StateObject private var container = AppContainer()
     @StateObject private var imports = ImportCoordinator()
 
+    #if os(macOS)
+    init() {
+        // Chrome 拡張の受け口(ADR-023)。署名なしのビルドとテストのホストでは始まらない
+        BridgeService.startIfPossible()
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             #if DEBUG
