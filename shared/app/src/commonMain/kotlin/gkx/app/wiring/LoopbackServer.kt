@@ -16,6 +16,8 @@ import gkx.domain.ResealAuthorship
 import gkx.domain.ServerWriteOutcome
 import gkx.domain.ServerWriteRule
 import gkx.domain.VersionAuthorship
+import gkx.platform.Clock
+import gkx.platform.SystemClock
 import gkx.sync.HttpRequestData
 import gkx.sync.HttpResponseData
 import gkx.sync.Json
@@ -122,6 +124,7 @@ class LoopbackServer(
 
     private class Version(
         val version: Long, val seq: Long, val blob: String, val deleted: Boolean, val author: String, val generation: Long, val resealed: Boolean,
+        val createdAt: Long,
         /** 封じ直しの版だけ: 最後に内容を変えた版の更新者と日時(前の版から写す。端末は申告しない)。 */
         val originalAuthor: String? = null, val originalCreatedAt: Long? = null,
     )
@@ -144,9 +147,18 @@ class LoopbackServer(
     private val recoveryRequests = LinkedHashMap<String, RecoveryRequest>()
     private val recoveryUndos = HashMap<String, ArrayList<RecoveryUndo>>() // 本人 -> 退避(古い順)
 
-    /** サーバーの時計(Unix 秒)。 */
+    /**
+     * サーバーの時計(Unix 秒)。家族リカバリーの待機・失効・取り消しの期限に使う(固定の値から始め、[advanceClock] で進める)。
+     * アイテムの版の日時には使わない([itemClock])。
+     */
     var now: Long = 1_800_000_000L
         private set
+
+    /**
+     * アイテムの版の `created_at` を付ける時計。既定は実時刻(端末の時計と同じ)。
+     * 固定の日付にすると、その日付が過去になったときに、端末の時計で数える表示(ゴミ箱の 30 日)が合わなくなる。
+     */
+    var itemClock: Clock = SystemClock
 
     /** サーバーの時計を進める(家族リカバリーの 48 時間の待機・7 日の失効・30 日の取り消しの期限の確認用)。 */
     fun advanceClock(seconds: Long) {
@@ -414,7 +426,7 @@ class LoopbackServer(
 
     private fun itemJson(vaultId: String, itemId: String, l: Version) =
         "{\"vault_id\":\"$vaultId\",\"item_id\":\"$itemId\",\"version\":${l.version},\"seq\":${l.seq},\"blob\":\"${l.blob}\"," +
-            "\"deleted\":${l.deleted},\"author_member\":\"${l.author}\",\"created_at\":$ITEM_CREATED_AT,\"key_generation\":${l.generation},\"resealed\":${l.resealed}" +
+            "\"deleted\":${l.deleted},\"author_member\":\"${l.author}\",\"created_at\":${l.createdAt},\"key_generation\":${l.generation},\"resealed\":${l.resealed}" +
             (if (l.resealed && l.originalAuthor != null) ",\"original_author_member\":\"${l.originalAuthor}\",\"original_created_at\":${l.originalCreatedAt}" else "") + "}"
 
     /** 判定順: 権限(403)→ 存在(404)→ `base_version`(409)→ 世代(409)→ 封じ直しの印(400)。 */
@@ -443,15 +455,15 @@ class LoopbackServer(
                 seq++
                 // 封じ直しの版には、前の版の元の更新者と日時を写す(封じ直しが続いても、最後に内容を変えた版のものが残る)
                 val original = head?.takeIf { outcome.storedResealed }?.let {
-                    ResealAuthorship.originalFor(VersionAuthorship(it.author, ITEM_CREATED_AT, it.resealed, it.originalAuthor, it.originalCreatedAt))
+                    ResealAuthorship.originalFor(VersionAuthorship(it.author, it.createdAt, it.resealed, it.originalAuthor, it.originalCreatedAt))
                 }
                 val l = Version(
                     outcome.version, seq, if (deleting) "" else o.str("blob"), deleting, m.id, outcome.storedKeyGeneration, outcome.storedResealed,
-                    originalAuthor = original?.authorMember, originalCreatedAt = original?.updatedAt,
+                    createdAt = itemClock.nowEpochMillis() / 1000, originalAuthor = original?.authorMember, originalCreatedAt = original?.updatedAt,
                 )
                 versions += l
                 log += Change(seq, vaultId, "item", snapshot = itemJson(vaultId, itemId, l))
-                resp(200, "{\"version\":${l.version},\"seq\":${l.seq},\"created_at\":$ITEM_CREATED_AT}")
+                resp(200, "{\"version\":${l.version},\"seq\":${l.seq},\"created_at\":${l.createdAt}}")
             }
         }
     }
@@ -1014,9 +1026,6 @@ class LoopbackServer(
 
         /** 無効化された端末が要求を見張れるのは、無効化が要求の開始の 30 日前より後のとき。 */
         private const val REVOKED_WATCH_SECONDS = 30L * 24 * 3600
-
-        /** アイテムの版の `created_at`(この模擬サーバーは時計と結び付けず、固定の値を返す)。 */
-        private const val ITEM_CREATED_AT = 1_800_000_000L
 
         /** `status` の `incoming` / `approved` に入れる期間(直近 30 日)。 */
         private const val RECENT_SECONDS = 30L * 24 * 3600

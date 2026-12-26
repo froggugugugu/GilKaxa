@@ -557,6 +557,11 @@ class SwiftBridgeApiTest {
         runSync { v.syncNow() }
         assertTrue(v.listItems().isEmpty())
         assertEquals(3, server.itemWriteCount)
+        // 版の日時は実時刻で付く(固定の日付にしない。固定だと、その日付が過去になったときにゴミ箱から消える)
+        val trashed = v.trash().single()
+        val realNow = gkx.platform.SystemClock.nowEpochMillis() / 1000
+        assertTrue(trashed.deletedAt in (realNow - 600)..realNow, "削除の時刻が今: ${trashed.deletedAt} / $realNow")
+        assertEquals(trashed.deletedAt + gkx.app.vault.ItemRepository.TRASH_RETENTION_SECONDS, trashed.expiresAt)
 
         // 管理者: メンバー全員(端末 0 台のメンバーも)
         val members = assertIs<AdminResult.Ok<List<gkx.app.admin.AdminMember>>>(runSync { assertNotNull(v.admin).members.members() }).value
