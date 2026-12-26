@@ -116,6 +116,8 @@ jobs:
       - run: make ios-check
       # Mac アプリ(署名なし。arm64 のランナー)。ビルドと単体テスト
       - run: make mac-test
+      # 拡張(node)→ 中継ヘルパー → アプリの受け口の結合。mac-test の中では node が無いと Skip されるので、必須として回す
+      - run: make mac-bridge-test XCODE_ARGS=GKX_SKIP_GRADLE=1
       # IOS_DEST の既定は iPhone 17。ランナーの Xcode に無い場合は make ios-test IOS_DEST=... で上書きする
       - run: xcrun simctl list devices available | grep -i iphone | head
       - run: make ios-test
