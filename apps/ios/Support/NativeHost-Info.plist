@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  中継ヘルパー(ターゲット GilKaxaNativeHost。ADR-023 / ADR-025)の Info.plist。
+  GKXChromeExtensionID は、呼んでよい Chrome 拡張の ID(ビルド設定 GKX_CHROME_EXTENSION_ID。Config/Base.xcconfig)。空なら誰も通さない。
+-->
+<plist version="1.0">
+<dict>
+	<key>GKXChromeExtensionID</key>
+	<string>$(GKX_CHROME_EXTENSION_ID)</string>
+</dict>
+</plist>

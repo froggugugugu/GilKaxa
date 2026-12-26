@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000035 /* GilKaxaAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000029 /* GilKaxaAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A3000000000000000000000A /* GilKaxaMacAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A30000000000000000000001 /* GilKaxaMacAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A4000000000000000000000A /* GilKaxaNativeHost.app in Embed Helpers */ = {isa = PBXBuildFile; fileRef = A40000000000000000000001 /* GilKaxaNativeHost.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -47,6 +48,13 @@
 			remoteGlobalIDString = A30000000000000000000002;
 			remoteInfo = GilKaxaMacAutoFill;
 		};
+		A4000000000000000000000C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A40000000000000000000002;
+			remoteInfo = GilKaxaNativeHost;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -72,6 +80,17 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A4000000000000000000000B /* Embed Helpers */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				A4000000000000000000000A /* GilKaxaNativeHost.app in Embed Helpers */,
+			);
+			name = "Embed Helpers";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -83,6 +102,7 @@
 		A20000000000000000000001 /* GilKaxa.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GilKaxa.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000002 /* GilKaxaMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GilKaxaMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A30000000000000000000001 /* GilKaxaMacAutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GilKaxaMacAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A40000000000000000000001 /* GilKaxaNativeHost.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GilKaxaNativeHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -119,6 +139,16 @@
 		A20000000000000000000004 /* MacTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = MacTests;
+			sourceTree = "<group>";
+		};
+		A4000000000000000000000E /* NativeHost */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = NativeHost;
+			sourceTree = "<group>";
+		};
+		A4000000000000000000000F /* BridgeWire */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = BridgeWire;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -173,6 +203,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A40000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -185,6 +222,8 @@
 				A10000000000000000000009 /* Tests */,
 				A20000000000000000000003 /* Mac */,
 				A20000000000000000000004 /* MacTests */,
+				A4000000000000000000000E /* NativeHost */,
+				A4000000000000000000000F /* BridgeWire */,
 				A1000000000000000000000A /* UITests */,
 				A10000000000000000000028 /* Config */,
 				A1000000000000000000000F /* Products */,
@@ -201,6 +240,7 @@
 				A20000000000000000000001 /* GilKaxa.app */,
 				A20000000000000000000002 /* GilKaxaMacTests.xctest */,
 				A30000000000000000000001 /* GilKaxaMacAutoFill.appex */,
+				A40000000000000000000001 /* GilKaxaNativeHost.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -321,16 +361,19 @@
 				A20000000000000000000005 /* Frameworks */,
 				A20000000000000000000009 /* Resources */,
 				A3000000000000000000000B /* Embed Foundation Extensions */,
+				A4000000000000000000000B /* Embed Helpers */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				A3000000000000000000000D /* PBXTargetDependency */,
+				A4000000000000000000000D /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000008 /* GilKaxa */,
 				A10000000000000000000036 /* Shared */,
 				A20000000000000000000003 /* Mac */,
+				A4000000000000000000000F /* BridgeWire */,
 			);
 			name = GilKaxaMac;
 			packageProductDependencies = (
@@ -387,6 +430,29 @@
 			productReference = A30000000000000000000001 /* GilKaxaMacAutoFill.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A40000000000000000000002 /* GilKaxaNativeHost */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A40000000000000000000007 /* Build configuration list for PBXNativeTarget "GilKaxaNativeHost" */;
+			buildPhases = (
+				A40000000000000000000003 /* Sources */,
+				A40000000000000000000004 /* Frameworks */,
+				A40000000000000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A4000000000000000000000E /* NativeHost */,
+				A4000000000000000000000F /* BridgeWire */,
+			);
+			name = GilKaxaNativeHost;
+			packageProductDependencies = (
+			);
+			productName = GilKaxaNativeHost;
+			productReference = A40000000000000000000001 /* GilKaxaNativeHost.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -430,6 +496,7 @@
 				A2000000000000000000000C /* GilKaxaMac */,
 				A2000000000000000000000D /* GilKaxaMacTests */,
 				A30000000000000000000002 /* GilKaxaMacAutoFill */,
+				A40000000000000000000002 /* GilKaxaNativeHost */,
 			);
 		};
 /* End PBXProject section */
@@ -478,6 +545,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A30000000000000000000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A40000000000000000000005 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -615,6 +689,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A40000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -642,6 +723,11 @@
 			isa = PBXTargetDependency;
 			target = A30000000000000000000002 /* GilKaxaMacAutoFill */;
 			targetProxy = A3000000000000000000000C /* PBXContainerItemProxy */;
+		};
+		A4000000000000000000000D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A40000000000000000000002 /* GilKaxaNativeHost */;
+			targetProxy = A4000000000000000000000C /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1137,6 +1223,54 @@
 			};
 			name = Release;
 		};
+		A40000000000000000000008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Support/NativeHost.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Support/NativeHost-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "GilKaxa Native Host";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.nativehost;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+			};
+			name = Debug;
+		};
+		A40000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Support/NativeHost.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Support/NativeHost-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "GilKaxa Native Host";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.gilkaxa.ios.nativehost;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1208,6 +1342,15 @@
 			buildConfigurations = (
 				A30000000000000000000008 /* Debug */,
 				A30000000000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A40000000000000000000007 /* Build configuration list for PBXNativeTarget "GilKaxaNativeHost" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A40000000000000000000008 /* Debug */,
+				A40000000000000000000009 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

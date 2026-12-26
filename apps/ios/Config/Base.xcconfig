@@ -3,3 +3,7 @@
 // Xcode の Signing & Capabilities で Team を選ぶと、ターゲットの設定に DEVELOPMENT_TEAM が書かれて pbxproj に入る。
 // その場合は Local.xcconfig に移し、pbxproj から消す(`make ios-check` が検出する)。
 #include? "Local.xcconfig"
+
+// 中継ヘルパー(GilKaxaNativeHost)が通す Chrome 拡張の ID(a〜p の 32 文字)。ウェブストアに上げて決まるまでは空(誰も通さない)。
+// 手元で未公開の拡張を試すとき(S-10)は Local.xcconfig で上書きする。
+GKX_CHROME_EXTENSION_ID =
