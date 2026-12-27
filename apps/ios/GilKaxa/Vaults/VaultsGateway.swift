@@ -55,6 +55,57 @@ struct VaultModel: Identifiable, Equatable {
     var owner: VaultMemberModel? { members.first(where: \.isOwner) }
 }
 
+/// 共有の保管庫の「パスワード変更を促す一覧」の 1 件(`VaultReviewItem` の写し。パスワードと秘密鍵は含まない)。
+struct VaultReviewItemModel: Identifiable, Equatable {
+    let vaultId: String
+    let itemId: String
+    let isPasskey: Bool
+    let name: String
+    let username: String
+    /// ログインの URL か、パスキーのサイト(無ければ nil)。
+    let site: String?
+
+    var id: String { itemId }
+
+    /// 行の 2 行目(ユーザー名。無ければサイト)。
+    var subtitle: String? {
+        if !username.isEmpty { return username }
+        if let site, !site.isEmpty { return site }
+        return nil
+    }
+}
+
+/// 共有の保管庫 1 つぶんの「パスワード変更を促す一覧」(`VaultPasswordReview` の写し。FR-022)。
+/// どの保管庫が対象か・どのアイテムを出すかは Kotlin が決める(Swift で世代や日時を比べない)。
+struct VaultReviewModel: Identifiable, Equatable {
+    let vaultId: String
+    /// 保管庫の名前(開けなければ nil)。
+    let vaultName: String?
+    /// メンバーが外れたが、まだ鍵を作り直していない(いまあるログインとパスキーがすべて出る)。
+    let rotationPending: Bool
+    /// 自分が書けるか(false は見るだけ)。
+    let canEdit: Bool
+    let items: [VaultReviewItemModel]
+
+    var id: String { vaultId }
+    var title: String { vaultName ?? "(開けない保管庫)" }
+
+    /// 一覧の上に出す案内(上から順)。
+    var notices: [String] {
+        var out = ["メンバーが外れたあと、この保管庫に前からあったログインです。外れた人がパスワードを控えているかもしれないので、重要なものから変更してください。パスワードを変えると、この一覧から消えます。"]
+        if rotationPending {
+            out.append("保管庫の鍵は、まだ作り直されていません。持ち主の端末が同期すると作り直されます。それまでは、いまあるログインとパスキーをすべて出しています。")
+        }
+        if !canEdit {
+            out.append("あなたは、この保管庫を見るだけです。パスワードの変更は、編集できる人に頼んでください。")
+        }
+        if items.contains(where: \.isPasskey) {
+            out.append("パスキーは、ここでは変更できません。サイトの設定で登録し直し、古いパスキーを削除すると、この一覧から消えます。")
+        }
+        return out
+    }
+}
+
 /// 名簿の 1 人(共有の相手を選ぶ画面用。`FamilyMember` の写し)。
 struct FamilyMemberModel: Identifiable, Equatable {
     let memberId: String
@@ -101,6 +152,10 @@ protocol VaultsGateway: AnyObject {
     func shareCandidates(vaultId: String) -> [FamilyMemberModel]
     /// 「持ち主が変わりました」を知らせた後に呼ぶ。
     func acknowledgeOwnerChange(vaultId: String)
+    /// 共有の保管庫の「パスワード変更を促す一覧」(促すアイテムが 1 件以上ある保管庫ぶん。読むだけ)。
+    func passwordReviews() -> [VaultReviewModel]
+    /// 保管庫 1 つぶん(対象でなければ nil。対象で変更が済んでいれば `items` が空)。
+    func passwordReview(vaultId: String) -> VaultReviewModel?
 
     /// 共有の保管庫を作る。作った保管庫の ID。
     func createSharedVault(name: String) async throws -> String
@@ -121,6 +176,8 @@ final class UnavailableVaultsGateway: VaultsGateway {
     func vault(id: String) -> VaultModel? { nil }
     func shareCandidates(vaultId: String) -> [FamilyMemberModel] { [] }
     func acknowledgeOwnerChange(vaultId: String) {}
+    func passwordReviews() -> [VaultReviewModel] { [] }
+    func passwordReview(vaultId: String) -> VaultReviewModel? { nil }
     func createSharedVault(name: String) async throws -> String { throw VaultsError.locked }
     func addMember(vaultId: String, memberId: String, canEdit: Bool) async throws { throw VaultsError.locked }
     func changeRole(vaultId: String, memberId: String, canEdit: Bool) async throws { throw VaultsError.locked }
@@ -137,6 +194,8 @@ final class InMemoryVaultsGateway: VaultsGateway {
     var family: [FamilyMemberModel]
     /// 次の操作を失敗させる(テスト用)。
     var nextError: VaultsError?
+    /// 「パスワード変更を促す一覧」(与えた値をそのまま返す。対象の判定は Kotlin)。
+    var reviews: [VaultReviewModel] = []
     private(set) var moves: [(itemId: String, from: String, to: String)] = []
     private(set) var acknowledged: [String] = []
     private(set) var rotated: [String] = []
@@ -172,6 +231,8 @@ final class InMemoryVaultsGateway: VaultsGateway {
 
     func vaults() -> [VaultModel] { stored }
     func vault(id: String) -> VaultModel? { stored.first { $0.id == id } }
+    func passwordReviews() -> [VaultReviewModel] { reviews.filter { !$0.items.isEmpty } }
+    func passwordReview(vaultId: String) -> VaultReviewModel? { reviews.first { $0.vaultId == vaultId } }
 
     func shareCandidates(vaultId: String) -> [FamilyMemberModel] {
         let members = Set(vault(id: vaultId)?.members.map(\.memberId) ?? [])

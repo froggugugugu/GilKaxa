@@ -77,6 +77,7 @@ struct ThreePaneContent: View {
                         case .admin: AdminView()
                         case .syncStatus: SyncStatusDetailView()
                         case .passwordReview: PasswordReviewView()
+                        case .vaultPasswordReview(let id): VaultPasswordReviewView(vaultId: id)
                         case .vaults: VaultListView()
                         case .vaultDetail(let id): VaultDetailView(vaultId: id)
                         case .familyRecovery: FamilyRecoveryView()

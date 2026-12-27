@@ -66,6 +66,18 @@ final class KotlinVaultsGateway: VaultsGateway {
 
     func acknowledgeOwnerChange(vaultId: String) { vault.acknowledgeVaultOwnerChange(vaultId: vaultId) }
 
+    static func review(from r: VaultPasswordReview) -> VaultReviewModel {
+        VaultReviewModel(
+            vaultId: r.vaultId, vaultName: r.vaultName, rotationPending: r.rotationPending, canEdit: r.canEdit,
+            items: r.items.map {
+                VaultReviewItemModel(vaultId: $0.vaultId, itemId: $0.itemId, isPasskey: $0.isPasskey, name: $0.name, username: $0.username, site: $0.site)
+            }
+        )
+    }
+
+    func passwordReviews() -> [VaultReviewModel] { vault.sharedVaultPasswordReviews().map(Self.review(from:)) }
+    func passwordReview(vaultId: String) -> VaultReviewModel? { vault.sharedVaultPasswordReview(vaultId: vaultId).map(Self.review(from:)) }
+
     /// `SharingResult` を Swift の `throws` に。Kotlin の例外(取り消しなど)は「操作できませんでした」に倒す。
     @discardableResult
     private func unwrap(_ call: () async throws -> SharingResult?) async throws -> Any? {

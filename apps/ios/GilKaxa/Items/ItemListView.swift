@@ -14,7 +14,7 @@ struct ItemListView: View {
 
     var body: some View {
         ItemListContent(
-            model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), care: ItemCareBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
+            model: ItemListViewModel(gateway: ItemsBackend.gateway(for: container), care: ItemCareBackend.gateway(for: container), vaults: VaultsBackend.gateway(for: container), source: ItemsBackend.syncSource(for: container)),
             vaults: VaultsBackend.gateway(for: container), kindFilter: kindFilter, vaultFilter: vaultFilter, tagFilter: tagFilter, selection: selection
         )
     }
@@ -114,6 +114,20 @@ struct ItemListContent: View {
                     } else {
                         NavigationLink(value: MainRoute.passwordReview) { PasswordReviewEntry(count: model.passwordReviewCount) }
                             .accessibilityIdentifier("items.passwordReview")
+                    }
+                }
+            }
+            if !model.shownVaultReviews.isEmpty {
+                Section {
+                    ForEach(model.shownVaultReviews) { r in
+                        if selection != nil {
+                            Button { router.push(.vaultPasswordReview(vaultId: r.vaultId)) } label: { VaultReviewEntry(review: r) }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
+                        } else {
+                            NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) { VaultReviewEntry(review: r) }
+                                .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
+                        }
                     }
                 }
             }

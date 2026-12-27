@@ -74,6 +74,7 @@ enum AdminID {
     static func familyRemove(_ id: String) -> String { "admin.family.remove.\(id)" }
     static let familyRemoveConfirm = "admin.family.remove.confirm"
     static let familyRemoved = "admin.family.removed"
+    static let familyRemovedHint = "admin.family.removed.hint"
     static let familyError = "admin.family.error"
     static let ownerlessSection = "admin.ownerless.section"
     static func ownerlessRow(_ id: String) -> String { "admin.ownerless.row.\(id)" }

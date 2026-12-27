@@ -221,6 +221,16 @@ struct VaultDetailContent: View {
                     }
                 }
             }
+            if let r = model.review {
+                Section {
+                    NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) {
+                        Label("\(PasswordReviewText.title)(\(r.items.count) 件)", systemImage: Theme.Symbol.securityWarning)
+                    }
+                    .accessibilityIdentifier("vault.passwordReview")
+                } footer: {
+                    Text("メンバーが外れたあと、前からあったログインのパスワードの変更をおすすめします。")
+                }
+            }
             if v.isPersonal {
                 Section {
                     LabeledContent("種類", value: "個人")

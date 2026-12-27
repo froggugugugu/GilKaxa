@@ -31,16 +31,24 @@ final class ItemListViewModel: ObservableObject {
     /// 選択を待っている編集の衝突の件数(0 なら入口を出さない。FR-024)。
     @Published private(set) var conflictCount = 0
 
+    /// 共有の保管庫の「パスワード変更を促す一覧」(促すアイテムがある保管庫ぶん。FR-022。中身は Kotlin が決める)。
+    @Published private(set) var vaultReviews: [VaultReviewModel] = []
+
     private let gateway: ItemsGateway
     private let care: ItemCareGateway?
+    private let vaults: VaultsGateway?
     private let source: SyncStatusSource?
     private var token: SyncWatchToken?
 
-    init(gateway: ItemsGateway, care: ItemCareGateway? = nil, source: SyncStatusSource? = nil) {
+    init(gateway: ItemsGateway, care: ItemCareGateway? = nil, vaults: VaultsGateway? = nil, source: SyncStatusSource? = nil) {
         self.gateway = gateway
         self.care = care
+        self.vaults = vaults
         self.source = source
     }
+
+    /// 検索中は一覧の上の入口を隠す。
+    var shownVaultReviews: [VaultReviewModel] { query.trimmingCharacters(in: .whitespaces).isEmpty ? vaultReviews : [] }
 
     /// 検索中は一覧の上の入口を隠す。
     var showsConflictsEntry: Bool { conflictCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -65,6 +73,8 @@ final class ItemListViewModel: ObservableObject {
         items = gateway.list().sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         restoreMarkedCount = gateway.restoreMarkedItems().count
         passwordReviewCount = gateway.passwordChangeReview().count
+        let reviews = vaults?.passwordReviews() ?? []
+        if reviews != vaultReviews { vaultReviews = reviews }
         passkeyImportNotice = gateway.passkeyImportNotice()
         conflictCount = care?.conflicts().reduce(0) { $0 + $1.copies.count } ?? 0
         tagTree = gateway.tagTree()

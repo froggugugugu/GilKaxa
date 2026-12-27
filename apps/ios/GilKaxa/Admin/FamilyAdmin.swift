@@ -99,6 +99,9 @@ struct FamilyAdminSections: View {
                 Label("「\(name)」を家族から削除しました。", systemImage: Theme.Symbol.done)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier(AdminID.familyRemoved)
+                Text("この人が共有の保管庫に入っていたなら、その保管庫のパスワードの変更をおすすめします。アイテムの一覧の上に出る「\(PasswordReviewText.title)」から確かめてください。")
+                    .font(.footnote).foregroundStyle(Theme.Palette.secondaryText)
+                    .accessibilityIdentifier(AdminID.familyRemovedHint)
             }
             ForEach(model.members) { m in
                 HStack(alignment: .firstTextBaseline) {

@@ -17,6 +17,8 @@ enum MainRoute: Hashable {
     case syncStatus
     /// 「パスワード変更を促す一覧」(FR-011。本人の端末)。
     case passwordReview
+    /// 共有の保管庫の「パスワード変更を促す一覧」(FR-022。メンバーが外れたあと)。
+    case vaultPasswordReview(vaultId: String)
     /// 保管庫の一覧(共有の保管庫の作成の入口。T123)。
     case vaults
     /// 保管庫 1 つ(メンバー・権限・抜ける)。

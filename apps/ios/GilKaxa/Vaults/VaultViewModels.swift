@@ -97,6 +97,8 @@ final class VaultListViewModel: ObservableObject {
 final class VaultDetailViewModel: ObservableObject {
     @Published private(set) var vault: VaultModel?
     @Published private(set) var candidates: [FamilyMemberModel] = []
+    /// この保管庫の「パスワード変更を促す一覧」(促すアイテムが無ければ nil = 入口を出さない)。
+    @Published private(set) var review: VaultReviewModel?
     @Published private(set) var loaded = false
     @Published private(set) var busy = false
     @Published var errorMessage: String?
@@ -112,6 +114,7 @@ final class VaultDetailViewModel: ObservableObject {
     func reload() {
         vault = gateway.vault(id: vaultId)
         candidates = vault?.isOwner == true ? gateway.shareCandidates(vaultId: vaultId) : []
+        review = gateway.passwordReview(vaultId: vaultId).flatMap { $0.items.isEmpty ? nil : $0 }
         loaded = true
     }
 
@@ -210,5 +213,46 @@ final class ItemMoveViewModel: ObservableObject {
             errorMessage = ((error as? VaultsError) ?? .failed).message
             return nil
         }
+    }
+}
+
+// MARK: - 共有の保管庫の「パスワード変更を促す一覧」(FR-022)
+
+/// メンバーが外れた共有の保管庫で、変更をすすめるログインとパスキーの一覧。
+/// 対象と中身は Kotlin(`UnlockedVault.sharedVaultPasswordReview`)が決め、同期の状態が変わるたびに読み直す
+/// (パスワードを変えると、その行が外れる)。
+@MainActor
+final class VaultPasswordReviewViewModel: ObservableObject {
+    @Published private(set) var review: VaultReviewModel?
+    @Published private(set) var loaded = false
+
+    let vaultId: String
+    private let gateway: VaultsGateway
+    private let source: SyncStatusSource?
+    private var token: SyncWatchToken?
+
+    init(vaultId: String, gateway: VaultsGateway, source: SyncStatusSource? = nil) {
+        self.vaultId = vaultId
+        self.gateway = gateway
+        self.source = source
+    }
+
+    var items: [VaultReviewItemModel] { review?.items ?? [] }
+
+    func reload() {
+        let now = gateway.passwordReview(vaultId: vaultId)
+        if now != review { review = now }
+        loaded = true
+    }
+
+    func start() {
+        reload()
+        guard token == nil, let source else { return }
+        token = source.watch { [weak self] _ in self?.reload() }
+    }
+
+    func stop() {
+        token?.cancel()
+        token = nil
     }
 }
