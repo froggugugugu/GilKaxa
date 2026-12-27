@@ -121,11 +121,11 @@ struct ItemListContent: View {
                 Section {
                     ForEach(model.shownVaultReviews) { r in
                         if selection != nil {
-                            Button { router.push(.vaultPasswordReview(vaultId: r.vaultId)) } label: { VaultReviewEntry(review: r, vault: vaults.first { $0.id == r.vaultId }) }
+                            Button { router.push(.vaultPasswordReview(vaultId: r.vaultId)) } label: { VaultReviewEntry(review: r) }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
                         } else {
-                            NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) { VaultReviewEntry(review: r, vault: vaults.first { $0.id == r.vaultId }) }
+                            NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) { VaultReviewEntry(review: r) }
                                 .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
                         }
                     }
