@@ -346,7 +346,7 @@ final class LoopbackHarness: ObservableObject {
         guard let father, let main else { familyStatus = "error:noFather"; return }
         let gateway = KotlinVaultsGateway(vault: father)
         do {
-            let shared = try await gateway.createSharedVault(name: "家族")
+            let shared = try await gateway.createSharedVault(name: "家族", color: nil, icon: nil)
             try await gateway.addMember(vaultId: shared, memberId: main.memberId, canEdit: true)
             let form = ItemForm.companion.login(name: "衝突の銀行", username: "hanako", password: "original-pw", url: "https://bank.example", notes: "")
             if let err = father.createItem(form: form) as? AppResultErr { familyStatus = "error:create \(err.error)"; return }

@@ -32,7 +32,7 @@ struct ThreePaneContent: View {
                 ForEach(ThreePane.sidebar(isAdmin: isAdmin, vaults: vaults.vaults, tags: tags.tree)) { section in
                     Section {
                         ForEach(section.items) { item in
-                            Label(item.title, systemImage: item.symbol)
+                            SidebarLabel(item: item)
                                 .padding(.leading, CGFloat(ThreePane.indent(of: item)) * Theme.Spacing.m)
                                 .badge(ThreePane.badge(of: item))
                                 .tag(item)
@@ -114,6 +114,24 @@ struct ThreePaneContent: View {
         } else {
             ContentUnavailableView("アイテムを選んでください", systemImage: "key", description: Text("中央の一覧から選ぶと、ここに内容が出ます。"))
                 .accessibilityIdentifier("detail.placeholder")
+        }
+    }
+}
+
+/// 左のペインの 1 行。共有の保管庫は、印に保管庫の色(選んだ色、無ければ ID から決まる色)を付ける。
+private struct SidebarLabel: View {
+    let item: SidebarItem
+
+    var body: some View {
+        if case .vault(let v) = item, !v.isPersonal {
+            Label {
+                Text(item.title)
+            } icon: {
+                Image(systemName: item.symbol)
+                    .foregroundStyle(Theme.VaultStyle.tint(vaultId: v.id, isPersonal: false, color: v.color))
+            }
+        } else {
+            Label(item.title, systemImage: item.symbol)
         }
     }
 }

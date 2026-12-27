@@ -58,14 +58,18 @@ struct VaultPasswordReviewContent: View {
 /// アイテムの一覧の上の入口(保管庫ごとに 1 行。促すアイテムが無ければ出さない)。
 struct VaultReviewEntry: View {
     let review: VaultReviewModel
+    /// その保管庫(印の色とアイコンに使う。まだ読めていなければ nil = 注意の印)。
+    var vault: VaultModel?
     @ScaledMetric private var iconWidth: CGFloat = 28
 
     var body: some View {
         HStack(spacing: Theme.Spacing.m) {
-            Image(systemName: Theme.Symbol.securityWarning)
-                .foregroundStyle(Theme.Palette.accent)
-                .frame(width: iconWidth)
-                .accessibilityHidden(true)
+            Group {
+                if let vault { VaultIcon(vault: vault) } else {
+                    Image(systemName: Theme.Symbol.securityWarning).foregroundStyle(Theme.Palette.accent).accessibilityHidden(true)
+                }
+            }
+            .frame(width: iconWidth)
             VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
                 Text("「\(review.title)」の\(PasswordReviewText.title)(\(review.items.count) 件)").font(.body).foregroundStyle(Theme.Palette.primaryText)
                 Text("共有の保管庫からメンバーが外れたときに確認します").font(.footnote).foregroundStyle(Theme.Palette.secondaryText)

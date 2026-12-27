@@ -61,6 +61,10 @@ final class VaultListViewModel: ObservableObject {
 
     var shared: [VaultModel] { vaults.filter { !$0.isPersonal } }
 
+    /// 作成の画面に並べる色とアイコン。Kotlin の一覧のうち、画面が対応(`Theme.VaultStyle`)を持つものだけ。
+    var colorChoices: [Theme.VaultStyle.Choice] { Theme.VaultStyle.colorChoices(from: gateway.vaultColorChoices()) }
+    var iconChoices: [Theme.VaultStyle.Choice] { Theme.VaultStyle.iconChoices(from: gateway.vaultIconChoices()) }
+
     func reload() {
         let now = gateway.vaults()
         if now != vaults { vaults = now }
@@ -77,12 +81,12 @@ final class VaultListViewModel: ObservableObject {
         token = nil
     }
 
-    /// 共有の保管庫を作る。作れたら ID。
-    func create(name: String) async -> String? {
+    /// 共有の保管庫を作る。作れたら ID。`color` と `icon` は選んだ ID(nil = 指定なし)。
+    func create(name: String, color: String? = nil, icon: String? = nil) async -> String? {
         busy = true
         defer { busy = false }
         do {
-            let id = try await gateway.createSharedVault(name: name)
+            let id = try await gateway.createSharedVault(name: name, color: color, icon: icon)
             reload()
             return id
         } catch {

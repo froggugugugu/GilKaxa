@@ -121,11 +121,11 @@ struct ItemListContent: View {
                 Section {
                     ForEach(model.shownVaultReviews) { r in
                         if selection != nil {
-                            Button { router.push(.vaultPasswordReview(vaultId: r.vaultId)) } label: { VaultReviewEntry(review: r) }
+                            Button { router.push(.vaultPasswordReview(vaultId: r.vaultId)) } label: { VaultReviewEntry(review: r, vault: vaults.first { $0.id == r.vaultId }) }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
                         } else {
-                            NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) { VaultReviewEntry(review: r) }
+                            NavigationLink(value: MainRoute.vaultPasswordReview(vaultId: r.vaultId)) { VaultReviewEntry(review: r, vault: vaults.first { $0.id == r.vaultId }) }
                                 .accessibilityIdentifier("items.vaultReview.\(r.vaultId)")
                         }
                     }
@@ -214,7 +214,7 @@ extension ItemListContent {
                 Picker("表示する保管庫", selection: $pickedVault) {
                     Text("すべての保管庫").tag(nil as String?)
                     ForEach(vaults) { v in
-                        Label(v.title, systemImage: Theme.VaultStyle.symbol(isPersonal: v.isPersonal)).tag(v.id as String?)
+                        Label(v.title, systemImage: Theme.VaultStyle.symbol(isPersonal: v.isPersonal, icon: v.icon)).tag(v.id as String?)
                     }
                 }
             }
@@ -281,8 +281,8 @@ private struct ItemRow: View {
             }
             Spacer(minLength: 0)
             if let v = sharedVault {
-                Image(systemName: Theme.VaultStyle.sharedSymbol)
-                    .foregroundStyle(Theme.VaultStyle.tint(vaultId: v.id, isPersonal: false))
+                Image(systemName: Theme.VaultStyle.symbol(isPersonal: false, icon: v.icon))
+                    .foregroundStyle(Theme.VaultStyle.tint(vaultId: v.id, isPersonal: false, color: v.color))
                     .imageScale(.small)
                     .accessibilityLabel("共有: \(v.title)")
                     .accessibilityIdentifier("items.badge.shared.\(item.itemId)")

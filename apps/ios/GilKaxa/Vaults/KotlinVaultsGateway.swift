@@ -53,7 +53,8 @@ final class KotlinVaultsGateway: VaultsGateway {
                     memberId: $0.memberId, displayName: $0.displayName, canEdit: $0.role === DomainVaultRole.editor,
                     isOwner: $0.isOwner, isSelf: $0.isSelf, active: $0.active
                 )
-            }
+            },
+            color: v.color, icon: v.icon
         )
     }
 
@@ -88,8 +89,11 @@ final class KotlinVaultsGateway: VaultsGateway {
         return ok.value
     }
 
-    func createSharedVault(name: String) async throws -> String {
-        guard let id = try await unwrap({ try await vault.createSharedVault(name: name) }) as? String else { throw VaultsError.failed }
+    func vaultColorChoices() -> [String] { vault.vaultColorChoices() }
+    func vaultIconChoices() -> [String] { vault.vaultIconChoices() }
+
+    func createSharedVault(name: String, color: String?, icon: String?) async throws -> String {
+        guard let id = try await unwrap({ try await vault.createSharedVault(name: name, color: color, icon: icon) }) as? String else { throw VaultsError.failed }
         return id
     }
 
@@ -137,12 +141,17 @@ enum VaultsBackend {
         let hanako = VaultMemberModel(memberId: "hanako", displayName: "花子", canEdit: true, isOwner: false, isSelf: false, active: true)
         let family = VaultModel(
             id: "shared-demo", isPersonal: false, name: "家族", isOwner: true, canEdit: true,
-            rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [InMemoryVaultsGateway.me, hanako]
+            rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [InMemoryVaultsGateway.me, hanako],
+            color: "orange", icon: "home"
         )
-        return InMemoryVaultsGateway(
+        let demo = InMemoryVaultsGateway(
             vaults: [InMemoryVaultsGateway.personal, family],
             family: [FamilyMemberModel(memberId: "hanako", displayName: "花子"), FamilyMemberModel(memberId: "jiro", displayName: "次郎")]
         )
+        // 見本の選択肢は Kotlin の一覧(解錠なしで読める)
+        demo.colorChoices = VaultAppearance.shared.colors
+        demo.iconChoices = VaultAppearance.shared.icons
+        return demo
     }()
     #endif
 }

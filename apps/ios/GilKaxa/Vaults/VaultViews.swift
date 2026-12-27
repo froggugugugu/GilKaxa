@@ -5,8 +5,8 @@ struct VaultIcon: View {
     let vault: VaultModel
 
     var body: some View {
-        Image(systemName: Theme.VaultStyle.symbol(isPersonal: vault.isPersonal))
-            .foregroundStyle(Theme.VaultStyle.tint(vaultId: vault.id, isPersonal: vault.isPersonal))
+        Image(systemName: Theme.VaultStyle.symbol(isPersonal: vault.isPersonal, icon: vault.icon))
+            .foregroundStyle(Theme.VaultStyle.tint(vaultId: vault.id, isPersonal: vault.isPersonal, color: vault.color))
             .accessibilityHidden(true)
     }
 }
@@ -50,6 +50,8 @@ struct VaultListContent: View {
                 ForEach(model.vaults) { v in
                     Button { router.push(.vaultDetail(id: v.id)) } label: { VaultRow(vault: v) }
                         .buttonStyle(.plain)
+                        // DEBUG だけ: 選んだ色とアイコンの ID を要素の値に載せる(XCUITest が反映を確かめる)
+                        .modifier(DebugAccessibilityValue(value: "\(v.color ?? "-")/\(v.icon ?? "-")"))
                         .accessibilityIdentifier("vaults.row.\(v.id)")
                 }
             } footer: {
@@ -106,14 +108,42 @@ struct VaultCreateView: View {
     @ObservedObject var model: VaultListViewModel
     let onDone: (String?) -> Void
     @State private var name = ""
+    /// 選んだ色とアイコンの ID(nil = 指定なし)。
+    @State private var color: String?
+    @State private var icon: String?
 
     var body: some View {
+        let colors = model.colorChoices
+        let icons = model.iconChoices
         Form {
             Section {
                 TextField("名前(例: 家族)", text: $name)
                     .accessibilityIdentifier("vaults.create.name")
             } footer: {
                 Text("作った人が持ち主になります。メンバーは、作ったあとに足します。")
+            }
+            if !colors.isEmpty || !icons.isEmpty {
+                Section {
+                    VaultLookPreview(name: name, color: color, icon: icon, colors: colors, icons: icons)
+                } header: {
+                    Text("見本")
+                }
+            }
+            if !colors.isEmpty {
+                Section {
+                    VaultLookGrid(kind: .color, choices: colors, selection: $color)
+                } header: {
+                    Text("色")
+                }
+            }
+            if !icons.isEmpty {
+                Section {
+                    VaultLookGrid(kind: .icon, choices: icons, selection: $icon)
+                } header: {
+                    Text("アイコン")
+                } footer: {
+                    Text(VaultLookText.footer).accessibilityIdentifier("vaults.create.look.footer")
+                }
             }
         }
         .navigationTitle("共有の保管庫を作成")
@@ -122,7 +152,7 @@ struct VaultCreateView: View {
             ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { onDone(nil) } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("作成") {
-                    Task { if let id = await model.create(name: name) { onDone(id) } }
+                    Task { if let id = await model.create(name: name, color: color, icon: icon) { onDone(id) } }
                 }
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                 .accessibilityIdentifier("vaults.create.confirm")
@@ -131,6 +161,100 @@ struct VaultCreateView: View {
         .alert("作成できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(model.errorMessage ?? "") }
+    }
+}
+
+/// 作成の画面の、色とアイコンの文言。
+enum VaultLookText {
+    static let none = "指定なし"
+    static let footer = "選ばなければ、色は自動で決まり、アイコンは共有の印になります。色とアイコンは、作成の後からは変えられません。"
+
+    /// 見本の読み上げ(例: 「見本: 色 赤、アイコン 家」)。
+    static func preview(color: String?, icon: String?) -> String {
+        "見本: 色 \(color ?? none)、アイコン \(icon ?? none)"
+    }
+}
+
+/// 選んだ見た目の見本(一覧の行と同じ印と名前)。
+private struct VaultLookPreview: View {
+    let name: String
+    let color: String?
+    let icon: String?
+    let colors: [Theme.VaultStyle.Choice]
+    let icons: [Theme.VaultStyle.Choice]
+
+    var body: some View {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack(spacing: Theme.Spacing.m) {
+            Image(systemName: Theme.VaultStyle.symbol(isPersonal: false, icon: icon))
+                // 色を選んでいないときの色は、作った後に保管庫の ID から決まる(ここではまだ分からない)
+                .foregroundStyle(Theme.VaultStyle.chosenColor(color) ?? Theme.Palette.secondaryText)
+            Text(trimmed.isEmpty ? "(名前)" : trimmed)
+                .foregroundStyle(trimmed.isEmpty ? Theme.Palette.secondaryText : Theme.Palette.primaryText)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(VaultLookText.preview(
+            color: colors.first { $0.id == color }?.name, icon: icons.first { $0.id == icon }?.name
+        ))
+        .accessibilityIdentifier("vaults.create.preview")
+    }
+}
+
+/// 色かアイコンの選択肢の並び。先頭は「指定なし」。選択中は印(チェック)を重ね、色だけに頼らない。
+private struct VaultLookGrid: View {
+    enum Kind { case color, icon }
+
+    let kind: Kind
+    let choices: [Theme.VaultStyle.Choice]
+    @Binding var selection: String?
+    @ScaledMetric private var size: CGFloat = 40
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: size + Theme.Spacing.s), spacing: Theme.Spacing.s)], spacing: Theme.Spacing.s) {
+            cell(id: nil, name: VaultLookText.none)
+            ForEach(choices) { c in cell(id: c.id, name: c.name) }
+        }
+        .padding(.vertical, Theme.Spacing.xs)
+    }
+
+    private func cell(id: String?, name: String) -> some View {
+        let selected = selection == id
+        return Button { selection = id } label: {
+            swatch(id: id)
+                .frame(width: size, height: size)
+                .overlay(alignment: .bottomTrailing) {
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, Theme.Palette.accent)
+                            .imageScale(.small)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityValue(selected ? "選択中" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("vaults.create.\(kind == .color ? "color" : "icon").\(id ?? "none")")
+    }
+
+    @ViewBuilder
+    private func swatch(id: String?) -> some View {
+        switch kind {
+        case .color:
+            if let c = Theme.VaultStyle.chosenColor(id) {
+                Circle().fill(c).padding(Theme.Spacing.xs)
+            } else {
+                Image(systemName: "circle.slash").font(.title2).foregroundStyle(Theme.Palette.secondaryText)
+            }
+        case .icon:
+            if let s = Theme.VaultStyle.chosenSymbol(id) {
+                Image(systemName: s).font(.title3).foregroundStyle(Theme.Palette.primaryText)
+            } else {
+                Image(systemName: "circle.slash").font(.title2).foregroundStyle(Theme.Palette.secondaryText)
+            }
+        }
     }
 }
 
@@ -166,6 +290,21 @@ struct VaultDetailContent: View {
             }
         }
         .navigationTitle(model.vault?.title ?? "保管庫")
+        .toolbar {
+            // 題の横に保管庫の印(色とアイコン)を出す
+            if let v = model.vault {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: Theme.Spacing.s) {
+                        VaultIcon(vault: v)
+                        Text(v.title).font(.headline)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(v.title)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("vault.title")
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .disabled(model.busy)
         .alert("操作できませんでした", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {

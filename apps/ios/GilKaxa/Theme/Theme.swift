@@ -62,18 +62,60 @@ enum Theme {
         static let openWebsite = "safari"
     }
 
-    /// 保管庫の見分け(T123)。個人はアクセント色、共有は保管庫ごとにシステムの色を 1 つ当てる(ID から決まり、端末をまたいで同じ)。
+    /// 保管庫の見分け(T123)。個人はアクセント色と人の印。共有は、持ち主が作成のときに選んだ色とアイコン(FR-021)を使い、
+    /// 選んでいなければ保管庫ごとにシステムの色を 1 つ当てる(ID から決まり、端末をまたいで同じ)。
+    /// 選べる ID の一覧は Kotlin(`VaultAppearance`)が持つ。ここは「ID → 色・アイコン・読み上げの名前」の対応だけを持ち、
+    /// 対応を知らない ID は「指定なし」と同じに倒す。
     enum VaultStyle {
+        /// 選べる見た目 1 つ(色かアイコン)の、画面での名前。
+        struct Choice: Identifiable, Equatable {
+            let id: String
+            /// 読み上げと見本に出す名前(「赤」「家」など)。
+            let name: String
+        }
+
+        private static let colorTable: [String: (color: Color, name: String)] = [
+            "red": (.red, "赤"), "orange": (.orange, "オレンジ"), "yellow": (.yellow, "黄"), "green": (.green, "緑"),
+            "teal": (.teal, "青緑"), "blue": (.blue, "青"), "indigo": (.indigo, "藍"), "purple": (.purple, "紫"),
+            "pink": (.pink, "ピンク"), "brown": (.brown, "茶"),
+        ]
+        private static let iconTable: [String: (symbol: String, name: String)] = [
+            "home": ("house.fill", "家"), "money": ("banknote.fill", "お金"), "shopping": ("cart.fill", "買い物"),
+            "school": ("graduationcap.fill", "学校"), "work": ("briefcase.fill", "仕事"), "travel": ("airplane", "旅行"),
+            "health": ("cross.case.fill", "健康"), "subscription": ("repeat.circle.fill", "定期の支払い"),
+            "family": ("figure.2.and.child.holdinghands", "家族"), "key": ("key.fill", "鍵"),
+        ]
+
+        /// Kotlin の一覧のうち、画面が対応を持っているものだけ(順は Kotlin のまま)。
+        static func colorChoices(from ids: [String]) -> [Choice] {
+            ids.compactMap { id in colorTable[id].map { Choice(id: id, name: $0.name) } }
+        }
+
+        static func iconChoices(from ids: [String]) -> [Choice] {
+            ids.compactMap { id in iconTable[id].map { Choice(id: id, name: $0.name) } }
+        }
+
+        /// 選んだ色(選んでいない・知らない ID は nil)。
+        static func chosenColor(_ id: String?) -> Color? { id.flatMap { colorTable[$0]?.color } }
+        /// 選んだアイコン(選んでいない・知らない ID は nil)。
+        static func chosenSymbol(_ id: String?) -> String? { id.flatMap { iconTable[$0]?.symbol } }
+
         static let personalSymbol = "person.crop.circle.fill"
         static let sharedSymbol = "person.2.fill"
         /// 鍵の作り直し待ち
         static let rotationPending = "arrow.triangle.2.circlepath"
         private static let sharedTints: [Color] = [.teal, .indigo, .purple, .pink, .brown, .mint]
 
-        static func symbol(isPersonal: Bool) -> String { isPersonal ? personalSymbol : sharedSymbol }
+        /// 保管庫の印のアイコン。個人は人の印。共有は選んだアイコン、無ければ共有の印。
+        static func symbol(isPersonal: Bool, icon: String?) -> String {
+            if isPersonal { return personalSymbol }
+            return chosenSymbol(icon) ?? sharedSymbol
+        }
 
-        static func tint(vaultId: String, isPersonal: Bool) -> Color {
+        /// 保管庫の印の色。個人はアクセント色。共有は選んだ色、無ければ保管庫 ID から決まる色。
+        static func tint(vaultId: String, isPersonal: Bool, color: String?) -> Color {
             if isPersonal { return Palette.accent }
+            if let chosen = chosenColor(color) { return chosen }
             let sum = vaultId.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % 9973 }
             return sharedTints[sum % sharedTints.count]
         }

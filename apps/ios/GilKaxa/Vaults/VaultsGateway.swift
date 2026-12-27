@@ -43,6 +43,10 @@ struct VaultModel: Identifiable, Equatable {
     let ownerChanged: Bool
     let previousOwnerId: String?
     let members: [VaultMemberModel]
+    /// 持ち主が作成のときに選んだ色とアイコンの ID(Kotlin の一覧の値。選んでいない・個人の保管庫は nil。片方だけのこともある)。
+    /// 実際の色と絵は `Theme.VaultStyle` が決める。
+    var color: String?
+    var icon: String?
 
     /// 画面に出す名前。
     var title: String {
@@ -157,8 +161,12 @@ protocol VaultsGateway: AnyObject {
     /// 保管庫 1 つぶん(対象でなければ nil。対象で変更が済んでいれば `items` が空)。
     func passwordReview(vaultId: String) -> VaultReviewModel?
 
-    /// 共有の保管庫を作る。作った保管庫の ID。
-    func createSharedVault(name: String) async throws -> String
+    /// 共有の保管庫の作成で選べる色・アイコンの ID(Kotlin の一覧。表示の順)。
+    func vaultColorChoices() -> [String]
+    func vaultIconChoices() -> [String]
+
+    /// 共有の保管庫を作る。作った保管庫の ID。`color` と `icon` は選べる一覧の ID(nil = 選ばない)。
+    func createSharedVault(name: String, color: String?, icon: String?) async throws -> String
     func addMember(vaultId: String, memberId: String, canEdit: Bool) async throws
     func changeRole(vaultId: String, memberId: String, canEdit: Bool) async throws
     func removeMember(vaultId: String, memberId: String) async throws
@@ -178,7 +186,9 @@ final class UnavailableVaultsGateway: VaultsGateway {
     func acknowledgeOwnerChange(vaultId: String) {}
     func passwordReviews() -> [VaultReviewModel] { [] }
     func passwordReview(vaultId: String) -> VaultReviewModel? { nil }
-    func createSharedVault(name: String) async throws -> String { throw VaultsError.locked }
+    func vaultColorChoices() -> [String] { [] }
+    func vaultIconChoices() -> [String] { [] }
+    func createSharedVault(name: String, color: String?, icon: String?) async throws -> String { throw VaultsError.locked }
     func addMember(vaultId: String, memberId: String, canEdit: Bool) async throws { throw VaultsError.locked }
     func changeRole(vaultId: String, memberId: String, canEdit: Bool) async throws { throw VaultsError.locked }
     func removeMember(vaultId: String, memberId: String) async throws { throw VaultsError.locked }
@@ -196,6 +206,9 @@ final class InMemoryVaultsGateway: VaultsGateway {
     var nextError: VaultsError?
     /// 「パスワード変更を促す一覧」(与えた値をそのまま返す。対象の判定は Kotlin)。
     var reviews: [VaultReviewModel] = []
+    /// 選べる色・アイコンの ID(与えた値をそのまま返す。本物の一覧は Kotlin)。
+    var colorChoices: [String] = []
+    var iconChoices: [String] = []
     private(set) var moves: [(itemId: String, from: String, to: String)] = []
     private(set) var acknowledged: [String] = []
     private(set) var rotated: [String] = []
@@ -225,7 +238,7 @@ final class InMemoryVaultsGateway: VaultsGateway {
         VaultModel(
             id: v.id, isPersonal: v.isPersonal, name: v.name, isOwner: v.isOwner, canEdit: v.canEdit,
             rotationPending: rotationPending ?? v.rotationPending, ownerChanged: ownerChanged ?? v.ownerChanged,
-            previousOwnerId: v.previousOwnerId, members: members ?? v.members
+            previousOwnerId: v.previousOwnerId, members: members ?? v.members, color: v.color, icon: v.icon
         )
     }
 
@@ -244,7 +257,10 @@ final class InMemoryVaultsGateway: VaultsGateway {
         try? update(vaultId) { copy($0, ownerChanged: false) }
     }
 
-    func createSharedVault(name: String) async throws -> String {
+    func vaultColorChoices() -> [String] { colorChoices }
+    func vaultIconChoices() -> [String] { iconChoices }
+
+    func createSharedVault(name: String, color: String?, icon: String?) async throws -> String {
         try failIfNeeded()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw VaultsError.invalidName }
@@ -252,7 +268,7 @@ final class InMemoryVaultsGateway: VaultsGateway {
         nextId += 1
         stored.append(VaultModel(
             id: id, isPersonal: false, name: trimmed, isOwner: true, canEdit: true,
-            rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [Self.me]
+            rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [Self.me], color: color, icon: icon
         ))
         return id
     }

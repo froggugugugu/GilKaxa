@@ -48,7 +48,7 @@ enum SidebarItem: Hashable, Identifiable {
         switch self {
         case .all: return "tray.full"
         case .kind(let k): return k.symbol
-        case .vault(let v): return Theme.VaultStyle.symbol(isPersonal: v.isPersonal)
+        case .vault(let v): return Theme.VaultStyle.symbol(isPersonal: v.isPersonal, icon: v.icon)
         case .manageVaults: return Theme.Symbol.manageVaults
         case .familyRecovery: return "person.2.badge.key"
         case .tag: return "tag"
@@ -73,11 +73,16 @@ struct SidebarVault: Hashable {
     let id: String
     let title: String
     let isPersonal: Bool
+    /// 持ち主が選んだ色とアイコンの ID(無ければ nil)。
+    let color: String?
+    let icon: String?
 
     init(_ v: VaultModel) {
         id = v.id
         title = v.title
         isPersonal = v.isPersonal
+        color = v.color
+        icon = v.icon
     }
 
     static func == (a: SidebarVault, b: SidebarVault) -> Bool { a.id == b.id }
