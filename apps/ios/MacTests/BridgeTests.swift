@@ -221,8 +221,13 @@ final class BridgeCoordinatorTests: XCTestCase {
         BridgeCoordinator(backend: { _ in backend }, presenter: presenter, timeout: timeout, cooldown: 3, now: { [unowned self] in self.clock })
     }
 
-    @discardableResult
-    private func send(_ c: BridgeCoordinator, _ body: Data) -> () -> Void {
+    /// 要求を送る。戻り値(切断の通知)を使うときは `sendKeepingDisconnect` を使う
+    /// (関数を返す関数は、`@discardableResult` を付けても、古い Swift では捨てるとエラーになる)。
+    private func send(_ c: BridgeCoordinator, _ body: Data) {
+        _ = sendKeepingDisconnect(c, body)
+    }
+
+    private func sendKeepingDisconnect(_ c: BridgeCoordinator, _ body: Data) -> () -> Void {
         c.receive(body) { [unowned self] data in self.answers.append(json(data) ?? [:]) }
     }
 
@@ -403,7 +408,7 @@ final class BridgeCoordinatorTests: XCTestCase {
         vault.list = [candidate("a", name: "銀行", user: "taro")]
         vault.values = ["v1/a": AutoFillValue(username: "taro", password: "pw-a")]
         let c = coordinator(StubBackend(.unlocked(vault)))
-        let disconnected = send(c, fill())
+        let disconnected = sendKeepingDisconnect(c, fill())
         let model = try XCTUnwrap(presenter.current)
         await until { model.state == .choose }
         disconnected()
@@ -420,7 +425,7 @@ final class BridgeCoordinatorTests: XCTestCase {
         let backend = StubBackend(.unlocked(vault))
         backend.holds = true
         let c = coordinator(backend)
-        let disconnected = send(c, fill())
+        let disconnected = sendKeepingDisconnect(c, fill())
         await until { backend.gate != nil }
         disconnected()
         backend.gate?.resume() // 切断の後で生体が通った
@@ -441,7 +446,7 @@ final class BridgeCoordinatorTests: XCTestCase {
             let backend = StubBackend(.unlocked(vault))
             backend.holds = true // 生体の確認が出たまま
             let c = coordinator(backend)
-            let disconnected = send(c, fill())
+            let disconnected = sendKeepingDisconnect(c, fill())
             let model = try XCTUnwrap(presenter.current)
             await until { backend.gate != nil }
             XCTAssertEqual(backend.cancels, 0, name)
