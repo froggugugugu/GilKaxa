@@ -1,0 +1,872 @@
+{
+  "format_version": 1,
+  "kind": "key_rotation",
+  "description": "保管庫の鍵の世代(ADR-020 判断 4 / 5)。サーバーの書き込みの判定(世代の食い違いは 409 stale_key_generation)、端末の世代の受け入れ(逆行を拒む)、封じ直しの版の扱い、世代の違う鍵で開けないこと。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `server_write` は権限(403)を通った後のサーバーの判定で、順は 存在(404)→ `base_version`(409 `version_conflict`)→ 世代(409 `stale_key_generation`)。そのあと封じ直しの印を見る: `resealed` が true なのに、アイテムが無い・最新版が削除済み・最新版の世代 `head_key_generation` が保管庫の世代以上なら 400 `bad_request`。`head_version` 0 はアイテムが無いこと(`head_key_generation` は 0)。`key_generation` を省いた要求は 1 として扱う。削除は世代を確かめず、版に保管庫の今の世代を入れる。`device_generation` の `known_generation` は端末が受け入れ済みの世代(無ければ 0)。`history` の `versions` は版の昇順で、`displayed_version` は更新者・更新日時の表示に使う版(封じ直しでない最新の版)。`open` の AD は item_aead と同じ(vault_id ‖ item_id ‖ version ‖ schema_ver。世代を含まない)。",
+  "source": [
+    "docs/adr/ADR_020_vault-sharing.md 判断 4 / 5",
+    "protocol/openapi.yaml putItem / deleteItem / rotateVaultKey"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "write-current-generation",
+      "mode": "server_write",
+      "description": "今の世代で封じた更新は受け入れる",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "write-create-current-generation",
+      "mode": "server_write",
+      "description": "今の世代で封じた新規作成",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 0,
+        "head_deleted": false,
+        "head_key_generation": 0,
+        "base_version": 0,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 1,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "write-old-generation",
+      "mode": "server_write",
+      "description": "古い世代で封じた書き込み(作り直しを知らない端末)は 409。本文に今の世代",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "stale_key_generation",
+        "key_generation": 2
+      }
+    },
+    {
+      "id": "write-create-old-generation",
+      "mode": "server_write",
+      "description": "古い世代で封じた新規作成も 409",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 0,
+        "head_deleted": false,
+        "head_key_generation": 0,
+        "base_version": 0,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "stale_key_generation",
+        "key_generation": 2
+      }
+    },
+    {
+      "id": "write-future-generation",
+      "mode": "server_write",
+      "description": "保管庫より先の世代は 409(サーバーがまだ知らない世代)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 3,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "stale_key_generation",
+        "key_generation": 2
+      }
+    },
+    {
+      "id": "write-default-generation-after-rotation",
+      "mode": "server_write",
+      "description": "世代を省いた書き込み(M1 の形。1 とみなす)は、作り直した後は 409",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "stale_key_generation",
+        "key_generation": 2
+      }
+    },
+    {
+      "id": "write-version-conflict-before-generation",
+      "mode": "server_write",
+      "description": "版も世代も古いときは、版の食い違い(最新版つきの 409)を先に返す",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 2,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "version_conflict"
+      }
+    },
+    {
+      "id": "write-missing-before-generation",
+      "mode": "server_write",
+      "description": "無いアイテムへの更新は、世代が古くても 404",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 0,
+        "head_deleted": false,
+        "head_key_generation": 0,
+        "base_version": 2,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 404,
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "write-reseal",
+      "mode": "server_write",
+      "description": "封じ直し(中身は同じ。新しい世代・印つき)は新しい版になる",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": true
+      }
+    },
+    {
+      "id": "write-reseal-conflict",
+      "mode": "server_write",
+      "description": "封じ直しが版の食い違いになったら 409(端末はその版をあきらめて次の機会に回す)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 4,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "version_conflict"
+      }
+    },
+    {
+      "id": "write-reseal-old-generation",
+      "mode": "server_write",
+      "description": "封じ直しの途中でさらに作り直されたら 409(今の世代で作り直す)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 3,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 409,
+        "code": "stale_key_generation",
+        "key_generation": 3
+      }
+    },
+    {
+      "id": "write-reseal-same-generation",
+      "mode": "server_write",
+      "description": "最新版がすでに今の世代なのに封じ直しの印を付けた(編集を封じ直しに見せる)は 400",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 2,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-never-rotated",
+      "mode": "server_write",
+      "description": "作り直していない保管庫(世代 1)での封じ直しの印は 400",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 2,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 2,
+        "vault_generation": 1,
+        "key_generation": 1,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-create",
+      "mode": "server_write",
+      "description": "新規作成に封じ直しの印は付けられない(400)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 0,
+        "head_deleted": false,
+        "head_key_generation": 0,
+        "base_version": 0,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-reseal-after-delete",
+      "mode": "server_write",
+      "description": "削除済みからの復活に封じ直しの印は付けられない(400)",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": true,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": true,
+        "delete": false
+      },
+      "expected": {
+        "status": 400,
+        "code": "bad_request"
+      }
+    },
+    {
+      "id": "write-edit-same-generation",
+      "mode": "server_write",
+      "description": "今の世代の最新版への編集(印なし)は受け入れる",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 2,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "delete-ignores-generation",
+      "mode": "server_write",
+      "description": "削除は世代を問わない。版には保管庫の今の世代が入る",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 1,
+        "resealed": false,
+        "delete": true
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "delete-version-conflict",
+      "mode": "server_write",
+      "description": "削除でも版の食い違いは 409",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": false,
+        "head_key_generation": 1,
+        "base_version": 2,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": true
+      },
+      "expected": {
+        "status": 409,
+        "code": "version_conflict"
+      }
+    },
+    {
+      "id": "delete-already-deleted",
+      "mode": "server_write",
+      "description": "削除済みの削除は 404",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": true,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": true
+      },
+      "expected": {
+        "status": 404,
+        "code": "not_found"
+      }
+    },
+    {
+      "id": "write-restore-after-delete",
+      "mode": "server_write",
+      "description": "tombstone への書き込み(復活)も今の世代が要る",
+      "source": "ADR-020 判断 4(書き込みの規則)。判定順は 権限 → 存在 → base_version → 世代 → 封じ直しの印",
+      "input": {
+        "head_version": 3,
+        "head_deleted": true,
+        "head_key_generation": 1,
+        "base_version": 3,
+        "vault_generation": 2,
+        "key_generation": 2,
+        "resealed": false,
+        "delete": false
+      },
+      "expected": {
+        "status": 200,
+        "version": 4,
+        "stored_key_generation": 2,
+        "stored_resealed": false
+      }
+    },
+    {
+      "id": "generation-first",
+      "mode": "device_generation",
+      "description": "初めて受ける保管庫(受け入れ済みの世代 0)",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 0,
+        "incoming_generation": 1
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "generation-same",
+      "mode": "device_generation",
+      "description": "同じ世代(読み直し・作り直し待ちの印だけの変更)",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 2,
+        "incoming_generation": 2
+      },
+      "expected": {
+        "action": "unchanged"
+      }
+    },
+    {
+      "id": "generation-next",
+      "mode": "device_generation",
+      "description": "作り直し(+1)",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 2,
+        "incoming_generation": 3
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "generation-skip",
+      "mode": "device_generation",
+      "description": "しばらく同期していない端末(複数回の作り直し)",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 2,
+        "incoming_generation": 5
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "generation-rollback",
+      "mode": "device_generation",
+      "description": "受け入れ済みより小さい世代(サーバーが古い世代を見せ直す)は拒む",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 3,
+        "incoming_generation": 2
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "generation_rollback"
+      }
+    },
+    {
+      "id": "generation-rollback-to-first",
+      "mode": "device_generation",
+      "description": "世代 1 への逆行",
+      "source": "ADR-020 判断 4 / 5(世代は増えるだけ。端末は受け入れた世代より小さい世代を拒む)",
+      "input": {
+        "known_generation": 2,
+        "incoming_generation": 1
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "generation_rollback"
+      }
+    },
+    {
+      "id": "history-no-rotation",
+      "mode": "history",
+      "description": "作り直しなし",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 1,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 2,
+        "displayed_version": 2,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "history-needs-reseal",
+      "mode": "history",
+      "description": "作り直した後、まだ封じ直していない(最新の版が古い世代)",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 2,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 2,
+        "displayed_version": 2,
+        "needs_reseal": true
+      }
+    },
+    {
+      "id": "history-resealed",
+      "mode": "history",
+      "description": "封じ直した後: 表示する更新者・更新日時は版 2(封じ直しの版 3 ではない)",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 2,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 3,
+            "key_generation": 2,
+            "resealed": true,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 3,
+        "displayed_version": 2,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "history-edit-after-reseal",
+      "mode": "history",
+      "description": "封じ直しの後の編集は編集として数える",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 2,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "resealed": true,
+            "deleted": false
+          },
+          {
+            "version": 3,
+            "key_generation": 2,
+            "resealed": false,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 3,
+        "displayed_version": 3,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "history-edit-instead-of-reseal",
+      "mode": "history",
+      "description": "封じ直す前に編集された(新しい世代で書かれるので封じ直しは要らない)",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 2,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "resealed": false,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 2,
+        "displayed_version": 2,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "history-resealed-twice",
+      "mode": "history",
+      "description": "2 回の作り直しで 2 回封じ直された: 表示は版 1 のまま",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 3,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "resealed": true,
+            "deleted": false
+          },
+          {
+            "version": 3,
+            "key_generation": 3,
+            "resealed": true,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 3,
+        "displayed_version": 1,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "history-second-rotation",
+      "mode": "history",
+      "description": "封じ直しの後にもう一度作り直された: また封じ直しが要る",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 3,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "resealed": true,
+            "deleted": false
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 2,
+        "displayed_version": 1,
+        "needs_reseal": true
+      }
+    },
+    {
+      "id": "history-deleted",
+      "mode": "history",
+      "description": "削除済み(tombstone)は封じ直さない",
+      "source": "ADR-020 判断 5(封じ直しの版は編集として数えない。FR-006 の更新者・更新日時、FR-024 の衝突)",
+      "input": {
+        "vault_generation": 2,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": false
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "resealed": false,
+            "deleted": true
+          }
+        ]
+      },
+      "expected": {
+        "head_version": 2,
+        "displayed_version": 2,
+        "needs_reseal": false
+      }
+    },
+    {
+      "id": "open-same-generation-1",
+      "mode": "open",
+      "description": "世代 1 で封じた版を世代 1 の鍵で開く",
+      "source": "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*",
+      "input": {
+        "vault_id": "a8a7cc8e-bb72-4d5c-aa83-3b0ba3a1cca1",
+        "item_id": "2e3f3d4d-433e-4b65-b5ba-d7dd8cf59a85",
+        "version": 4,
+        "schema_ver": 1,
+        "sealed_key_generation": 1,
+        "open_key_generation": 1,
+        "vault_keys_hex": {
+          "1": "8e6786e32d5093548c7cb488f3e5f697b38ba075dd6e14c33f2994b219b4c852",
+          "2": "23a0d94dc2921b79c285fd1c0c63d9bd23eacb3e59dade4024785425a2ec5261",
+          "3": "ac80c7966420a843717b469bc38626b7eb0b19fbfb1ce8e824b4c68a9a27eb08"
+        },
+        "blob_hex": "d5c7b1bf75627d7cd635cec90e7301316880a4deda2866fcab31e7adbf062ef9728d1cfa0f18fbe7245f3b25fe434dc0f96d8c0198688bc99ac970342dead7b9479ee7341ec3ec8e"
+      },
+      "expected": {
+        "opens": true,
+        "padded_plaintext_hex": "7b2274223a226c6f67696e222c226e223a22726f746174696f6e227d80000000"
+      }
+    },
+    {
+      "id": "open-same-generation-2",
+      "mode": "open",
+      "description": "世代 2 で封じ直した版を世代 2 の鍵で開く",
+      "source": "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*",
+      "input": {
+        "vault_id": "a8a7cc8e-bb72-4d5c-aa83-3b0ba3a1cca1",
+        "item_id": "2e3f3d4d-433e-4b65-b5ba-d7dd8cf59a85",
+        "version": 5,
+        "schema_ver": 1,
+        "sealed_key_generation": 2,
+        "open_key_generation": 2,
+        "vault_keys_hex": {
+          "1": "8e6786e32d5093548c7cb488f3e5f697b38ba075dd6e14c33f2994b219b4c852",
+          "2": "23a0d94dc2921b79c285fd1c0c63d9bd23eacb3e59dade4024785425a2ec5261",
+          "3": "ac80c7966420a843717b469bc38626b7eb0b19fbfb1ce8e824b4c68a9a27eb08"
+        },
+        "blob_hex": "516c2e3bb2abe3526bbc65c365590e7967da8efb01fd1d3f0b1f2c027745cae59e3771a3e0d23521978d81ece4ca6ce12f0b50a0c0203af253e421901f3121a352947fd66174da43"
+      },
+      "expected": {
+        "opens": true,
+        "padded_plaintext_hex": "7b2274223a226c6f67696e222c226e223a22726f746174696f6e227d80000000"
+      }
+    },
+    {
+      "id": "open-old-version-with-new-key",
+      "mode": "open",
+      "description": "世代 1 の版(履歴)は世代 2 の鍵では開けない(古い世代の鍵を持ち続ける理由)",
+      "source": "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*",
+      "input": {
+        "vault_id": "a8a7cc8e-bb72-4d5c-aa83-3b0ba3a1cca1",
+        "item_id": "2e3f3d4d-433e-4b65-b5ba-d7dd8cf59a85",
+        "version": 4,
+        "schema_ver": 1,
+        "sealed_key_generation": 1,
+        "open_key_generation": 2,
+        "vault_keys_hex": {
+          "1": "8e6786e32d5093548c7cb488f3e5f697b38ba075dd6e14c33f2994b219b4c852",
+          "2": "23a0d94dc2921b79c285fd1c0c63d9bd23eacb3e59dade4024785425a2ec5261",
+          "3": "ac80c7966420a843717b469bc38626b7eb0b19fbfb1ce8e824b4c68a9a27eb08"
+        },
+        "blob_hex": "ac52c5befc54a89ae2cb652c1f7cc368a21e9f3deb6a63cf9de1fa2518fcd9d8fdb77c9675249b6e403bdc868ea8d09ae4cd231464282921049b82b66c4861386580e67b70352264"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "open-new-version-with-old-key",
+      "mode": "open",
+      "description": "世代 2 の版は世代 1 の鍵では開けない(外された人が古い鍵で読めない)",
+      "source": "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*",
+      "input": {
+        "vault_id": "a8a7cc8e-bb72-4d5c-aa83-3b0ba3a1cca1",
+        "item_id": "2e3f3d4d-433e-4b65-b5ba-d7dd8cf59a85",
+        "version": 5,
+        "schema_ver": 1,
+        "sealed_key_generation": 2,
+        "open_key_generation": 1,
+        "vault_keys_hex": {
+          "1": "8e6786e32d5093548c7cb488f3e5f697b38ba075dd6e14c33f2994b219b4c852",
+          "2": "23a0d94dc2921b79c285fd1c0c63d9bd23eacb3e59dade4024785425a2ec5261",
+          "3": "ac80c7966420a843717b469bc38626b7eb0b19fbfb1ce8e824b4c68a9a27eb08"
+        },
+        "blob_hex": "11ac14dc82a542bbff584c397f57bef139b42fad1e3f7558fcd49f2913e870c6524d9e09bf40673a6e6c6681bf6d59fc8c3881780089c938b5ae8244dc559dcbc9c4eaaa685313ea"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "open-server-lies-about-generation",
+      "mode": "open",
+      "description": "サーバーが版の世代を偽っても(世代 3 と言う)、開けないだけで別の内容にはならない",
+      "source": "ADR-020 判断 4(AD に世代を入れない。世代を取り違えた暗号文は AEAD の検証で落ちる)。libsodium crypto_aead_xchacha20poly1305_ietf_*",
+      "input": {
+        "vault_id": "a8a7cc8e-bb72-4d5c-aa83-3b0ba3a1cca1",
+        "item_id": "2e3f3d4d-433e-4b65-b5ba-d7dd8cf59a85",
+        "version": 5,
+        "schema_ver": 1,
+        "sealed_key_generation": 2,
+        "open_key_generation": 3,
+        "vault_keys_hex": {
+          "1": "8e6786e32d5093548c7cb488f3e5f697b38ba075dd6e14c33f2994b219b4c852",
+          "2": "23a0d94dc2921b79c285fd1c0c63d9bd23eacb3e59dade4024785425a2ec5261",
+          "3": "ac80c7966420a843717b469bc38626b7eb0b19fbfb1ce8e824b4c68a9a27eb08"
+        },
+        "blob_hex": "ad53e9b6da89b81f889cff52c38f0d4cf2543027d96f4178a383c754f17a1d9cc844f87569019d94d46f4455b5b6dd72641b8f96d733dd5106649d69cd9aa82b2ec9a235be479e92"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

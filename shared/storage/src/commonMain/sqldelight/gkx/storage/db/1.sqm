@@ -1,0 +1,30 @@
+-- スキーマ版 1 → 2: サーバー復元後の再同期(ARCH 付録 B.3a)。前進のみ。既存の表・行は変えない。
+-- 列の意味は Storage.sq を参照。既存の端末の restore_state は未設定(restore_id = NULL)で始まる(同期エンジンが
+-- 「head_seq >= カーソル」のときだけサーバーの値を採用する)。
+CREATE TABLE restore_state (
+  id                  INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  restore_id          TEXT,
+  restore_head_seq    INTEGER NOT NULL DEFAULT 0 CHECK (restore_head_seq >= 0),
+  declared_at_floor   INTEGER,
+  declared_restore_id TEXT,
+  phase               TEXT    NOT NULL DEFAULT 'none' CHECK (phase IN ('none', 'pulling', 'replan'))
+);
+
+CREATE TABLE restore_orphan (
+  id            INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  restore_id    TEXT    NOT NULL,
+  vault_id      TEXT    NOT NULL,
+  item_id       TEXT    NOT NULL,
+  version       INTEGER NOT NULL CHECK (version >= 1),
+  seq           INTEGER NOT NULL,
+  blob          BLOB    NOT NULL,
+  deleted       INTEGER NOT NULL DEFAULT 0,
+  author_member TEXT    NOT NULL,
+  created_at    INTEGER NOT NULL,
+  orphaned_at   INTEGER NOT NULL,
+  state         TEXT    NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'resent', 'marked')),
+  UNIQUE (restore_id, vault_id, item_id, version)
+);
+CREATE INDEX restore_orphan_item ON restore_orphan (vault_id, item_id, version);
+
+INSERT OR IGNORE INTO restore_state (id) VALUES (1);

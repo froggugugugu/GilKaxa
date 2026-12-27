@@ -1,0 +1,44 @@
+-- スキーマ版 2 → 3: 共有の保管庫と鍵の世代(ADR-020)。前進のみ。既存の行は変えない(足した列は既定値で始まる)。
+-- 列の意味は Storage.sq を参照。既存の端末(M1)の行は、世代 1・封じ直しでない・送り主なし(匿名の包み)として読める。
+-- sync_state.proto は 1 で始まる: 規約バージョン 2 のアプリが、最初の同期で 1 度だけ since=0 から取り直す。
+ALTER TABLE vault ADD COLUMN owner_member TEXT;
+ALTER TABLE vault ADD COLUMN key_generation INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE vault ADD COLUMN rotation_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vault ADD COLUMN owner_changed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE vault ADD COLUMN previous_owner TEXT;
+ALTER TABLE vault ADD COLUMN needs_backfill INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE vault_key_wrap ADD COLUMN wrapped_by TEXT;
+
+CREATE TABLE wrap_acceptance (
+  vault_id       TEXT NOT NULL,
+  key_generation INTEGER NOT NULL,
+  sender_member  TEXT NOT NULL,
+  PRIMARY KEY (vault_id, key_generation)
+);
+
+CREATE TABLE roster_state (
+  id      INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL DEFAULT 0,
+  sig     BLOB
+);
+
+CREATE TABLE roster_member (
+  member_id    TEXT NOT NULL PRIMARY KEY,
+  personal_pk  BLOB NOT NULL,
+  display_name TEXT NOT NULL,
+  status       TEXT NOT NULL CHECK (status IN ('active', 'disabled'))
+);
+
+ALTER TABLE item_version ADD COLUMN key_generation INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE item_version ADD COLUMN resealed INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE sync_state ADD COLUMN proto INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE outbox ADD COLUMN key_generation INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE outbox ADD COLUMN resealed INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE restore_orphan ADD COLUMN key_generation INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE restore_orphan ADD COLUMN resealed INTEGER NOT NULL DEFAULT 0;
+
+INSERT OR IGNORE INTO roster_state (id, version) VALUES (1, 0);

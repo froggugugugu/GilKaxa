@@ -1,0 +1,4 @@
+headers = sodium.h
+headerFilter = sodium.h sodium/**
+package = libsodium
+staticLibraries = libsodium.a

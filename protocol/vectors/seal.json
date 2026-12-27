@@ -1,0 +1,94 @@
+{
+  "format_version": 1,
+  "kind": "seal",
+  "description": "crypto_box_seal の入出力。封筒 = エフェメラル公開鍵(32) ‖ crypto_box(msg)(msg+16)。エフェメラル鍵を固定シードにして決定論的に再生成できる。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 受信者の鍵は `crypto_box_seed_keypair(recipient_seed)`。`seal_open` の封筒は受信者の鍵で開けて `message_hex` に戻ること(ランダムなエフェメラル鍵を使う本番の seal と同じ形式)。",
+  "source": [
+    "docs/design/ARCH_GilKaxa.md 付録 A.1, A.3",
+    "libsodium crypto_box_seal / crypto_box_seal_open / crypto_box_seed_keypair"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "seal-vk-32",
+      "mode": "seal_open",
+      "description": "32 バイトを受信者の公開鍵で包んだ封筒。固定鍵で開けること(Kotlin は開く側のみ必須)",
+      "source": "ARCH 付録 A.1 / A.3(vault_key_wrap = crypto_box_seal)。封筒は crypto_box_seal と同じ構成(README 参照)で作り、libsodium の crypto_box_seal_open で開けることを生成時に確認",
+      "input": {
+        "recipient_seed_hex": "8be3974ebabd2fbe9bdadfa31e1358517cadd1c02ce8c84efcf57ec996197517",
+        "ephemeral_seed_hex": "50b473608b9cc5ac668b45838d4e21e5c1b2aebaf3630e6965bf0bfab1a08e4e",
+        "message_hex": "c017777c62d0a5e82ee3a80569fc806d1193c6574515a6f7946de015cd778916"
+      },
+      "expected": {
+        "recipient_pk_hex": "8f9bca9793ae51caea95c6a938750399b58c08cdfb845e02f34375f08cf87777",
+        "recipient_sk_hex": "22622895106c9746d139ef1cda45b744d31e6de56fdc7ed1eb50b0c5cfc734ac",
+        "sealed_hex": "f0fe8cf6855f3855ba349eadfb165e6f2ed36e195536a3122fe429116670a6402128e5e7eee371ec3ebac9b2e4c17480f846f4268a22e058ac5f0bd318eb7517761cd02fe8c0b5a9b774bd8266dfafc4",
+        "sealed_length": 80,
+        "opens": true
+      }
+    },
+    {
+      "id": "seal-64",
+      "mode": "seal_open",
+      "description": "64 バイトを受信者の公開鍵で包んだ封筒。固定鍵で開けること(Kotlin は開く側のみ必須)",
+      "source": "ARCH 付録 A.1 / A.3(vault_key_wrap = crypto_box_seal)。封筒は crypto_box_seal と同じ構成(README 参照)で作り、libsodium の crypto_box_seal_open で開けることを生成時に確認",
+      "input": {
+        "recipient_seed_hex": "1f34ec92048a4e51fa34c9a278b167790eb4d6753fb90021606a0b2142a8bd18",
+        "ephemeral_seed_hex": "7790a6adb1248da21cbe159e09c7f1e471a190c8fc4a657b7b59d5d162e8f42a",
+        "message_hex": "9d5eb704ae92ec848800d0dab8a0ecb06524c240fe3beae90397f96360b351963be014aeefd8263c6b34c4527e639f1523c322f4115bae35578a3639e05bf3e9"
+      },
+      "expected": {
+        "recipient_pk_hex": "969d34951e7ad6a3c449e484594c2ee4de240456cd6e932a2d67ca7fce473133",
+        "recipient_sk_hex": "23a90a6dc01a4bef66bd3b063452462d7109b2d934c0d5503aac0bbc7ce7fedd",
+        "sealed_hex": "62f8fe3ade918146d9531cdd56fd8ddf311f38584e1d8700cdfd430ad4dd5e5ff9c319ab12ef07e4bff3eb5f032ec7807e05ee9494d6acea999bb9567c9e96d7c5e69e0db7043020f1a16419c4eccca94bfbd2cd0ea8441b7f45b345a9ceb79c408e927c8fd31d3af0d0a00a1ef67d21",
+        "sealed_length": 112,
+        "opens": true
+      }
+    },
+    {
+      "id": "neg-seal-other-recipient",
+      "mode": "open_fails",
+      "description": "別の受信者の鍵では開けない",
+      "source": "libsodium crypto_box_seal_open。負例",
+      "input": {
+        "recipient_pk_hex": "96b23a51061f53767ae657b7d8a5c9148520e8eeffa1f5aa5bd3d1911065963e",
+        "recipient_sk_hex": "76a3b3b2d76fc693a6514b9f2775172e5bd41771e0a593f9cb64c295152d902d",
+        "sealed_hex": "f0fe8cf6855f3855ba349eadfb165e6f2ed36e195536a3122fe429116670a6402128e5e7eee371ec3ebac9b2e4c17480f846f4268a22e058ac5f0bd318eb7517761cd02fe8c0b5a9b774bd8266dfafc4"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-seal-tampered-tail",
+      "mode": "open_fails",
+      "description": "暗号文の末尾を 1 ビット反転すると開けない",
+      "source": "libsodium crypto_box_seal_open。負例",
+      "input": {
+        "recipient_pk_hex": "8f9bca9793ae51caea95c6a938750399b58c08cdfb845e02f34375f08cf87777",
+        "recipient_sk_hex": "22622895106c9746d139ef1cda45b744d31e6de56fdc7ed1eb50b0c5cfc734ac",
+        "sealed_hex": "f0fe8cf6855f3855ba349eadfb165e6f2ed36e195536a3122fe429116670a6402128e5e7eee371ec3ebac9b2e4c17480f846f4268a22e058ac5f0bd318eb7517761cd02fe8c0b5a9b774bd8266dfafc5"
+      },
+      "expected": {
+        "opens": false
+      }
+    },
+    {
+      "id": "neg-seal-tampered-ephemeral-pk",
+      "mode": "open_fails",
+      "description": "エフェメラル公開鍵の先頭を 1 ビット反転すると開けない",
+      "source": "libsodium crypto_box_seal_open。負例",
+      "input": {
+        "recipient_pk_hex": "8f9bca9793ae51caea95c6a938750399b58c08cdfb845e02f34375f08cf87777",
+        "recipient_sk_hex": "22622895106c9746d139ef1cda45b744d31e6de56fdc7ed1eb50b0c5cfc734ac",
+        "sealed_hex": "f1fe8cf6855f3855ba349eadfb165e6f2ed36e195536a3122fe429116670a6402128e5e7eee371ec3ebac9b2e4c17480f846f4268a22e058ac5f0bd318eb7517761cd02fe8c0b5a9b774bd8266dfafc4"
+      },
+      "expected": {
+        "opens": false
+      }
+    }
+  ]
+}

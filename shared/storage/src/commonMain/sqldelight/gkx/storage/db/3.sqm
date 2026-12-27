@@ -1,0 +1,4 @@
+-- スキーマ版 3 → 4: 封じ直しの版に「最後に内容を変えた版の更新者と日時」を持たせる(サーバーの申告。表示用)。
+-- 前進のみ。既存の行は NULL(申告なし)で始まり、今までどおり手元の前の版から求める。
+ALTER TABLE item_version ADD COLUMN original_author_member TEXT;
+ALTER TABLE item_version ADD COLUMN original_created_at INTEGER;

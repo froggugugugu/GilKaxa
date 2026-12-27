@@ -1,0 +1,49 @@
+# コーディングエージェントのローカル状態(AI生成の生データ・個人設定)
+testreport/
+.agents/skills/*-workspace/
+.claude/settings.local.json
+.claude/worktrees/
+.claude/agent-memory-local/
+.claude/skills/*-workspace/
+
+# 手元の作業用(要求メモ・作業中の指示書・手順書・報告)。リポジトリでは管理しない。確定した設計書は docs/ に置く
+input/
+output/
+
+# --- シークレット(server/.env に TS_AUTHKEY 等が入る。絶対にコミットしない) ---
+.env
+**/.env
+!.env.example
+!**/.env.example
+# サーバーのデータディレクトリの秘密(TLS 鍵・証明書・server_secret)とバックアップ(age)。
+# テスト用の固定の証明書(公開情報のみ)だけは例外にする
+*.pem
+!server/internal/ops/testdata/cert_testvector.pem
+server_secret
+*.age
+*.tar.age
+
+# iOS の手元だけの署名設定(Team ID)。雛形は apps/ios/Config/Local.xcconfig.example
+apps/ios/Config/Local.xcconfig
+
+# --- ビルド生成物・IDE・OS ---
+.gradle/
+build/
+spikes/**/build/
+dist/
+DerivedData/
+xcuserdata/
+*.xcuserdata
+.DS_Store
+.idea/
+local.properties
+
+# --- KMP / libsodium ネイティブビルド(shared/crypto/native/build-libsodium.sh が生成) ---
+.kotlin/
+shared/crypto/native/downloads/
+shared/crypto/native/work/
+shared/crypto/native/out/
+
+# --- Xcode(apps/ios) ---
+apps/ios/build/
+*.xcresult

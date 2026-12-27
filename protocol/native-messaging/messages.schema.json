@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GilKaxa native messaging v1",
+  "description": "Chrome 拡張と Mac アプリの間のメッセージ。大きさの上限(バイト数)はこのスキーマでは表せないので README.md を参照する。",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/fill"
+    },
+    {
+      "$ref": "#/$defs/credential"
+    },
+    {
+      "$ref": "#/$defs/requestError"
+    },
+    {
+      "$ref": "#/$defs/protocolError"
+    }
+  ],
+  "$defs": {
+    "version": {
+      "const": 1
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "origin": {
+      "type": "string",
+      "maxLength": 300,
+      "pattern": "^https?://(\\[[0-9a-f:.]+\\]|[a-z0-9_-]+(\\.[a-z0-9_-]+)*\\.?)(:[0-9]{1,5})?$"
+    },
+    "fill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "origin"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "type": {
+          "const": "fill"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      }
+    },
+    "credential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "origin",
+        "username",
+        "password"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "type": {
+          "const": "credential"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      }
+    },
+    "requestError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "requestId",
+        "code"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "type": {
+          "const": "error"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "code": {
+          "enum": [
+            "cancelled",
+            "no_match",
+            "not_ready",
+            "busy"
+          ]
+        }
+      }
+    },
+    "protocolError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "type",
+        "code"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "type": {
+          "const": "error"
+        },
+        "requestId": {
+          "$ref": "#/$defs/requestId"
+        },
+        "code": {
+          "enum": [
+            "unsupported_version",
+            "invalid_request",
+            "app_unavailable"
+          ]
+        }
+      }
+    }
+  }
+}

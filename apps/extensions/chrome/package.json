@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "node --test が拡張の ES module を読むための指定だけ。依存は持たない。zip には入れない。"
+}

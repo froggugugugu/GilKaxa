@@ -1,0 +1,678 @@
+{
+  "format_version": 1,
+  "kind": "item_retention",
+  "description": "アイテムの版の保持(サーバーの削除ジョブが消す版)と、封じ直しの版の元の更新者・更新日時(サーバーが持たせる値と、端末の表示)。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 時刻は Unix 秒。`server_purge` の `versions` は版の昇順(最後が現行値)。上書きされた時刻は、次の版の `created_at`。消すのは、上書きされた時刻が `now - retention_seconds` より小さい版のうち、(1) 現行値でも直前版でもない、(2) `key_generation` が `vault_generation` より小さい、(3) 現行値が tombstone、のどれかに当たるもの。現行値は消さない。 `server_reseal` の `head` は封じ直す前の最新版。`display` の `versions` は端末に有る版(昇順。最後が現行値)で、`original_author_member` / `original_created_at` はキーが有るときだけ有る(封じ直しの版にサーバーが入れる)。",
+  "source": [
+    "docs/adr/ADR_020_vault-sharing.md 判断 5 / R-5",
+    "protocol/openapi.yaml ItemVersion"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "purge-history",
+      "mode": "server_purge",
+      "description": "履歴: 現行値と直前版を残し、上書きから 30 日を過ぎたそれ以前の版を消す",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 1,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321597
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321598
+          },
+          {
+            "version": 3,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 4,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          3,
+          4
+        ],
+        "purged_versions": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "id": "purge-history-recent-overwrite",
+      "mode": "server_purge",
+      "description": "大昔の版でも、上書きが 30 日以内なら残す(基準は上書きされた時刻)",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 1,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1796544000
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797494400
+          },
+          {
+            "version": 3,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797494401
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          1,
+          2,
+          3
+        ],
+        "purged_versions": []
+      }
+    },
+    {
+      "id": "purge-old-generation-previous",
+      "mode": "server_purge",
+      "description": "封じ直しの後: 古い世代の直前版も、上書き(封じ直し)から 30 日で消す",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          2
+        ],
+        "purged_versions": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "purge-old-generation-recent",
+      "mode": "server_purge",
+      "description": "封じ直しから 30 日以内は、古い世代の直前版を残す",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797494400
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          1,
+          2
+        ],
+        "purged_versions": []
+      }
+    },
+    {
+      "id": "purge-old-generation-boundary",
+      "mode": "server_purge",
+      "description": "上書きがちょうど 30 日前(now - 保持期間)の版は、まだ残す(それより古いときに消す)",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797408000
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          1,
+          2
+        ],
+        "purged_versions": []
+      }
+    },
+    {
+      "id": "purge-old-generation-head-kept",
+      "mode": "server_purge",
+      "description": "作り直した後、まだ封じ直していない現行値(古い世代)は消さない。その直前版は古い世代なので消す",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          2
+        ],
+        "purged_versions": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "purge-current-generation-previous-kept",
+      "mode": "server_purge",
+      "description": "今の世代の直前版は、古くても残す(今までどおり)",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          1,
+          2
+        ],
+        "purged_versions": []
+      }
+    },
+    {
+      "id": "purge-trash",
+      "mode": "server_purge",
+      "description": "ゴミ箱: 削除から 30 日を過ぎたら、tombstone より前の版を全部消す(tombstone は残る)",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 1,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321598
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 3,
+            "key_generation": 1,
+            "deleted": true,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          3
+        ],
+        "purged_versions": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "id": "purge-trash-recent",
+      "mode": "server_purge",
+      "description": "削除から 30 日以内は、削除の前の最後の暗号文を残す(ゴミ箱から戻せる)",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 1,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321598
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 3,
+            "key_generation": 1,
+            "deleted": true,
+            "created_at": 1797494400
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          2,
+          3
+        ],
+        "purged_versions": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "purge-restored-from-trash",
+      "mode": "server_purge",
+      "description": "ゴミ箱から戻した(tombstone の上に新しい版): 現行値と直前版(tombstone)が残る",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 1,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321598
+          },
+          {
+            "version": 2,
+            "key_generation": 1,
+            "deleted": true,
+            "created_at": 1797321599
+          },
+          {
+            "version": 3,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          2,
+          3
+        ],
+        "purged_versions": [
+          1
+        ]
+      }
+    },
+    {
+      "id": "purge-single-version",
+      "mode": "server_purge",
+      "description": "版が 1 つだけのアイテムは何も消えない",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 2,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          1
+        ],
+        "purged_versions": []
+      }
+    },
+    {
+      "id": "purge-two-rotations",
+      "mode": "server_purge",
+      "description": "2 回の作り直しと封じ直し: 古い世代の版がすべて消え、今の世代の現行値だけが残る",
+      "source": "ADR-020 R-5、ARCH B.3(2026-12-25 人間の決定: 古い世代の版とゴミ箱は 30 日でサーバーが消す)",
+      "input": {
+        "vault_generation": 3,
+        "now": 1800000000,
+        "retention_seconds": 2592000,
+        "versions": [
+          {
+            "version": 1,
+            "key_generation": 1,
+            "deleted": false,
+            "created_at": 1797321598
+          },
+          {
+            "version": 2,
+            "key_generation": 2,
+            "deleted": false,
+            "created_at": 1797321599
+          },
+          {
+            "version": 3,
+            "key_generation": 3,
+            "deleted": false,
+            "created_at": 1797321600
+          }
+        ]
+      },
+      "expected": {
+        "kept_versions": [
+          3
+        ],
+        "purged_versions": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "id": "reseal-from-edit",
+      "mode": "server_reseal",
+      "description": "編集の版を封じ直す: 元の値は、その版の更新者・更新日時",
+      "source": "ADR-020 判断 5(封じ直しの版に、サーバーが元の更新者・更新日時を持たせる。端末は申告しない)",
+      "input": {
+        "head": {
+          "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+          "created_at": 1700000000,
+          "resealed": false,
+          "original_author_member": null,
+          "original_created_at": null
+        }
+      },
+      "expected": {
+        "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "original_created_at": 1700000000
+      }
+    },
+    {
+      "id": "reseal-from-reseal",
+      "mode": "server_reseal",
+      "description": "封じ直しの版をもう一度封じ直す(2 回めの作り直し): 元の値を引き継ぐ(封じ直した人と時刻にしない)",
+      "source": "ADR-020 判断 5(封じ直しの版に、サーバーが元の更新者・更新日時を持たせる。端末は申告しない)",
+      "input": {
+        "head": {
+          "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+          "created_at": 1710000000,
+          "resealed": true,
+          "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+          "original_created_at": 1700000000
+        }
+      },
+      "expected": {
+        "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "original_created_at": 1700000000
+      }
+    },
+    {
+      "id": "reseal-from-legacy-reseal",
+      "mode": "server_reseal",
+      "description": "元の値を持たない封じ直しの版(0005 より前)を封じ直す: 分かるいちばん近い値として、その版の更新者・更新日時",
+      "source": "ADR-020 判断 5(封じ直しの版に、サーバーが元の更新者・更新日時を持たせる。端末は申告しない)",
+      "input": {
+        "head": {
+          "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+          "created_at": 1710000000,
+          "resealed": true,
+          "original_author_member": null,
+          "original_created_at": null
+        }
+      },
+      "expected": {
+        "original_author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+        "original_created_at": 1710000000
+      }
+    },
+    {
+      "id": "display-edit",
+      "mode": "display",
+      "description": "封じ直しでない版: その版の更新者・更新日時",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 1,
+            "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "created_at": 1700000000,
+            "resealed": false
+          },
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1700000100,
+            "resealed": false
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+        "updated_at": 1700000100
+      }
+    },
+    {
+      "id": "display-resealed",
+      "mode": "display",
+      "description": "封じ直しの版: 元の値(封じ直した人と時刻ではない)",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 1,
+            "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "created_at": 1700000000,
+            "resealed": false
+          },
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000000,
+            "resealed": true,
+            "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "original_created_at": 1700000000
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "updated_at": 1700000000
+      }
+    },
+    {
+      "id": "display-resealed-after-purge",
+      "mode": "display",
+      "description": "古い世代の版がサーバーから消えた後(封じ直しの版だけが届く): 元の値から表示できる",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000000,
+            "resealed": true,
+            "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "original_created_at": 1700000000
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "updated_at": 1700000000
+      }
+    },
+    {
+      "id": "display-resealed-twice-after-purge",
+      "mode": "display",
+      "description": "2 回封じ直された版だけが残っている: 最後の編集の人と時刻",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 3,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1720000000,
+            "resealed": true,
+            "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "original_created_at": 1700000000
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "updated_at": 1700000000
+      }
+    },
+    {
+      "id": "display-legacy-reseal-with-history",
+      "mode": "display",
+      "description": "元の値の無い封じ直しの版(0005 より前): 残っている封じ直しでない最新の版から",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 1,
+            "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "created_at": 1700000000,
+            "resealed": false
+          },
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000000,
+            "resealed": true
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+        "updated_at": 1700000000
+      }
+    },
+    {
+      "id": "display-legacy-reseal-alone",
+      "mode": "display",
+      "description": "元の値の無い封じ直しの版だけが残っている: その版の値に倒す(ほかに分からない)",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000000,
+            "resealed": true
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+        "updated_at": 1710000000
+      }
+    },
+    {
+      "id": "display-edit-after-reseal",
+      "mode": "display",
+      "description": "封じ直しの後の編集: 編集の版の値",
+      "source": "FR-006(更新者・更新日時の表示)。ADR-020 判断 5。古い世代の版が消えた後も、封じ直しの版の元の値から表示する",
+      "input": {
+        "versions": [
+          {
+            "version": 2,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000000,
+            "resealed": true,
+            "original_author_member": "66c5b82f-5d64-4406-8a30-928869057538",
+            "original_created_at": 1700000000
+          },
+          {
+            "version": 3,
+            "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+            "created_at": 1710000500,
+            "resealed": false
+          }
+        ]
+      },
+      "expected": {
+        "author_member": "a828b21f-0bd8-4151-aac7-a3bd66ed08ef",
+        "updated_at": 1710000500
+      }
+    }
+  ]
+}

@@ -1,0 +1,1101 @@
+{
+  "format_version": 1,
+  "kind": "member_roster",
+  "description": "メンバーの名簿(ADR-020)。管理者署名鍵が、全メンバーの member_id・personal_pk・状態・表示名と、名簿の版・server_id を束縛する。端末は固定済みの管理者署名公開鍵で検証し、受け入れた版より小さい版を拒む。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-ROSTER-v1`、server_id、version(10 進)、人数(10 進)、続けてメンバーごとに 4 行(member_id、personal_pk の Base64、status、表示名の UTF-8 の Base64)。メンバーは member_id の昇順(入力の順序によらず並べ直す)。status は `active` / `disabled`(承認待ちの人は名簿に入れない)。`acceptance` は端末の判定で、検査の順は server_id → 署名 → 版。`accepted_version` は端末が保存している版(無ければ 0)。`wrap_sender` は、保管庫の鍵の包みを使ってよいかの端末の判定(送り主 `wrapped_by` の規則)。`sender_roster_status` は検証済みの名簿での送り主の状態(`absent` は載っていない)、`sender_is_owner` は送り主が保管庫の今の持ち主か、`accepted_sender_same` は端末がその世代を受け入れ済みなら受け入れたときの送り主と同じか(まだ受け入れていなければ null)。検査の順は 名簿に居るか → 受け入れ済みか → 今の世代か過去の世代か。`use` は受け入れ済みの包みを使い続けること、`accept` は新しく受け入れること。",
+  "source": [
+    "docs/adr/ADR_020_vault-sharing.md 判断 3",
+    "protocol/openapi.yaml Roster / getMembers / putRoster"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "roster-admin-only",
+      "mode": "sign",
+      "description": "導入直後(管理者 1 人だけ。管理者自身の公開鍵も名簿で確かめる)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 1,
+        "members": [
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n1\n1\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a310a310a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a353636683535434736494346",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "09dbcb051149de3d50632aa6a16d21d70ddaad2f4efa9ac7d78259849b5117d78e55b11145708be31ba198d1d30ea65538246466946b3b22dcd404d1f4605304",
+        "signature_b64": "CdvLBRFJ3j1QYyqmoW0h1w3arS9O+prH14JZhJtRF9eOVbERRXCL4xuhmNHTDqZVOCRkZpRrOyLc1ATR9GBTBA==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "roster-three-members",
+      "mode": "sign",
+      "description": "3 人(member_id の昇順)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "roster-unsorted-input",
+      "mode": "sign",
+      "description": "入力の順序が昇順でなくても、署名対象は昇順に並べ直す(上と同じ署名対象・同じ署名)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "roster-disabled-and-odd-name",
+      "mode": "sign",
+      "description": "家族から外した人(disabled)と、改行・引用符を含む表示名(表示名は Base64 にして連結する)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 3,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "disabled"
+          },
+          {
+            "member_id": "410a48a9-a398-4f5d-9933-2faf2688175d",
+            "personal_pk_b64": "NxSaUUa+9KW9j5hIWC4b7P2WtwvjWy+z8PTWfIeUUmY=",
+            "display_name": "次郎\n(改行と \"引用符\")",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n3\n4\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\ndisabled\nVGFybw==\n410a48a9-a398-4f5d-9933-2faf2688175d\nNxSaUUa+9KW9j5hIWC4b7P2WtwvjWy+z8PTWfIeUUmY=\nactive\n5qyh6YOOCijmlLnooYzjgaggIuW8leeUqOespiIp\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a330a340a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a64697361626c65640a5647467962773d3d0a34313061343861392d613339382d346635642d393933332d3266616632363838313735640a4e7853615555612b394b57396a35684957433462375032577477766a57792b7a3850545766496555556d593d0a6163746976650a3571796836594f4f43696a6d6c4c6e6f6f597a6a67616767497557386c656555714f6573706949700a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "e46847a72cb2add8dfdee781329f705b4cf8fb40629ba6a675d00f20a9f7a6b7571f7fbd5fdaeb4c02bd06e0da6548ac80dd954c605c11687ca7eed4fe8ea602",
+        "signature_b64": "5GhHpyyyrdjf3ueBMp9wW0z4+0Bim6amddAPIKn3prdXH3+9X9rrTAK9BuDaZUisgN2VTGBcEWh8p+7U/o6mAg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "roster-large-version",
+      "mode": "sign",
+      "description": "大きな版(10 進の文字列)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 4294967297,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n4294967297\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a343239343936373239370a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "e9af633ec9258cec6634551c811d8892802a77609075239292981b69f138d2aa0cabfcf4f5c277d4cbd23eb941b1b76653429da5a952b7a8114861a65c2f1900",
+        "signature_b64": "6a9jPskljOxmNFUcgR2IkoAqd2CQdSOSkpgbafE40qoMq/z09cJ31MvSPrlBsbdmU0KdpalSt6gRSGGmXC8ZAA==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-roster-names-swapped",
+      "mode": "sign",
+      "description": "2 人の表示名を入れ替えた(画面で選んだ人と鍵の持ち主が食い違う)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\n566h55CG6ICF\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\nVGFybw==\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a3536366835354347364943460a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a5647467962773d3d0a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-status-reenabled",
+      "mode": "sign",
+      "description": "外した人を有効に戻した。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 3,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "410a48a9-a398-4f5d-9933-2faf2688175d",
+            "personal_pk_b64": "NxSaUUa+9KW9j5hIWC4b7P2WtwvjWy+z8PTWfIeUUmY=",
+            "display_name": "次郎\n(改行と \"引用符\")",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n3\n4\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n410a48a9-a398-4f5d-9933-2faf2688175d\nNxSaUUa+9KW9j5hIWC4b7P2WtwvjWy+z8PTWfIeUUmY=\nactive\n5qyh6YOOCijmlLnooYzjgaggIuW8leeUqOespiIp\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a330a340a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a34313061343861392d613339382d346635642d393933332d3266616632363838313735640a4e7853615555612b394b57396a35684957433462375032577477766a57792b7a3850545766496555556d593d0a6163746976650a3571796836594f4f43696a6d6c4c6e6f6f597a6a67616767497557386c656555714f6573706949700a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "e46847a72cb2add8dfdee781329f705b4cf8fb40629ba6a675d00f20a9f7a6b7571f7fbd5fdaeb4c02bd06e0da6548ac80dd954c605c11687ca7eed4fe8ea602",
+        "signature_b64": "5GhHpyyyrdjf3ueBMp9wW0z4+0Bim6amddAPIKn3prdXH3+9X9rrTAK9BuDaZUisgN2VTGBcEWh8p+7U/o6mAg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-pk-replaced",
+      "mode": "sign",
+      "description": "公開鍵をすり替えた。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "F/Aea4CNVdDbPQ5B02lNICvIfXJftvQe6naZ+37GU1g=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nF/Aea4CNVdDbPQ5B02lNICvIfXJftvQe6naZ+37GU1g=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a462f41656134434e566444625051354230326c4e4943764966584a6674765165366e615a2b3337475531673d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-member-added",
+      "mode": "sign",
+      "description": "署名に無いメンバーを足した。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "06e81eaf-6543-444e-96cc-6fceecfe0256",
+            "personal_pk_b64": "jidEtL7civAvBIr8fSfwYDmVS7eOwdddxYaE64P9xls=",
+            "display_name": "侵入者",
+            "status": "active"
+          },
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n4\n06e81eaf-6543-444e-96cc-6fceecfe0256\njidEtL7civAvBIr8fSfwYDmVS7eOwdddxYaE64P9xls=\nactive\n5L615YWl6ICF\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a340a30366538316561662d363534332d343434652d393663632d3666636565636665303235360a6a696445744c376369764176424972386653667759446d565337654f776464647859614536345039786c733d0a6163746976650a354c36313559576c364943460a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-member-dropped",
+      "mode": "sign",
+      "description": "メンバーを 1 人落とした。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n2\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a320a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a353636683535434736494346",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-version-bumped",
+      "mode": "sign",
+      "description": "古い名簿の版だけを大きくした(外す前の名簿を新しいものとして見せ直す)。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 7,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n7\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a370a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-other-server",
+      "mode": "sign",
+      "description": "別のサーバーの名簿を持ち込んだ。signature_hex は変更前の入力に対する正しい署名で、変更後の署名対象では検証に失敗する",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "2d07a2bebc463d1b2519ed5dfd41dd1c",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n2d07a2bebc463d1b2519ed5dfd41dd1c\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a32643037613262656263343633643162323531396564356466643431646431630a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f7678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "92eNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-sig-bitflip",
+      "mode": "sign",
+      "description": "署名の 1 ビットだけを変えた",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "f6678d6a4341418fab78db05ddab53692e022a6cda310e8592527e3610744a78bf0f8970db6482b532c39257e766dae9c80a9b3f0ce37b810f520ad45d2f7b0e",
+        "signature_b64": "9meNakNBQY+reNsF3atTaS4CKmzaMQ6FklJ+NhB0Sni/D4lw22SCtTLDklfnZtrpyAqbPwzje4EPUgrUXS97Dg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-wrong-key",
+      "mode": "sign",
+      "description": "管理者署名鍵ではない鍵(サーバーが作った鍵)で署名した",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "38deee649634dc44ffb4e9acfeeadc2c18924f7e96e1d78457af0e4ed55104c49fc52c50d161f3dc285a8059a929128e46e5fa105ca6ea2c63e5ef36cf197a0a",
+        "signature_b64": "ON7uZJY03ET/tOms/urcLBiST36W4deEV68OTtVRBMSfxSxQ0WHz3ChagFmpKRKORuX6EFym6ixj5e82zxl6Cg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-signed-unsorted",
+      "mode": "sign",
+      "description": "管理者鍵で、メンバーを昇順に並べずに作った署名対象に署名した値は検証に失敗する(並べ方は 1 通り)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "3bdac896d4d6f6b81d7c48ea5b9ad6ee2054f8778526273d332dc55ff692811447cc11ec8828debce7ca04c19c3dcd3e06947c01a54a139d4e87d147bda79b00",
+        "signature_b64": "O9rIltTW9rgdfEjqW5rW7iBU+HeFJic9My3FX/aSgRRHzBHsiCjevOfKBMGcPc0+BpR8AaVKE51Oh9FHvaebAA==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-signed-as-approve",
+      "mode": "sign",
+      "description": "管理者鍵で、接頭辞だけが違う署名対象(承認の接頭辞)に署名した値は名簿としては検証に失敗する(署名の用途分離)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "af4582a2f805dc14b569724f7f0dabe3d96580978a6312ca1afb86c964a72d69142a672b3ef985ef80025df4bc9f6e9bb61aa9fb19dc047be1fbe23632df8f0b",
+        "signature_b64": "r0WCovgF3BS1aXJPfw2r49llgJeKYxLKGvuGyWSnLWkUKmcrPvmF74ACXfS8n26bthqp+xncBHvh++I2Mt+PCw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-roster-signed-as-restore",
+      "mode": "sign",
+      "description": "管理者鍵で、接頭辞だけが違う署名対象(復元の宣言の接頭辞)に署名した値は名簿としては検証に失敗する(署名の用途分離)",
+      "source": "ADR-020 判断 3(管理者が署名した名簿)。署名は管理者署名鍵の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 2,
+        "members": [
+          {
+            "member_id": "254d40b1-7e21-4100-b886-3c93b94a0c64",
+            "personal_pk_b64": "97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=",
+            "display_name": "Taro",
+            "status": "active"
+          },
+          {
+            "member_id": "7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572",
+            "personal_pk_b64": "n3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=",
+            "display_name": "管理者",
+            "status": "active"
+          },
+          {
+            "member_id": "a0f08704-186e-48bc-8f1a-402c82c433df",
+            "personal_pk_b64": "DqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=",
+            "display_name": "花子",
+            "status": "active"
+          }
+        ],
+        "admin_sign_seed_hex": "eb3418c3b843e12b0a396700c968e277518861449a08d14cbbdf9737826d303d"
+      },
+      "expected": {
+        "message_utf8": "GKX-ROSTER-v1\n7f6da245c43917730cc02eed45b218b2\n2\n3\n254d40b1-7e21-4100-b886-3c93b94a0c64\n97cxe6NMInFCyuIIkk8bqk5LFrBMSrNk5xjdCcmJ4QQ=\nactive\nVGFybw==\n7cc2db1d-c88d-47cf-9e3f-4e73dc9a0572\nn3wPhrgFuGA1ynSJ8fENrrKfLhUj2YUF3WT04ckB8A8=\nactive\n566h55CG6ICF\na0f08704-186e-48bc-8f1a-402c82c433df\nDqW3HXGNljxT8+FTxbqbTEW2bAPIVUdYchC0Krkjlnk=\nactive\n6Iqx5a2Q",
+        "message_hex": "474b582d524f535445522d76310a37663664613234356334333931373733306363303265656434356232313862320a320a330a32353464343062312d376532312d343130302d623838362d3363393362393461306336340a3937637865364e4d496e4643797549496b6b3862716b354c4672424d53724e6b35786a6443636d4a3451513d0a6163746976650a5647467962773d3d0a37636332646231642d633838642d343763662d396533662d3465373364633961303537320a6e3377506872674675474131796e534a3866454e72724b664c68556a325955463357543034636b423841383d0a6163746976650a3536366835354347364943460a61306630383730342d313836652d343862632d386631612d3430326338326334333364660a447157334858474e6c6a7854382b465478627162544557326241504956556459636843304b726b6a6c6e6b3d0a6163746976650a3649717835613251",
+        "admin_sign_pk_hex": "d3252e05a6b3c502389bbc8bee9a45df641b91e7879c349559fa2ab35173c4ab",
+        "signature_hex": "7c7ffcfbf8a9fa710969acf9574f0285c162e410529367e443314ec4011d9acaea18f2253126a11feb27d81d0f8cb84a382e8d7211a52685c13f2c33546d0b08",
+        "signature_b64": "fH/8+/ip+nEJaaz5V08ChcFi5BBSk2fkQzFOxAEdmsrqGPIlMSahH+sn2B0PjLhKOC6NchGlJoXBPywzVG0LCA==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "accept-first",
+      "mode": "acceptance",
+      "description": "まだ名簿を受け入れていない端末(受け入れ済みの版 0)が版 1 を受ける",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 1,
+        "accepted_version": 0,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "accept-newer",
+      "mode": "acceptance",
+      "description": "受け入れ済みより大きい版",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 5,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "accept-skip",
+      "mode": "acceptance",
+      "description": "版が飛んでいても、大きければ受け入れる",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 9,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "unchanged-same",
+      "mode": "acceptance",
+      "description": "同じ版・同じ署名(読み直し)は何も変えない",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 4,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": true
+      },
+      "expected": {
+        "action": "unchanged"
+      }
+    },
+    {
+      "id": "reject-rollback",
+      "mode": "acceptance",
+      "description": "受け入れ済みより小さい版(サーバーが外す前の名簿を見せ直す)",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 3,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "roster_rollback"
+      }
+    },
+    {
+      "id": "reject-version-reused",
+      "mode": "acceptance",
+      "description": "同じ版で署名が違う(同じ版の別の名簿)",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 4,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "roster_version_reused"
+      }
+    },
+    {
+      "id": "reject-bad-signature",
+      "mode": "acceptance",
+      "description": "署名が検証できない(版が大きくても受け入れない)",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 5,
+        "accepted_version": 4,
+        "signature_verifies": false,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "bad_signature"
+      }
+    },
+    {
+      "id": "reject-server-id",
+      "mode": "acceptance",
+      "description": "端末が固定している server_id と違う(署名や版より先に見る)",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "2d07a2bebc463d1b2519ed5dfd41dd1c",
+        "version": 5,
+        "accepted_version": 4,
+        "signature_verifies": true,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "server_id_mismatch"
+      }
+    },
+    {
+      "id": "reject-bad-signature-before-rollback",
+      "mode": "acceptance",
+      "description": "署名が検証できず、版も小さい(理由は署名)",
+      "source": "ADR-020 判断 3(端末は受け入れた版より小さい版を拒む)",
+      "input": {
+        "pinned_server_id": "7f6da245c43917730cc02eed45b218b2",
+        "server_id": "7f6da245c43917730cc02eed45b218b2",
+        "version": 3,
+        "accepted_version": 4,
+        "signature_verifies": false,
+        "same_signature_as_accepted": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "bad_signature"
+      }
+    },
+    {
+      "id": "wrap-accept-current-owner",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、今の持ち主(active)から初めて受ける",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-accept-first-generation",
+      "mode": "wrap_sender",
+      "description": "世代 1 の保管庫に入ったとき(今の持ち主から)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 1,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-accept-past-from-owner",
+      "mode": "wrap_sender",
+      "description": "途中から入った人が、今の持ち主から過去の世代の包みも受ける",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 3,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-owner",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代を開く(送り主は今も持ち主で active)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-owner-disabled",
+      "mode": "wrap_sender",
+      "description": "持ち主が家族から削除された後も、受け入れ済みの今の世代の包みは使い続ける(保管庫を開けなくならない)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-past-owner-disabled",
+      "mode": "wrap_sender",
+      "description": "前の持ち主(削除済み)が送り主の過去の世代も、受け入れ済みなら使う(履歴と封じ直し前の版)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-use-accepted-former-owner-active",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みなら、送り主が今は持ち主でなくても使う(判定は受け入れのときに済んでいる)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "use"
+      }
+    },
+    {
+      "id": "wrap-accept-past-from-disabled-owner",
+      "mode": "wrap_sender",
+      "description": "新しい端末・取り直し: 削除された前の持ち主が送り主の過去の世代は受け入れる",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "accept"
+      }
+    },
+    {
+      "id": "neg-wrap-current-from-disabled",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、disabled の人から新しく受け入れない(削除された人が鍵を差し込めない)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_disabled"
+      }
+    },
+    {
+      "id": "neg-wrap-newer-from-disabled",
+      "mode": "wrap_sender",
+      "description": "保管庫の世代より先の世代を disabled の人から受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 3,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_disabled"
+      }
+    },
+    {
+      "id": "neg-wrap-current-from-non-owner",
+      "mode": "wrap_sender",
+      "description": "今の世代の包みを、持ち主でない active の人から受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_owner"
+      }
+    },
+    {
+      "id": "neg-wrap-past-from-non-owner",
+      "mode": "wrap_sender",
+      "description": "過去の世代でも、持ち主でない active の人からは新しく受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": false,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_owner"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-absent",
+      "mode": "wrap_sender",
+      "description": "送り主が名簿に載っていない(公開鍵を確かめられない)包みは受け入れない",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "absent",
+        "sender_is_owner": true,
+        "accepted_sender_same": null
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_in_roster"
+      }
+    },
+    {
+      "id": "neg-wrap-accepted-sender-absent",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みでも、送り主が名簿から消えていたら使わない(名簿は削除した人を disabled で残すので、起きたら異常)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "absent",
+        "sender_is_owner": false,
+        "accepted_sender_same": true
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_not_in_roster"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-changed",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代の包みの送り主が、受け入れたときと違う(すり替え)",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 2,
+        "vault_generation": 2,
+        "sender_roster_status": "active",
+        "sender_is_owner": true,
+        "accepted_sender_same": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_changed"
+      }
+    },
+    {
+      "id": "neg-wrap-sender-changed-disabled",
+      "mode": "wrap_sender",
+      "description": "受け入れ済みの世代の送り主が、別の disabled の人に替わっている",
+      "source": "ADR-020 判断 1 / 3 / 6(2026-12-25 セキュリティ監査を受けた具体化。新しい世代の受け入れと、受け入れ済みの世代の利用を分ける)",
+      "input": {
+        "wrap_generation": 1,
+        "vault_generation": 2,
+        "sender_roster_status": "disabled",
+        "sender_is_owner": false,
+        "accepted_sender_same": false
+      },
+      "expected": {
+        "action": "reject",
+        "reason": "sender_changed"
+      }
+    }
+  ]
+}

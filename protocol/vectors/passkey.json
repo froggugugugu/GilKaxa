@@ -1,0 +1,319 @@
+{
+  "format_version": 1,
+  "kind": "passkey",
+  "description": "パスキー(WebAuthn。ADR-019)。登録の authenticatorData・COSE 公開鍵・attestationObject(attestation なし)、利用の署名対象と ES256 の署名、署名の検証、保存しない鍵。P-256 は生成スクリプト内の素朴な実装で計算し、RFC 6979 付録 A.2.5 と一致することを生成時に確認する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `private_key_pkcs8_b64` は PKCS#8 の DER(公開鍵つき。138 バイト)。`public_key_x963_hex` は 04 || X || Y の 65 バイト。`flags_hex` は authenticatorData の flags の 1 バイト。`signature_der_hex` は RFC 6979 の決定論的な署名で、乱数の k を使う実装の出力とは一致しない(実装は、この値を検証できること・自分の署名が `public_key_x963_hex` で検証できることを確かめる)。`mode: verify` の `signature_hex` は負例で DER でない値も入る。",
+  "source": [
+    "WebAuthn Level 3 §6.1 / §6.3.3 / §6.5.1 / §8.7",
+    "RFC 6979 Appendix A.2.5",
+    "RFC 9052 §7",
+    "RFC 5958",
+    "RFC 5915",
+    "docs/adr/ADR_019_passkey.md"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "reg-basic",
+      "mode": "registration",
+      "description": "登録: クレデンシャル ID 16 バイト",
+      "source": "WebAuthn Level 3 §6.1 / §6.5.1 / §8.7、ADR-019",
+      "input": {
+        "rp_id_utf8": "example.com",
+        "credential_id_hex": "98b748ebae2320e98ef2b2c0177e200b",
+        "private_key_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgupoiQhsCNcQsbt5kR09+GebpRExUJUaJJ+iX54H9eOehRANCAATeUODCLW4qN6MYAPekqAKpqjF+fHXMWfXLgZIj5kQLLptAhdQMV2dbFCNDauZtRHf8Jzl/QCKy/Z87WTw69C8u",
+        "aaguid": "3bb30c03-6f3a-4d46-bea7-a41aa5977f33",
+        "flags_hex": "5d"
+      },
+      "expected": {
+        "rp_id_hash_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce1947",
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "cose_key_hex": "a5010203262001215820de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e2258209b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "sign_count": 0,
+        "auth_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19475d000000003bb30c036f3a4d46bea7a41aa5977f33001098b748ebae2320e98ef2b2c0177e200ba5010203262001215820de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e2258209b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a06861757468446174615894a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19475d000000003bb30c036f3a4d46bea7a41aa5977f33001098b748ebae2320e98ef2b2c0177e200ba5010203262001215820de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e2258209b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e"
+      }
+    },
+    {
+      "id": "reg-credential-id-32",
+      "mode": "registration",
+      "description": "登録: クレデンシャル ID 32 バイト、下位ドメインの RP ID",
+      "source": "WebAuthn Level 3 §6.1 / §6.5.1 / §8.7、ADR-019",
+      "input": {
+        "rp_id_utf8": "login.example.co.jp",
+        "credential_id_hex": "5e351098a78c69450a1e4955ae0817e2d425761d26b497a996bbf251e8a8c269",
+        "private_key_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgESylQlclzbT35h1z3UXmgUcznm8AJo5l+cQU0grduByhRANCAAS5RO2OKT2QoXaVoIOCcSsK0kws+XgHoYp+MRspvKLwcM8D9zxWEgDWplZJTCaj9u/keUPEBXQBB46chtAQHzvW",
+        "aaguid": "3bb30c03-6f3a-4d46-bea7-a41aa5977f33",
+        "flags_hex": "5d"
+      },
+      "expected": {
+        "rp_id_hash_hex": "6f3ac1a85cf87e9173fd49c04bf9e100b71ae349496065b48cd0ba93e7aea174",
+        "public_key_x963_hex": "04b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6",
+        "cose_key_hex": "a5010203262001215820b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070225820cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6",
+        "sign_count": 0,
+        "auth_data_hex": "6f3ac1a85cf87e9173fd49c04bf9e100b71ae349496065b48cd0ba93e7aea1745d000000003bb30c036f3a4d46bea7a41aa5977f3300205e351098a78c69450a1e4955ae0817e2d425761d26b497a996bbf251e8a8c269a5010203262001215820b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070225820cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6",
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a068617574684461746158a46f3ac1a85cf87e9173fd49c04bf9e100b71ae349496065b48cd0ba93e7aea1745d000000003bb30c036f3a4d46bea7a41aa5977f3300205e351098a78c69450a1e4955ae0817e2d425761d26b497a996bbf251e8a8c269a5010203262001215820b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070225820cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6"
+      }
+    },
+    {
+      "id": "reg-credential-id-200",
+      "mode": "registration",
+      "description": "登録: クレデンシャル ID 200 バイト(authData が 256 バイト以上になり、CBOR の長さが 2 バイトの形になる)",
+      "source": "WebAuthn Level 3 §6.1 / §6.5.1 / §8.7、ADR-019",
+      "input": {
+        "rp_id_utf8": "example.com",
+        "credential_id_hex": "aa880f4e4b965b92efe2eee237824f0f4ca2cd9934d6b61b4aebe3b279ca38bfe1c9bae13e83813ec217f6b9a2156680062a2a92370d2a4c06363762133f87a5274bb25ebb4bf78a7710642d46b28e558ece56077cd5ae0bbb5065e455216a2e3bf2c8c15aadde43e8a626a8b0b43e95c046d9c064ea6b0d0b516f7cfb137d0c0f043f8eacf2f6e69bc9920c40ff63eefdc97fce9987216241694077f105d6d9092360d3754c1f2ae557cc9fd3472e7be65b89d7a504eafed688328af51ce2df6474ce88b00276af",
+        "private_key_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgeMK0EWBpV+u72BjE9Vu+4shtGVqCAFtr4e9xf1jN6s2hRANCAARWII20cg8zp00K+fusy8oKc1eaCN3AMMMAnxC7CbCPD4CRJ7fV4qWmo70ojy3XskhNW15WMC4NsZqG6MDcsQT1",
+        "aaguid": "3bb30c03-6f3a-4d46-bea7-a41aa5977f33",
+        "flags_hex": "5d"
+      },
+      "expected": {
+        "rp_id_hash_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce1947",
+        "public_key_x963_hex": "0456208db4720f33a74d0af9fbaccbca0a73579a08ddc030c3009f10bb09b08f0f809127b7d5e2a5a6a3bd288f2dd7b2484d5b5e56302e0db19a86e8c0dcb104f5",
+        "cose_key_hex": "a501020326200121582056208db4720f33a74d0af9fbaccbca0a73579a08ddc030c3009f10bb09b08f0f225820809127b7d5e2a5a6a3bd288f2dd7b2484d5b5e56302e0db19a86e8c0dcb104f5",
+        "sign_count": 0,
+        "auth_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19475d000000003bb30c036f3a4d46bea7a41aa5977f3300c8aa880f4e4b965b92efe2eee237824f0f4ca2cd9934d6b61b4aebe3b279ca38bfe1c9bae13e83813ec217f6b9a2156680062a2a92370d2a4c06363762133f87a5274bb25ebb4bf78a7710642d46b28e558ece56077cd5ae0bbb5065e455216a2e3bf2c8c15aadde43e8a626a8b0b43e95c046d9c064ea6b0d0b516f7cfb137d0c0f043f8eacf2f6e69bc9920c40ff63eefdc97fce9987216241694077f105d6d9092360d3754c1f2ae557cc9fd3472e7be65b89d7a504eafed688328af51ce2df6474ce88b00276afa501020326200121582056208db4720f33a74d0af9fbaccbca0a73579a08ddc030c3009f10bb09b08f0f225820809127b7d5e2a5a6a3bd288f2dd7b2484d5b5e56302e0db19a86e8c0dcb104f5",
+        "attestation_object_hex": "a363666d74646e6f6e656761747453746d74a068617574684461746159014ca379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19475d000000003bb30c036f3a4d46bea7a41aa5977f3300c8aa880f4e4b965b92efe2eee237824f0f4ca2cd9934d6b61b4aebe3b279ca38bfe1c9bae13e83813ec217f6b9a2156680062a2a92370d2a4c06363762133f87a5274bb25ebb4bf78a7710642d46b28e558ece56077cd5ae0bbb5065e455216a2e3bf2c8c15aadde43e8a626a8b0b43e95c046d9c064ea6b0d0b516f7cfb137d0c0f043f8eacf2f6e69bc9920c40ff63eefdc97fce9987216241694077f105d6d9092360d3754c1f2ae557cc9fd3472e7be65b89d7a504eafed688328af51ce2df6474ce88b00276afa501020326200121582056208db4720f33a74d0af9fbaccbca0a73579a08ddc030c3009f10bb09b08f0f225820809127b7d5e2a5a6a3bd288f2dd7b2484d5b5e56302e0db19a86e8c0dcb104f5"
+      }
+    },
+    {
+      "id": "assert-basic",
+      "mode": "assertion",
+      "description": "利用: reg-basic と同じ鍵で署名",
+      "source": "WebAuthn Level 3 §6.3.3(署名対象 = authenticatorData || clientDataHash)、ADR-019",
+      "input": {
+        "rp_id_utf8": "example.com",
+        "private_key_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgupoiQhsCNcQsbt5kR09+GebpRExUJUaJJ+iX54H9eOehRANCAATeUODCLW4qN6MYAPekqAKpqjF+fHXMWfXLgZIj5kQLLptAhdQMV2dbFCNDauZtRHf8Jzl/QCKy/Z87WTw69C8u",
+        "client_data_hash_hex": "fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "flags_hex": "1d"
+      },
+      "expected": {
+        "auth_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000",
+        "sign_count": 0,
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signature_der_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      }
+    },
+    {
+      "id": "assert-subdomain-rp",
+      "mode": "assertion",
+      "description": "利用: reg-credential-id-32 と同じ鍵で署名",
+      "source": "WebAuthn Level 3 §6.3.3(署名対象 = authenticatorData || clientDataHash)、ADR-019",
+      "input": {
+        "rp_id_utf8": "login.example.co.jp",
+        "private_key_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgESylQlclzbT35h1z3UXmgUcznm8AJo5l+cQU0grduByhRANCAAS5RO2OKT2QoXaVoIOCcSsK0kws+XgHoYp+MRspvKLwcM8D9zxWEgDWplZJTCaj9u/keUPEBXQBB46chtAQHzvW",
+        "client_data_hash_hex": "3677893a2e0c5937fcfc59229f03d93258ebf4cf49a3c3840b3a964f895d5c6e",
+        "flags_hex": "1d"
+      },
+      "expected": {
+        "auth_data_hex": "6f3ac1a85cf87e9173fd49c04bf9e100b71ae349496065b48cd0ba93e7aea1741d00000000",
+        "sign_count": 0,
+        "signed_data_hex": "6f3ac1a85cf87e9173fd49c04bf9e100b71ae349496065b48cd0ba93e7aea1741d000000003677893a2e0c5937fcfc59229f03d93258ebf4cf49a3c3840b3a964f895d5c6e",
+        "public_key_x963_hex": "04b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6",
+        "signature_der_hex": "3046022100812ea41f65bbcdd0417cea150c9925e79ca8a104e7edd22a9e2d31e6fd45c133022100a4aeab2182cbbc41448f7e905d2a66545df03b050a1ab5425471d8c675bcf3f3"
+      }
+    },
+    {
+      "id": "verify-rfc6979-sample",
+      "mode": "verify",
+      "description": "RFC 6979 付録 A.2.5 の署名(メッセージ \"sample\")を DER にしたもの",
+      "source": "RFC 6979 Appendix A.2.5",
+      "input": {
+        "public_key_x963_hex": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "signed_data_hex": "73616d706c65",
+        "signature_hex": "3046022100efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716022100f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"
+      },
+      "expected": {
+        "verifies": true
+      }
+    },
+    {
+      "id": "verify-rfc6979-test",
+      "mode": "verify",
+      "description": "RFC 6979 付録 A.2.5 の署名(メッセージ \"test\")を DER にしたもの",
+      "source": "RFC 6979 Appendix A.2.5",
+      "input": {
+        "public_key_x963_hex": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        "signed_data_hex": "74657374",
+        "signature_hex": "3045022100f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d383670220019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083"
+      },
+      "expected": {
+        "verifies": true
+      }
+    },
+    {
+      "id": "verify-assert-basic",
+      "mode": "verify",
+      "description": "assert-basic の署名(負例のもと)",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": true
+      }
+    },
+    {
+      "id": "verify-fails-other-client-data",
+      "mode": "verify",
+      "description": "別の clientDataHash(別の問題への署名の使い回し)",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d000000007ab741235c5ae1d5f94213969046d1b900847584548923c2eb863de584ded05d",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "verify-fails-flags-tampered",
+      "mode": "verify",
+      "description": "authenticatorData の flags から UV を落とした",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471900000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "verify-fails-other-rp",
+      "mode": "verify",
+      "description": "別のサイト(RP ID)の authenticatorData",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "bfabc37432958b063360d3ad6461c9c4735ae7f8edd46592a5e0f01452b2e4b51d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "verify-fails-other-key",
+      "mode": "verify",
+      "description": "別の鍵の公開鍵",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04b944ed8e293d90a17695a08382712b0ad24c2cf97807a18a7e311b29bca2f070cf03f73c561200d6a656494c26a3f6efe47943c4057401078e9c86d0101f3bd6",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "verify-fails-signature-bit-flip",
+      "mode": "verify",
+      "description": "署名の最後の 1 ビットを反転",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "3046022100897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b0221009735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f0"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "verify-fails-raw-r-s",
+      "mode": "verify",
+      "description": "署名が DER ではなく r || s の 64 バイト(WebAuthn の ES256 は DER)",
+      "source": "WebAuthn Level 3 §7.2(検証の手順)",
+      "input": {
+        "public_key_x963_hex": "04de50e0c22d6e2a37a31800f7a4a802a9aa317e7c75cc59f5cb819223e6440b2e9b4085d40c57675b1423436ae66d4477fc27397f4022b2fd9f3b593c3af42f2e",
+        "signed_data_hex": "a379a6f6eeafb9a55e378c118034e2751e682fab9f2d30ab13d2125586ce19471d00000000fdcb7d906c5e266d6ad9969c2adf22f7229e6650c2f2229a66d56c08d1187acd",
+        "signature_hex": "897a6cada5e3395a92e856b0c3d8b08d4769f1e9c0e3788bd8c7282706617e6b9735019632464e6ce3bed25fd6cce5ece6f1c0c1c8768daf5493e2ff3b0945f1"
+      },
+      "expected": {
+        "verifies": false
+      }
+    },
+    {
+      "id": "key-rejected-p384-oid",
+      "mode": "key_rejected",
+      "description": "曲線の識別子が P-384",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "MIGEAgEAMBAGByqGSM49AgEGBSuBBAAiBG0wawIBAQQgc3crw8ku+VGJPvm7/XqM8NZxS1VPUF6Dhtz8HiKAyeChRANCAARic9r4q0hsLfB9Y1JtVn+PH20uvKAXTKHqLuXltbnDtvYeOyLAgGGwL+YEz/5n98IKvOdBFAGuu4oqs7B7Aa4z"
+      },
+      "expected": {
+        "accepted": false
+      }
+    },
+    {
+      "id": "key-rejected-version-1",
+      "mode": "key_rejected",
+      "description": "PKCS#8 の版が 1",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "MIGHAgEBMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgc3crw8ku+VGJPvm7/XqM8NZxS1VPUF6Dhtz8HiKAyeChRANCAARic9r4q0hsLfB9Y1JtVn+PH20uvKAXTKHqLuXltbnDtvYeOyLAgGGwL+YEz/5n98IKvOdBFAGuu4oqs7B7Aa4z"
+      },
+      "expected": {
+        "accepted": false
+      }
+    },
+    {
+      "id": "key-rejected-sec1",
+      "mode": "key_rejected",
+      "description": "PKCS#8 で包んでいない SEC1(RFC 5915)の ECPrivateKey",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "MGsCAQEEIHN3K8PJLvlRiT75u/16jPDWcUtVT1Beg4bc/B4igMngoUQDQgAEYnPa+KtIbC3wfWNSbVZ/jx9tLrygF0yh6i7l5bW5w7b2HjsiwIBhsC/mBM/+Z/fCCrznQRQBrruKKrOwewGuMw=="
+      },
+      "expected": {
+        "accepted": false
+      }
+    },
+    {
+      "id": "key-rejected-raw-32",
+      "mode": "key_rejected",
+      "description": "生の値(32 バイト)",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "c3crw8ku+VGJPvm7/XqM8NZxS1VPUF6Dhtz8HiKAyeA="
+      },
+      "expected": {
+        "accepted": false
+      }
+    },
+    {
+      "id": "key-rejected-truncated",
+      "mode": "key_rejected",
+      "description": "末尾が 1 バイト欠けた PKCS#8",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgc3crw8ku+VGJPvm7/XqM8NZxS1VPUF6Dhtz8HiKAyeChRANCAARic9r4q0hsLfB9Y1JtVn+PH20uvKAXTKHqLuXltbnDtvYeOyLAgGGwL+YEz/5n98IKvOdBFAGuu4oqs7B7Aa4="
+      },
+      "expected": {
+        "accepted": false
+      }
+    },
+    {
+      "id": "key-rejected-trailing-byte",
+      "mode": "key_rejected",
+      "description": "末尾に 1 バイト余分がある PKCS#8",
+      "source": "ADR-019 (b)、RFC 5958、RFC 5915",
+      "input": {
+        "private_key_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgc3crw8ku+VGJPvm7/XqM8NZxS1VPUF6Dhtz8HiKAyeChRANCAARic9r4q0hsLfB9Y1JtVn+PH20uvKAXTKHqLuXltbnDtvYeOyLAgGGwL+YEz/5n98IKvOdBFAGuu4oqs7B7Aa4zAA=="
+      },
+      "expected": {
+        "accepted": false
+      }
+    }
+  ]
+}

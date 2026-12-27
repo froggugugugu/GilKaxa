@@ -1,0 +1,1168 @@
+{
+  "format_version": 1,
+  "kind": "family_recovery_complete",
+  "description": "家族リカバリーの完了の署名対象と、照合の文字列(ADR-004 改訂)。完了は新しい資格情報と新しい復旧コードの両方のハッシュを束縛し、K_fr_auth(RS から)で署名する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `sign` の署名対象は UTF-8 で、行を LF でつなぐ(末尾改行なし): `GKX-FRCOMPLETE-v1`、member_id、request_id、device_id、device_sign_pk の Base64、資格情報の canonical の SHA-256(16 進)、復旧コードの canonical の SHA-256(16 進)。canonical は recover_signature / credentials_change と同じ。署名鍵は `rs_hex` と member_id から family_recovery_wrap の導出で作る(K_fr_auth)。`config_sign` は設定の変更の `current_auth_sig`: `GKX-FRCONFIG-v1`、member_id、device_id、版(10 進)、approver_member_id、SHA-256(share_srv ‖ LF ‖ approver_share ‖ LF ‖ family_wrap ‖ LF ‖ family_auth_pk。4 つは Base64 の文字列)の 16 進を LF でつなぐ。署名鍵は今の account_auth 鍵(`account_auth_seed_hex` から)。`undo_sign` は取り消しの `old_auth_sig`: `GKX-FRUNDO-v1`、member_id、request_id、device_id を LF でつなぐ。署名鍵は復旧の前の account_auth 鍵。`verification_words` は SHA-256(`GKX-FRVERIFY-v1\\n` ‖ server_id ‖ `\\n` ‖ member_id ‖ `\\n` ‖ request_id ‖ `\\n` ‖ 一時公開鍵(32 バイトの生値))の先頭 10 バイトを、公開鍵の指紋と同じ 256 語の表(子音 b d f g h k l m n p r s t v w z × 語尾 an el in ob um ar ek il or us ay ow ep ib ot ak。添字 = 子音 × 16 + 語尾)で引く。",
+  "source": [
+    "docs/adr/ADR_004_family-recovery.md 改訂 判断 5 / 6",
+    "protocol/openapi.yaml completeFamilyRecovery"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "complete-member",
+      "mode": "sign",
+      "description": "member の完了。新しい資格情報と新しい復旧コードの両方のハッシュを束縛する",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "358497a1-eac4-400a-af77-96d599b74f88",
+        "request_id": "8e4f203f-f649-4c78-b278-d3318506664c",
+        "rs_hex": "10ad892dcd01a60d062a4a19e795d94a8243ad16ec8898b707f29bb9481fde45",
+        "device_id": "c07329a2-ed3a-4770-a06c-6e1418e284b1",
+        "device_sign_pk_b64": "eybX8BRudeXnZj/sAsZviytGE9PwyyQhifueAWSKsJk=",
+        "credentials": {
+          "kdf_salt_b64": "WmtK+zSI7dkhh8s7YTlqgw==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "rdwlipf0jkBoCrFtm6Fu1a1vAITJmgi5Z+8YUgrWdvE=",
+          "e_wrap_personal_sk_b64": "8QCUnKujcs2RcYjgxie+oBxx6rCOdPuq6PWEcdNXNFpdCfz2nx2c8sO0YXm54KTzGTDpZSrefni9Iwo0CaS5kiiyK8x4cqFb",
+          "admin_sign_wrap_b64": null
+        },
+        "recovery": {
+          "recovery_wrap_b64": "2pFRKYclX9NcitkinGEeXucRzHlAbA2wPh2Y1dcsEotUJx3BCWpwspJ44dlkQudtntRWvwYeolVktLlC2k73jYVUQ7qw7uyA",
+          "recovery_auth_pk_b64": "Zqf8xA4gCFfOA7ghIdBQUGmXC97uhLw6g4zV8+9MmOE="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "WmtK+zSI7dkhh8s7YTlqgw==\nargon2id13:3:268435456\nrdwlipf0jkBoCrFtm6Fu1a1vAITJmgi5Z+8YUgrWdvE=\n8QCUnKujcs2RcYjgxie+oBxx6rCOdPuq6PWEcdNXNFpdCfz2nx2c8sO0YXm54KTzGTDpZSrefni9Iwo0CaS5kiiyK8x4cqFb\n",
+        "recovery_canonical_utf8": "2pFRKYclX9NcitkinGEeXucRzHlAbA2wPh2Y1dcsEotUJx3BCWpwspJ44dlkQudtntRWvwYeolVktLlC2k73jYVUQ7qw7uyA\nZqf8xA4gCFfOA7ghIdBQUGmXC97uhLw6g4zV8+9MmOE=",
+        "credentials_sha256_hex": "822a41fc7c10003dcd3604f1474ac3c2902f40c71814ce231ed8b063cf2a489a",
+        "recovery_sha256_hex": "107f4fb2322344fccb839278b78f1e640ee4a53698477057be24f34c8f41ad71",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n358497a1-eac4-400a-af77-96d599b74f88\n8e4f203f-f649-4c78-b278-d3318506664c\nc07329a2-ed3a-4770-a06c-6e1418e284b1\neybX8BRudeXnZj/sAsZviytGE9PwyyQhifueAWSKsJk=\n822a41fc7c10003dcd3604f1474ac3c2902f40c71814ce231ed8b063cf2a489a\n107f4fb2322344fccb839278b78f1e640ee4a53698477057be24f34c8f41ad71",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33353834393761312d656163342d343030612d616637372d3936643539396237346638380a38653466323033662d663634392d346337382d623237382d6433333138353036363634630a63303733323961322d656433612d343737302d613036632d3665313431386532383462310a65796258384252756465586e5a6a2f7341735a76697974474539507779795168696675654157534b734a6b3d0a383232613431666337633130303033646364333630346631343734616333633239303266343063373138313463653233316564386230363363663261343839610a31303766346662323332323334346663636238333932373862373866316536343065653461353336393834373730353762653234663334633866343161643731",
+        "family_auth_pk_hex": "b0bd1e382ae0686fef64f5ae60f278ea5d32c8f0a07fdb934cfaa072d518bd32",
+        "signature_hex": "910bf4d59bec34f35b672f8589d88d8cfee2b2b053f86f05660abe68c70a32043796d6cc99d9a0e625364dd23a329380677ae0c746a47694c0a30c6e84781401",
+        "signature_b64": "kQv01ZvsNPNbZy+FidiNjP7isrBT+G8FZgq+aMcKMgQ3ltbMmdmg5iU2TdI6MpOAZ3rgx0akdpTAowxuhHgUAQ==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "complete-admin",
+      "mode": "sign",
+      "description": "admin の完了。admin_sign_wrap も資格情報に含めて束縛する",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-complete-other-request",
+      "mode": "sign",
+      "description": "別の要求 ID にすり替える(古い要求の署名の使い回し)。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "97cdb9c0-d6f1-404b-b24c-48d7449d485f",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\n97cdb9c0-d6f1-404b-b24c-48d7449d485f\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a39376364623963302d643666312d343034622d623234632d3438643734343964343835660a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-other-device",
+      "mode": "sign",
+      "description": "端末 ID をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "94ef8181-bfe7-48e2-b5b6-29ae0b09d2d4",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n94ef8181-bfe7-48e2-b5b6-29ae0b09d2d4\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a39346566383138312d626665372d343865322d623562362d3239616530623039643264340a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-other-device-key",
+      "mode": "sign",
+      "description": "端末の署名公開鍵をすり替える(攻撃者の端末を登録させる)。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "BF7BY6hoaioAMqHnHBaUbS0hEpVinnK945SjcT2W0Ts=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nBF7BY6hoaioAMqHnHBaUbS0hEpVinnK945SjcT2W0Ts=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a424637425936686f61696f414d71486e4842615562533068457056696e6e4b393435536a635432573054733d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-swapped-auth-pk",
+      "mode": "sign",
+      "description": "新しい account_auth_pk をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "4QsSwFGpLbefwzeGBXaldYf/wcE/aHwDDnWlwaOLc18=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\n4QsSwFGpLbefwzeGBXaldYf/wcE/aHwDDnWlwaOLc18=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "913f3e406703bd3da6ad0762d3d0ea940a9b5bcc5036a2ca99d1ab95af2555f6",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n913f3e406703bd3da6ad0762d3d0ea940a9b5bcc5036a2ca99d1ab95af2555f6\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a393133663365343036373033626433646136616430373632643364306561393430613962356263633530333661326361393964316162393561663235353566360a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-swapped-ewrap",
+      "mode": "sign",
+      "description": "新しい E_wrap をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "kO5TCCEtznU/96qkQ2uWgRQ9Fk6U4wZcr95jASd4ZdXsZKN4mcHn0AE/aPVBty2ctEL7mlB3tTF8VudSdkGVP1wChcVc1ja+",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nkO5TCCEtznU/96qkQ2uWgRQ9Fk6U4wZcr95jASd4ZdXsZKN4mcHn0AE/aPVBty2ctEL7mlB3tTF8VudSdkGVP1wChcVc1ja+\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "4d48a9841240a5d6e106ca75ea300f1c4473ddc4bcc1f076450697c7c7378437",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n4d48a9841240a5d6e106ca75ea300f1c4473ddc4bcc1f076450697c7c7378437\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a346434386139383431323430613564366531303663613735656133303066316334343733646463346263633166303736343530363937633763373337383433370a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-swapped-salt",
+      "mode": "sign",
+      "description": "新しい kdf_salt をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6omaRTeiiPW54tRULBHtEw==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6omaRTeiiPW54tRULBHtEw==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "fb21c3fa91f8db40822cfeb4241430aaccd823f161901da466b03fea4a744cf0",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\nfb21c3fa91f8db40822cfeb4241430aaccd823f161901da466b03fea4a744cf0\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a666232316333666139316638646234303832326366656234323431343330616163636438323366313631393031646134363662303366656134613734346366300a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-weakened-kdf",
+      "mode": "sign",
+      "description": "kdf_params を弱める。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 1,
+            "memlimit": 8192
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:1:8192\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "d875f0b2161eed5a3d34602014f7126c38850bcd122bc47b41874e659c067ec3",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\nd875f0b2161eed5a3d34602014f7126c38850bcd122bc47b41874e659c067ec3\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a643837356630623231363165656435613364333436303230313466373132366333383835306263643132326263343762343138373465363539633036376563330a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-dropped-adminsign",
+      "mode": "sign",
+      "description": "admin_sign_wrap を落とす。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": null
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "7e5896fb22d435a064e38dc33c091e9138ffe3b35b8eee03ee0a2c501f160bae",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n7e5896fb22d435a064e38dc33c091e9138ffe3b35b8eee03ee0a2c501f160bae\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a376535383936666232326434333561303634653338646333336330393165393133386666653362333562386565653033656530613263353031663136306261650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-swapped-recovery-wrap",
+      "mode": "sign",
+      "description": "新しい recovery_wrap をすり替える(復旧コードの束縛)。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "2a8s7fu3CpcGzNBR/xlFys49q8MJ5QYIEaDsvcUpkjkWsvEneLyHwaOuG7Q2hdk/Zx7WDiC4PV2Y7JANPNJo7rIaLHCd0q95nUCgZEmcgvouTnS6aUikgz/BOuAel/Wf2fcQ10tHej4=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "2a8s7fu3CpcGzNBR/xlFys49q8MJ5QYIEaDsvcUpkjkWsvEneLyHwaOuG7Q2hdk/Zx7WDiC4PV2Y7JANPNJo7rIaLHCd0q95nUCgZEmcgvouTnS6aUikgz/BOuAel/Wf2fcQ10tHej4=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "aa22a026634fe487030e3b734de66af903d405c3a0ade0422ce7386b8fe8fc08",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\naa22a026634fe487030e3b734de66af903d405c3a0ade0422ce7386b8fe8fc08",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a61613232613032363633346665343837303330653362373334646536366166393033643430356333613061646530343232636537333836623866653866633038",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-swapped-recovery-auth-pk",
+      "mode": "sign",
+      "description": "新しい recovery_auth_pk をすり替える(攻撃者の復旧コードを登録させる)。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "L97cOs/E2WesiqW6RUMm3FEkrwyN5sG+YOv89F+NHxk="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nL97cOs/E2WesiqW6RUMm3FEkrwyN5sG+YOv89F+NHxk=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "d69c8b0c1056c1082647713d9b758f1393c6086be7e803d376aebdd4b65035bd",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\nd69c8b0c1056c1082647713d9b758f1393c6086be7e803d376aebdd4b65035bd",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a64363963386230633130353663313038323634373731336439623735386631333933633630383662653765383033643337366165626464346236353033356264",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-other-member",
+      "mode": "sign",
+      "description": "別のメンバー ID(鍵の導出も変わるので検証できない)。元の署名は検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "229c51c5-e522-4a25-b8bf-9e7627c0c358",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n229c51c5-e522-4a25-b8bf-9e7627c0c358\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a32323963353163352d653532322d346132352d623862662d3965373632376330633335380a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "8b3fda3dc0fb87b67b2e22cfe53d8fa361d9bfa1f7707722dc80df67a69f465e",
+        "signature_hex": "d29e62ad81325732e3694e2540d6e936c9ecebf0d75e2fbc546113a953bb85a64b26d12884b64c60cea78e024a3da04e444a20cfed05e9874bd7c5287c85930f",
+        "signature_b64": "0p5irYEyVzLjaU4lQNbpNsns6/DXXi+8VGETqVO7haZLJtEohLZMYM6njgJKPaBOREogz+0F6YdL18UofIWTDw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-wrong-rs",
+      "mode": "sign",
+      "description": "正しい RS を持たない者(片方の断片だけ)の署名は、登録済みの family_auth_pk では検証できない",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "7394b4217b8ee95e5951ca3a39abd1a6b56f4b1e98a88a40419100e07cad8a6405cef9dec5a5d145ec916ffd214261738d9155043852675975af5ec9c3485a0a",
+        "signature_b64": "c5S0IXuO6V5ZUco6OavRprVvSx6YqIpAQZEA4HytimQFzvnexaXRReyRb/0hQmFzjZFVBDhSZ1l1r17Jw0haCg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-complete-recover-prefix",
+      "mode": "sign",
+      "description": "同じ鍵で GKX-RECOVER-v1 の接頭辞に署名したものは検証できない(用途の分離)",
+      "source": "ADR-004 改訂 判断 6 / protocol/openapi.yaml completeFamilyRecovery。署名は K_fr_auth の Ed25519(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "3157e522-21f2-4ae6-9df3-dfa253b8a19a",
+        "request_id": "d7eef73c-bd2e-4820-9b8e-56821cd99426",
+        "rs_hex": "417339d7a54b210fdc6f27511ed0dc2e5fdcf7a2b348ed883606c2414c931aac",
+        "device_id": "631af0cf-a061-47f8-a04f-cb84994f1107",
+        "device_sign_pk_b64": "MDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=",
+        "credentials": {
+          "kdf_salt_b64": "6Ur42oNf49S0r6QbmMWVxg==",
+          "kdf_params": {
+            "alg": "argon2id13",
+            "opslimit": 3,
+            "memlimit": 268435456
+          },
+          "account_auth_pk_b64": "yB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=",
+          "e_wrap_personal_sk_b64": "TOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv",
+          "admin_sign_wrap_b64": "/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn"
+        },
+        "recovery": {
+          "recovery_wrap_b64": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=",
+          "recovery_auth_pk_b64": "DzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU="
+        }
+      },
+      "expected": {
+        "credentials_canonical_utf8": "6Ur42oNf49S0r6QbmMWVxg==\nargon2id13:3:268435456\nyB4RrEFcCfDa1oJIWikynTXZeNfqvsQH+b9ZuDBqvjk=\nTOwePuRwxJXJ+8D/ZmdrEIEQWJXt9LcDOPkHl8g4LSE6mK38b4nMfewOvbcZGsqOVrxiRYb1GD/c83qxVmmjUqTfFj2mgoGv\n/ZfzIPFJ+L/izjmhOd0X2CW7PYu9JJOZ0CI8FExbI93uzRxrs954a9wpI0WYfdpWz8SY8JhAw5tKh+iyTVhmdQkHm0cvvEHn",
+        "recovery_canonical_utf8": "OPAMhklH3okhHT+30J3eGzvl2AGkVhJIJtXNyXplYeSy255QF6MZVl/anm7C1mqbD7mRY1TyAjD6vr6osoa4ZRICE/D3tP2xT6LcjpersPLpe46rakz3+1iyiGnKnlLPudn/y7SWLqU=\nDzsrthU3fMpnfEvUQ/EV5SOeGXtmpci4LJE2EuNTVzU=",
+        "credentials_sha256_hex": "8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e",
+        "recovery_sha256_hex": "1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_utf8": "GKX-FRCOMPLETE-v1\n3157e522-21f2-4ae6-9df3-dfa253b8a19a\nd7eef73c-bd2e-4820-9b8e-56821cd99426\n631af0cf-a061-47f8-a04f-cb84994f1107\nMDlhat9/J0p7eY+h8YVhhQkBbXCGPGRX5h4LwukCWAY=\n8a693227a00a70d4cdc8ea2343ea29bb20fb0256b63b871b3c718c6db0bde06e\n1f7edb6f1dfdafaecf73078f2f52d7284ed13df48ddcf2c71550ed9336126774",
+        "message_hex": "474b582d4652434f4d504c4554452d76310a33313537653532322d323166322d346165362d396466332d6466613235336238613139610a64376565663733632d626432652d343832302d396238652d3536383231636439393432360a36333161663063662d613036312d343766382d613034662d6362383439393466313130370a4d446c686174392f4a30703765592b683859566868516b4262584347504752583568344c77756b435741593d0a386136393332323761303061373064346364633865613233343365613239626232306662303235366236336238373162336337313863366462306264653036650a31663765646236663164666461666165636637333037386632663532643732383465643133646634386464636632633731353530656439333336313236373734",
+        "family_auth_pk_hex": "da0e1f5269a706ce639a00d8f06705722ad61f7ef71b37beb1eb6fae662437a5",
+        "signature_hex": "0d8a4dd1bef689bd236a092ac5a647129a4d95cf8bc948e3dd6f7a1a1a44bc0be5235c022f63cef0d47f60914b8fc449bedb9de20a7f6731b440a4d839002b04",
+        "signature_b64": "DYpN0b72ib0jagkqxaZHEppNlc+LyUjj3W96GhpEvAvlI1wCL2PO8NR/YJFLj8RJvtud4gp/ZzG0QKTYOQArBA==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "verify-basic",
+      "mode": "verification_words",
+      "description": "復旧の QR の内容(本人・要求 ID・一時公開鍵)とサーバー ID から 10 語",
+      "source": "ADR-004 改訂 判断 5(照合の文字列。新しい端末と承認者の端末に同じ単語列を出す)。SHA-256 は libsodium crypto_hash_sha256",
+      "input": {
+        "server_id": "2f5f274c5f2ce8a40d172c42aab884d7",
+        "member_id": "33d18ef5-cb8d-4bf0-b31a-ed395cee5a79",
+        "request_id": "5096469c-8f9b-4bc9-a77b-6f5a05a5541e",
+        "ephemeral_pk_hex": "bcbca0833f2f4aa65634abe4b280ec1f6b5e58c5dac6e07f921d5c318d0a9b41"
+      },
+      "expected": {
+        "digest_hex": "dff661563d7ab6b2ab34b1fe1d684d70c8d81753c4106757ce95ded850b0baa4",
+        "words": [
+          "vak",
+          "zek",
+          "lel",
+          "kek",
+          "gib",
+          "may",
+          "sek",
+          "sin",
+          "row",
+          "gum"
+        ],
+        "display": "vak zek lel kek gib may sek sin row gum"
+      }
+    },
+    {
+      "id": "verify-other-ephemeral",
+      "mode": "verification_words",
+      "description": "一時公開鍵が違えば単語列が変わる(QR のすり替え)",
+      "source": "ADR-004 改訂 判断 5(照合の文字列。新しい端末と承認者の端末に同じ単語列を出す)。SHA-256 は libsodium crypto_hash_sha256",
+      "input": {
+        "server_id": "2f5f274c5f2ce8a40d172c42aab884d7",
+        "member_id": "33d18ef5-cb8d-4bf0-b31a-ed395cee5a79",
+        "request_id": "5096469c-8f9b-4bc9-a77b-6f5a05a5541e",
+        "ephemeral_pk_hex": "5b188e5092183b7d1cb1b66c8f36a637163f0b4adaab341e5b784ed771525518"
+      },
+      "expected": {
+        "digest_hex": "9eb63abc0a91f209675d690f4babb5f9df87b3f4eefccf38d119bf50c2f9226c",
+        "words": [
+          "pot",
+          "sek",
+          "gay",
+          "sep",
+          "bay",
+          "pel",
+          "zin",
+          "bus",
+          "lil",
+          "kib"
+        ],
+        "display": "pot sek gay sep bay pel zin bus lil kib"
+      }
+    },
+    {
+      "id": "verify-other-member",
+      "mode": "verification_words",
+      "description": "本人が違えば単語列が変わる",
+      "source": "ADR-004 改訂 判断 5(照合の文字列。新しい端末と承認者の端末に同じ単語列を出す)。SHA-256 は libsodium crypto_hash_sha256",
+      "input": {
+        "server_id": "2f5f274c5f2ce8a40d172c42aab884d7",
+        "member_id": "f170f53a-6d7c-48b9-ac0a-2fe847641874",
+        "request_id": "5096469c-8f9b-4bc9-a77b-6f5a05a5541e",
+        "ephemeral_pk_hex": "bcbca0833f2f4aa65634abe4b280ec1f6b5e58c5dac6e07f921d5c318d0a9b41"
+      },
+      "expected": {
+        "digest_hex": "6b46be0caee24043ac11558af42efbdd59ba44147c88a46c749e72a384011baa",
+        "words": [
+          "low",
+          "hek",
+          "sot",
+          "bep",
+          "rot",
+          "win",
+          "han",
+          "hob",
+          "rep",
+          "del"
+        ],
+        "display": "low hek sot bep rot win han hob rep del"
+      }
+    },
+    {
+      "id": "verify-other-request",
+      "mode": "verification_words",
+      "description": "要求 ID が違えば単語列が変わる",
+      "source": "ADR-004 改訂 判断 5(照合の文字列。新しい端末と承認者の端末に同じ単語列を出す)。SHA-256 は libsodium crypto_hash_sha256",
+      "input": {
+        "server_id": "2f5f274c5f2ce8a40d172c42aab884d7",
+        "member_id": "33d18ef5-cb8d-4bf0-b31a-ed395cee5a79",
+        "request_id": "363ba780-7384-4aea-a9d6-33f20da8b0ed",
+        "ephemeral_pk_hex": "bcbca0833f2f4aa65634abe4b280ec1f6b5e58c5dac6e07f921d5c318d0a9b41"
+      },
+      "expected": {
+        "digest_hex": "7eca8c08c7e390be3ef24e5692ee9a7c9bed84dc1b4c6e2489e319d8b1482649",
+        "words": [
+          "mot",
+          "tay",
+          "nep",
+          "bor",
+          "til",
+          "wob",
+          "pan",
+          "sot",
+          "got",
+          "zin"
+        ],
+        "display": "mot tay nep bor til wob pan sot got zin"
+      }
+    },
+    {
+      "id": "verify-other-server",
+      "mode": "verification_words",
+      "description": "サーバー ID が違えば単語列が変わる",
+      "source": "ADR-004 改訂 判断 5(照合の文字列。新しい端末と承認者の端末に同じ単語列を出す)。SHA-256 は libsodium crypto_hash_sha256",
+      "input": {
+        "server_id": "230767c800f2d06f8decd5f1c498c3cd",
+        "member_id": "33d18ef5-cb8d-4bf0-b31a-ed395cee5a79",
+        "request_id": "5096469c-8f9b-4bc9-a77b-6f5a05a5541e",
+        "ephemeral_pk_hex": "bcbca0833f2f4aa65634abe4b280ec1f6b5e58c5dac6e07f921d5c318d0a9b41"
+      },
+      "expected": {
+        "digest_hex": "acea1d84cb05ca998e56498b1d2230d347f28058f147a2c616580f30617b273c",
+        "words": [
+          "rep",
+          "way",
+          "dib",
+          "num",
+          "tow",
+          "bar",
+          "tay",
+          "pus",
+          "not",
+          "kek"
+        ],
+        "display": "rep way dib num tow bar tay pus not kek"
+      }
+    },
+    {
+      "id": "config-member",
+      "mode": "config_sign",
+      "description": "member の設定。承認者・版・断片・封筒・family_auth_pk をすべて束縛する",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "config-admin-v7",
+      "mode": "config_sign",
+      "description": "admin の設定し直し(版 7。封筒は 104 バイト)",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)",
+      "input": {
+        "member_id": "f9d5574b-6d9e-4be2-932d-3e6d9864de1a",
+        "device_id": "49472c4b-17fc-493c-bc95-7a403c86c4b3",
+        "version": 7,
+        "approver_member_id": "c7b7a99e-5822-49bc-acc5-9a70bb446f66",
+        "share_srv_b64": "U+xeA0fJA2e4f73WOW7zOFUqMFjBB4m/KePZAVkNvZE=",
+        "approver_share_b64": "V/BaNKEUdQJHrFk9akbCps2NJX4CTPHlQpnCvxBh2fW+ZTEmPEhnwiBnUOTwPdnNePsNZYviz3W2xw4zF52YqzFa8+AjEY5bMNCz9HxOWODjJl5MClnIdvSLAPxfZD5HG+e5SBNsGgVXxQNTZ7k=",
+        "family_wrap_b64": "HXxj/gfVGmvHHnCiwBOsXo28AZqR+kVh9Klz1JPoS4K9qI9JZdWeHrTDJ+jXxAq/yBMeCfX/S0S5LLbxu6wX9LKUGQo8mVEyiAGQ3dG4yYDQKR3R1SIpXIBmXcI2JEKNN6HhwXJyyqo=",
+        "family_auth_pk_b64": "fV0QIXzgU6Dzwdo0S1ZfYOSADXYdysGVYKNFuTg4PJE=",
+        "account_auth_seed_hex": "0decad47961920eae6f5fb340b33a6809e8c526b42b278bb6c8ebed3dda58b32"
+      },
+      "expected": {
+        "content_sha256_hex": "dd9a845c6b806810bd71aa438a35f94c54c4b12ab1f13e31bedd64566c35de57",
+        "message_utf8": "GKX-FRCONFIG-v1\nf9d5574b-6d9e-4be2-932d-3e6d9864de1a\n49472c4b-17fc-493c-bc95-7a403c86c4b3\n7\nc7b7a99e-5822-49bc-acc5-9a70bb446f66\ndd9a845c6b806810bd71aa438a35f94c54c4b12ab1f13e31bedd64566c35de57",
+        "message_hex": "474b582d4652434f4e4649472d76310a66396435353734622d366439652d346265322d393332642d3365366439383634646531610a34393437326334622d313766632d343933632d626339352d3761343033633836633462330a370a63376237613939652d353832322d343962632d616363352d3961373062623434366636360a64643961383435633662383036383130626437316161343338613335663934633534633462313261623166313365333162656464363435363663333564653537",
+        "account_auth_pk_hex": "fde8bc121ca7b4ea8a049b72d1f1a2eee4cd3ac26e3a9a13064eabe3ed020f4c",
+        "signature_hex": "93af8149505e150998a8b79a3e8e4a8b5f3ca648ebf4c56f24570fef1a0f477285b2a57dd2b493fad0fe63f1bd03db67c0425d612ae1e79033f819dbe7f62a0b",
+        "signature_b64": "k6+BSVBeFQmYqLeaPo5Ki188pkjr9MVvJFcP7xoPR3KFsqV90rST+tD+Y/G9A9tnwEJdYSrh55Az+Bnb5/YqCw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-config-other-approver",
+      "mode": "config_sign",
+      "description": "承認者をすり替える(解錠したままの端末を手にした相手が、自分を承認者にする)。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "e256e358-5da3-418c-af0c-32930ffbeb25",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\ne256e358-5da3-418c-af0c-32930ffbeb25\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a65323536653335382d356461332d343138632d616630632d3332393330666662656232350a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-other-version",
+      "mode": "config_sign",
+      "description": "版をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 2,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n2\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a320a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-swapped-share-srv",
+      "mode": "config_sign",
+      "description": "サーバーの断片をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "klq7qqEVGR9+0fkg/SiAIllJpk+/LbHymdJ83mx3yoc=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "0452d3ac3953d0143dee59c1606cf4388f73d599eda168b7af096fd02185544a",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\n0452d3ac3953d0143dee59c1606cf4388f73d599eda168b7af096fd02185544a",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a30343532643361633339353364303134336465653539633136303663663433383866373364353939656461313638623761663039366664303231383535343461",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-swapped-approver-share",
+      "mode": "config_sign",
+      "description": "承認者宛ての包みをすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "hNxh8XPxpJxb1X573fvgHbVaOedXgIJgbLd+HpQ1mLS60iJ79o0H6G2OSU2KOWZCXQT54eSnCr37AAg4VwhRM1PCc6NF6dmqmBf9EcdzSeadvsG4qg7lgObvWb50PpjEeXulCGMLqfez5h/sPhQ=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "eaf57e67cf013443a176060f81d3cd338934c44c5dcc9f9618ae93c0c60bab3f",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\neaf57e67cf013443a176060f81d3cd338934c44c5dcc9f9618ae93c0c60bab3f",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a65616635376536376366303133343433613137363036306638316433636433333839333463343463356463633966393631386165393363306336306261623366",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-swapped-family-wrap",
+      "mode": "config_sign",
+      "description": "封筒をすり替える。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "QzPbUMWkzgW+6zSp5RgeD1PN6R6PULYy8OKL/D6dpq65ZGFrlOKlpyiruFrKivyPVx3Di/yXULLmSN8kKHFBm95qZmSMvsft",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "e89fd32861dd7874f15f32a34fd9eec36d68d4b2348cd47b66ac433041c3183e",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\ne89fd32861dd7874f15f32a34fd9eec36d68d4b2348cd47b66ac433041c3183e",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a65383966643332383631646437383734663135663332613334666439656563333664363864346232333438636434376236366163343333303431633331383365",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-swapped-family-auth-pk",
+      "mode": "config_sign",
+      "description": "family_auth_pk をすり替える(相手の RS で完了できる設定にする)。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "iF5A3bwZSdUprrq92czPEobIJq2TbRP5L0T+wM7d+nQ=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "846d8f72880b0d56f66e50172198a790a9dc57cf3b4f78b7dcc027543951d1f6",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\n846d8f72880b0d56f66e50172198a790a9dc57cf3b4f78b7dcc027543951d1f6",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a38343664386637323838306230643536663636653530313732313938613739306139646335376366336234663738623764636330323735343339353164316636",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-other-device",
+      "mode": "config_sign",
+      "description": "別の端末から送る(署名の使い回し)。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "cfb40130-2e65-4abc-a924-bdf00087d127",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\ncfb40130-2e65-4abc-a924-bdf00087d127\n1\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a63666234303133302d326536352d346162632d613932342d6264663030303837643132370a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-other-member",
+      "mode": "config_sign",
+      "description": "別のメンバーの設定として送る。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "05fd4a8e-ced3-41a1-bd2e-ee625d0039e0",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n05fd4a8e-ced3-41a1-bd2e-ee625d0039e0\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a30356664346138652d636564332d343161312d626432652d6565363235643030333965300a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "83d531e606fd0cf93c8941e53a0a16609697ab8e640cb7baa465cbfb4ff21131ff14d668f53a88c87fff66d274692e6e0680dcfe674e46cbcb9f69022861dc06",
+        "signature_b64": "g9Ux5gb9DPk8iUHlOgoWYJaXq45kDLe6pGXL+0/yETH/FNZo9TqIyH//ZtJ0aS5uBoDc/mdORsvLn2kCKGHcBg==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-wrong-key",
+      "mode": "config_sign",
+      "description": "今の account_auth 鍵ではない鍵(端末の署名鍵など)の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "c30d8006978d353ba98dbe26d4f05ef421dfee22a820958c5f76f19101049d74414705646cd704c06b03ba3fcf0772b60f2db112b6114d2a93efd505921df80d",
+        "signature_b64": "ww2ABpeNNTupjb4m1PBe9CHf7iKoIJWMX3bxkQEEnXRBRwVkbNcEwGsDuj/PB3K2Dy2xErYRTSqT79UFkh34DQ==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-config-credchange-prefix",
+      "mode": "config_sign",
+      "description": "同じ鍵で GKX-CREDCHANGE-v1 の接頭辞に署名したものは検証できない(用途の分離)",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 M-1 / protocol/openapi.yaml putRecoveryConfig。署名は今の account_auth 鍵(libsodium crypto_sign_detached)。負例",
+      "input": {
+        "member_id": "63b6f7d6-7eaa-44ef-b961-722de911a77c",
+        "device_id": "00302992-6325-4d40-a706-bc5037b4f89d",
+        "version": 1,
+        "approver_member_id": "072a2d35-697a-471b-9234-d24a132a5e03",
+        "share_srv_b64": "Suer3Do0WPFdpPqXzz74xUthirnuKutiUVYdXX/JwgU=",
+        "approver_share_b64": "vrXyKlBnT+eOTsZsmDyDi/7RffWkHzXMnX3AxHFlJwRjLff17b/6tkvC349rqmiU4Y16KIq38JbvmaxjFRUWCgM0P6T8rRYJMvE3iChOOgHgeO2rZgGto37jqYpZRMc/Bu3UoAeRcD70i4SksjA=",
+        "family_wrap_b64": "gMKPHIKm/K1sMWTn/d9FCPOeJZfp8lrvTnV8oKxfwoivyYYCNmWxUAYDJglMR/QpF8Y7vcAkqMyz1/6H0DuwICUP51cXhrBU",
+        "family_auth_pk_b64": "q3kVzm3xqm/l17v06Yn8t9DcH7FygrgAtbTQR0LdI7A=",
+        "account_auth_seed_hex": "48a438502b02936c43a09e5b6d0087c4b99a87ed23598930f710ca5a7df94f19"
+      },
+      "expected": {
+        "content_sha256_hex": "d59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_utf8": "GKX-FRCONFIG-v1\n63b6f7d6-7eaa-44ef-b961-722de911a77c\n00302992-6325-4d40-a706-bc5037b4f89d\n1\n072a2d35-697a-471b-9234-d24a132a5e03\nd59f80ac4588580e6028e6d33de5aa369de4296535d3dfdd212dfbd8cf61bc04",
+        "message_hex": "474b582d4652434f4e4649472d76310a36336236663764362d376561612d343465662d623936312d3732326465393131613737630a30303330323939322d363332352d346434302d613730362d6263353033376234663839640a310a30373261326433352d363937612d343731622d393233342d6432346131333261356530330a64353966383061633435383835383065363032386536643333646535616133363964653432393635333564336466646432313264666264386366363162633034",
+        "account_auth_pk_hex": "7737b11c6f15e612d529f4defb95fbaf49fa2e7b5b59d2ca1e4910deabed276c",
+        "signature_hex": "8581a70c76a3d613c7fce2a4eb04f32316d152b538a1f5fb70bd5910a6d2e320ea77e442e9ba53a368fafe40b80ae374e49b365c6256b8621c82e6345d477d0c",
+        "signature_b64": "hYGnDHaj1hPH/OKk6wTzIxbRUrU4ofX7cL1ZEKbS4yDqd+RC6bpTo2j6/kC4CuN05Js2XGJWuGIcguY0XUd9DA==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "undo-basic",
+      "mode": "undo_sign",
+      "description": "復旧の前の account_auth 鍵で、本人・完了した要求・取り消す端末を束縛して署名する",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵",
+      "input": {
+        "member_id": "f19d31b3-60b9-4be1-96aa-ebd26a1e25c6",
+        "request_id": "dd86e338-42c6-42df-a186-957d283a5b37",
+        "device_id": "f1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "old_account_auth_seed_hex": "d758b8af43396fa234e04208736e0cff9890c86b31782b1af5a0308bcc94cd70"
+      },
+      "expected": {
+        "message_utf8": "GKX-FRUNDO-v1\nf19d31b3-60b9-4be1-96aa-ebd26a1e25c6\ndd86e338-42c6-42df-a186-957d283a5b37\nf1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "message_hex": "474b582d4652554e444f2d76310a66313964333162332d363062392d346265312d393661612d6562643236613165323563360a64643836653333382d343263362d343264662d613138362d3935376432383361356233370a66316163376239632d303662382d343166312d626236642d626236626561323137643362",
+        "old_account_auth_pk_hex": "1393778c3cd548ebae976e31460625a4497eeedbf2d5bf4d0d4afa9d0ded2366",
+        "signature_hex": "d1201e4f1f53efce92e68fb54e48aec96d4a2c473cd4beb347c2b2e6cef3c86a052d3d3c183cbbf2637ac4aa5aaa96c9927083fcbf85178595ff82c3b160f607",
+        "signature_b64": "0SAeTx9T786S5o+1TkiuyW1KLEc81L6zR8Ky5s7zyGoFLT08GDy78mN6xKpaqpbJknCD/L+FF4WV/4LDsWD2Bw==",
+        "signature_verifies": true
+      }
+    },
+    {
+      "id": "neg-undo-other-request",
+      "mode": "undo_sign",
+      "description": "別の要求 ID(古い取り消しの署名の使い回し)。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵。負例",
+      "input": {
+        "member_id": "f19d31b3-60b9-4be1-96aa-ebd26a1e25c6",
+        "request_id": "898c9c16-64a8-44f8-9491-fc83c7ee0b90",
+        "device_id": "f1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "old_account_auth_seed_hex": "d758b8af43396fa234e04208736e0cff9890c86b31782b1af5a0308bcc94cd70"
+      },
+      "expected": {
+        "message_utf8": "GKX-FRUNDO-v1\nf19d31b3-60b9-4be1-96aa-ebd26a1e25c6\n898c9c16-64a8-44f8-9491-fc83c7ee0b90\nf1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "message_hex": "474b582d4652554e444f2d76310a66313964333162332d363062392d346265312d393661612d6562643236613165323563360a38393863396331362d363461382d343466382d393439312d6663383363376565306239300a66316163376239632d303662382d343166312d626236642d626236626561323137643362",
+        "old_account_auth_pk_hex": "1393778c3cd548ebae976e31460625a4497eeedbf2d5bf4d0d4afa9d0ded2366",
+        "signature_hex": "d1201e4f1f53efce92e68fb54e48aec96d4a2c473cd4beb347c2b2e6cef3c86a052d3d3c183cbbf2637ac4aa5aaa96c9927083fcbf85178595ff82c3b160f607",
+        "signature_b64": "0SAeTx9T786S5o+1TkiuyW1KLEc81L6zR8Ky5s7zyGoFLT08GDy78mN6xKpaqpbJknCD/L+FF4WV/4LDsWD2Bw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-undo-other-device",
+      "mode": "undo_sign",
+      "description": "別の端末から送る(復旧で登録された端末が、盗んだ署名を使う)。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵。負例",
+      "input": {
+        "member_id": "f19d31b3-60b9-4be1-96aa-ebd26a1e25c6",
+        "request_id": "dd86e338-42c6-42df-a186-957d283a5b37",
+        "device_id": "28844304-784a-47d9-99a3-c42edac4e65d",
+        "old_account_auth_seed_hex": "d758b8af43396fa234e04208736e0cff9890c86b31782b1af5a0308bcc94cd70"
+      },
+      "expected": {
+        "message_utf8": "GKX-FRUNDO-v1\nf19d31b3-60b9-4be1-96aa-ebd26a1e25c6\ndd86e338-42c6-42df-a186-957d283a5b37\n28844304-784a-47d9-99a3-c42edac4e65d",
+        "message_hex": "474b582d4652554e444f2d76310a66313964333162332d363062392d346265312d393661612d6562643236613165323563360a64643836653333382d343263362d343264662d613138362d3935376432383361356233370a32383834343330342d373834612d343764392d393961332d633432656461633465363564",
+        "old_account_auth_pk_hex": "1393778c3cd548ebae976e31460625a4497eeedbf2d5bf4d0d4afa9d0ded2366",
+        "signature_hex": "d1201e4f1f53efce92e68fb54e48aec96d4a2c473cd4beb347c2b2e6cef3c86a052d3d3c183cbbf2637ac4aa5aaa96c9927083fcbf85178595ff82c3b160f607",
+        "signature_b64": "0SAeTx9T786S5o+1TkiuyW1KLEc81L6zR8Ky5s7zyGoFLT08GDy78mN6xKpaqpbJknCD/L+FF4WV/4LDsWD2Bw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-undo-other-member",
+      "mode": "undo_sign",
+      "description": "別のメンバーの取り消しとして送る。元の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵。負例",
+      "input": {
+        "member_id": "98c33160-a59d-40bf-97eb-227f8bf4340d",
+        "request_id": "dd86e338-42c6-42df-a186-957d283a5b37",
+        "device_id": "f1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "old_account_auth_seed_hex": "d758b8af43396fa234e04208736e0cff9890c86b31782b1af5a0308bcc94cd70"
+      },
+      "expected": {
+        "message_utf8": "GKX-FRUNDO-v1\n98c33160-a59d-40bf-97eb-227f8bf4340d\ndd86e338-42c6-42df-a186-957d283a5b37\nf1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "message_hex": "474b582d4652554e444f2d76310a39386333333136302d613539642d343062662d393765622d3232376638626634333430640a64643836653333382d343263362d343264662d613138362d3935376432383361356233370a66316163376239632d303662382d343166312d626236642d626236626561323137643362",
+        "old_account_auth_pk_hex": "1393778c3cd548ebae976e31460625a4497eeedbf2d5bf4d0d4afa9d0ded2366",
+        "signature_hex": "d1201e4f1f53efce92e68fb54e48aec96d4a2c473cd4beb347c2b2e6cef3c86a052d3d3c183cbbf2637ac4aa5aaa96c9927083fcbf85178595ff82c3b160f607",
+        "signature_b64": "0SAeTx9T786S5o+1TkiuyW1KLEc81L6zR8Ky5s7zyGoFLT08GDy78mN6xKpaqpbJknCD/L+FF4WV/4LDsWD2Bw==",
+        "signature_verifies": false
+      }
+    },
+    {
+      "id": "neg-undo-new-key",
+      "mode": "undo_sign",
+      "description": "復旧で置き換えた後の account_auth 鍵(乗っ取った相手の鍵)の署名は検証できない",
+      "source": "ADR-004 改訂 2026-12-25 人間の決定 H-1 / protocol/openapi.yaml undoFamilyRecovery。署名は復旧の前の account_auth 鍵。負例",
+      "input": {
+        "member_id": "f19d31b3-60b9-4be1-96aa-ebd26a1e25c6",
+        "request_id": "dd86e338-42c6-42df-a186-957d283a5b37",
+        "device_id": "f1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "old_account_auth_seed_hex": "d758b8af43396fa234e04208736e0cff9890c86b31782b1af5a0308bcc94cd70"
+      },
+      "expected": {
+        "message_utf8": "GKX-FRUNDO-v1\nf19d31b3-60b9-4be1-96aa-ebd26a1e25c6\ndd86e338-42c6-42df-a186-957d283a5b37\nf1ac7b9c-06b8-41f1-bb6d-bb6bea217d3b",
+        "message_hex": "474b582d4652554e444f2d76310a66313964333162332d363062392d346265312d393661612d6562643236613165323563360a64643836653333382d343263362d343264662d613138362d3935376432383361356233370a66316163376239632d303662382d343166312d626236642d626236626561323137643362",
+        "old_account_auth_pk_hex": "1393778c3cd548ebae976e31460625a4497eeedbf2d5bf4d0d4afa9d0ded2366",
+        "signature_hex": "d263c25446024435245849b6ecd914396c390dae1310528bddd6663586c54538c285479cb0cddeb956bc7546091d876a75e20461c827f3f229e810e5b5c18c0b",
+        "signature_b64": "0mPCVEYCRDUkWEm27NkUOWw5Da4TEFKL3dZmNYbFRTjChUecsM3euVa8dUYJHYdqdeIEYcgn8/Ip6BDltcGMCw==",
+        "signature_verifies": false
+      }
+    }
+  ]
+}

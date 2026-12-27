@@ -1,0 +1,612 @@
+{
+  "format_version": 1,
+  "kind": "totp",
+  "description": "TOTP(RFC 6238)と HOTP(RFC 4226)。HMAC は Python 標準の hmac / hashlib で計算し、RFC の表と一致することを生成時に確認する。",
+  "encoding": "`*_hex` は小文字 16 進。`*_b64` は標準 Base64(パディングあり)。`*_utf8` は UTF-8 文字列(JSON の文字列そのまま)。UUID は小文字ハイフン区切りの文字列。 `secret_base32` は RFC 4648 の Base32(パディングなし)。`unix_time` は秒。",
+  "source": [
+    "RFC 6238 Appendix B",
+    "RFC 4226 Appendix D",
+    "docs/adr/ADR_005_os-crypto.md"
+  ],
+  "generator": {
+    "script": "protocol/vectors/generate.py",
+    "library": "PyNaCl 1.5.0 (bundled libsodium 1.0.18-stable)"
+  },
+  "vectors": [
+    {
+      "id": "rfc6238-sha1-59",
+      "description": "RFC 6238 付録 B: SHA1、時刻 59、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 59,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 1,
+        "code": "94287082"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-59",
+      "description": "RFC 6238 付録 B: SHA256、時刻 59、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 59,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 1,
+        "code": "46119246"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-59",
+      "description": "RFC 6238 付録 B: SHA512、時刻 59、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 59,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 1,
+        "code": "90693936"
+      }
+    },
+    {
+      "id": "rfc6238-sha1-1111111109",
+      "description": "RFC 6238 付録 B: SHA1、時刻 1111111109、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 1111111109,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037036,
+        "code": "07081804"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-1111111109",
+      "description": "RFC 6238 付録 B: SHA256、時刻 1111111109、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 1111111109,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037036,
+        "code": "68084774"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-1111111109",
+      "description": "RFC 6238 付録 B: SHA512、時刻 1111111109、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 1111111109,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037036,
+        "code": "25091201"
+      }
+    },
+    {
+      "id": "rfc6238-sha1-1111111111",
+      "description": "RFC 6238 付録 B: SHA1、時刻 1111111111、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 1111111111,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037037,
+        "code": "14050471"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-1111111111",
+      "description": "RFC 6238 付録 B: SHA256、時刻 1111111111、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 1111111111,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037037,
+        "code": "67062674"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-1111111111",
+      "description": "RFC 6238 付録 B: SHA512、時刻 1111111111、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 1111111111,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 37037037,
+        "code": "99943326"
+      }
+    },
+    {
+      "id": "rfc6238-sha1-1234567890",
+      "description": "RFC 6238 付録 B: SHA1、時刻 1234567890、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 1234567890,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 41152263,
+        "code": "89005924"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-1234567890",
+      "description": "RFC 6238 付録 B: SHA256、時刻 1234567890、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 1234567890,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 41152263,
+        "code": "91819424"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-1234567890",
+      "description": "RFC 6238 付録 B: SHA512、時刻 1234567890、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 1234567890,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 41152263,
+        "code": "93441116"
+      }
+    },
+    {
+      "id": "rfc6238-sha1-2000000000",
+      "description": "RFC 6238 付録 B: SHA1、時刻 2000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 2000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 66666666,
+        "code": "69279037"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-2000000000",
+      "description": "RFC 6238 付録 B: SHA256、時刻 2000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 2000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 66666666,
+        "code": "90698825"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-2000000000",
+      "description": "RFC 6238 付録 B: SHA512、時刻 2000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 2000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 66666666,
+        "code": "38618901"
+      }
+    },
+    {
+      "id": "rfc6238-sha1-20000000000",
+      "description": "RFC 6238 付録 B: SHA1、時刻 20000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 20000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 666666666,
+        "code": "65353130"
+      }
+    },
+    {
+      "id": "rfc6238-sha256-20000000000",
+      "description": "RFC 6238 付録 B: SHA256、時刻 20000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "3132333435363738393031323334353637383930313233343536373839303132",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+        "unix_time": 20000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 666666666,
+        "code": "77737706"
+      }
+    },
+    {
+      "id": "rfc6238-sha512-20000000000",
+      "description": "RFC 6238 付録 B: SHA512、時刻 20000000000、8 桁",
+      "source": "RFC 6238 Appendix B",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "31323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+        "unix_time": 20000000000,
+        "period": 30,
+        "digits": 8
+      },
+      "expected": {
+        "counter": 666666666,
+        "code": "47863826"
+      }
+    },
+    {
+      "id": "rfc4226-count-0",
+      "description": "RFC 4226 付録 D: カウンター 0、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 0,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 0,
+        "code": "755224"
+      }
+    },
+    {
+      "id": "rfc4226-count-1",
+      "description": "RFC 4226 付録 D: カウンター 1、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 1,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 1,
+        "code": "287082"
+      }
+    },
+    {
+      "id": "rfc4226-count-2",
+      "description": "RFC 4226 付録 D: カウンター 2、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 2,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 2,
+        "code": "359152"
+      }
+    },
+    {
+      "id": "rfc4226-count-3",
+      "description": "RFC 4226 付録 D: カウンター 3、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 3,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 3,
+        "code": "969429"
+      }
+    },
+    {
+      "id": "rfc4226-count-4",
+      "description": "RFC 4226 付録 D: カウンター 4、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 4,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 4,
+        "code": "338314"
+      }
+    },
+    {
+      "id": "rfc4226-count-5",
+      "description": "RFC 4226 付録 D: カウンター 5、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 5,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 5,
+        "code": "254676"
+      }
+    },
+    {
+      "id": "rfc4226-count-6",
+      "description": "RFC 4226 付録 D: カウンター 6、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 6,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 6,
+        "code": "287922"
+      }
+    },
+    {
+      "id": "rfc4226-count-7",
+      "description": "RFC 4226 付録 D: カウンター 7、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 7,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 7,
+        "code": "162583"
+      }
+    },
+    {
+      "id": "rfc4226-count-8",
+      "description": "RFC 4226 付録 D: カウンター 8、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 8,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 8,
+        "code": "399871"
+      }
+    },
+    {
+      "id": "rfc4226-count-9",
+      "description": "RFC 4226 付録 D: カウンター 9、6 桁(period 1 でカウンター = 時刻)",
+      "source": "RFC 4226 Appendix D",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "3132333435363738393031323334353637383930",
+        "secret_base32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "unix_time": 9,
+        "period": 1,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 9,
+        "code": "520489"
+      }
+    },
+    {
+      "id": "common-6-30",
+      "description": "6 桁・30 秒(既定の形)",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000000,
+        "period": 30,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 59833333,
+        "code": "775412"
+      }
+    },
+    {
+      "id": "time-zero",
+      "description": "時刻 0(カウンター 0)",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 0,
+        "period": 30,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 0,
+        "code": "904248"
+      }
+    },
+    {
+      "id": "period-last-second",
+      "description": "周期の最後の 1 秒(次の 1 秒で変わる)",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000019,
+        "period": 30,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 59833333,
+        "code": "775412"
+      }
+    },
+    {
+      "id": "period-next-second",
+      "description": "周期の最初の 1 秒",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000020,
+        "period": 30,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 59833334,
+        "code": "970028"
+      }
+    },
+    {
+      "id": "period-60",
+      "description": "60 秒周期",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA256",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000000,
+        "period": 60,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 29916666,
+        "code": "818076"
+      }
+    },
+    {
+      "id": "digits-7",
+      "description": "7 桁",
+      "source": "RFC 6238 §4(T = floor(時刻 / 周期))",
+      "input": {
+        "algorithm": "SHA512",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000000,
+        "period": 30,
+        "digits": 7
+      },
+      "expected": {
+        "counter": 59833333,
+        "code": "2848736"
+      }
+    },
+    {
+      "id": "leading-zero",
+      "description": "先頭が 0 のコード(桁を落とさない)",
+      "source": "RFC 4226 §5.3",
+      "input": {
+        "algorithm": "SHA1",
+        "secret_hex": "1b38ad1b7e92f139f1cc421cecc71b3b85ab67b3",
+        "secret_base32": "DM4K2G36SLYTT4OMIIOOZRY3HOC2WZ5T",
+        "unix_time": 1795000240,
+        "period": 30,
+        "digits": 6
+      },
+      "expected": {
+        "counter": 59833341,
+        "code": "089391"
+      }
+    }
+  ]
+}
