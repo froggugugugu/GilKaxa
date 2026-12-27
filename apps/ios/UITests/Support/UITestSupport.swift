@@ -108,9 +108,30 @@ extension XCUIElement {
         tap()
     }
 
+    /// 欄を押して、キーボードの入力先になるまで待つ(ならなければ押し直す)。
+    /// 起動した直後のシミュレータでは、押しても入力先にならないことがあり、そのまま打つと
+    /// 「Neither element nor any descendant has keyboard focus」で落ちる(CI の最初のテストで起きた)。
+    func focus(in app: XCUIApplication) {
+        tapVisible(in: app)
+        var tries = 0
+        while !waitForKeyboardFocus(timeout: 2) && tries < 4 {
+            tap()
+            tries += 1
+        }
+    }
+
+    private func waitForKeyboardFocus(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if (value(forKey: "hasKeyboardFocus") as? Bool) == true { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        } while Date() < deadline
+        return false
+    }
+
     /// 欄を選んで入力する(既存の文字は消す)。
     func replaceText(_ text: String, in app: XCUIApplication) {
-        tapVisible(in: app)
+        focus(in: app)
         // 押した位置にカーソルが入るので、右端を押して末尾から消す(欄の幅に収まる短い文字列が前提。
         // 長い文字列を入れ直す箇所は、画面の「やり直す」で欄を空にしてから入れる)
         for _ in 0..<3 {
