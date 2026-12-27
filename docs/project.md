@@ -74,7 +74,7 @@ shared/crypto/native/build-libsodium.sh   # libsodium 1.0.22 の取得・検証�
 | iOS | SwiftUI、最小 iOS 17.0、XCFramework `GkxApp`(`apps/ios/scripts/build-gkx-framework.sh`)。署名の Team ID は手元だけの `apps/ios/Config/Local.xcconfig`(Git 管理外。雛形は `Local.xcconfig.example`)に置き、pbxproj には書かない |
 | macOS | SwiftUI、arm64、最小 macOS 14。ターゲット `GilKaxaMac`(`apps/ios/GilKaxa.xcodeproj` の中。Bundle ID は iOS と同じ `app.gilkaxa.ios`)。Keychain は data protection keychain に固定(ADR-022) |
 | Chrome 拡張 | Manifest V3(`apps/extensions/chrome`)。ビルドの道具なし(node のテストと zip だけ)。電文の契約は `protocol/native-messaging/messages.schema.json` |
-| CI | `.github/workflows/ci.yml`。必須チェックは `server`(結合 3 つ `interop-test` / `restore-interop-test` / `family-recovery-interop-test` も回す)/ `shared-ios`(`make ios-check` と `make mac-test` も回す)/ `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
+| CI | `.github/workflows/ci.yml`(PR・main・週 1 回)。依存の更新の PR は `.github/dependabot.yml`(Go・Gradle・GitHub Actions・サーバーのイメージの土台。週 1 回。読まれるのは main に有る設定だけ)。必須チェックは `server`(結合 3 つ `interop-test` / `restore-interop-test` / `family-recovery-interop-test` も回す)/ `shared-ios`(`make ios-check` と `make mac-test` も回す)/ `lockfiles`。イメージの起動確認は `server-image-amd64`(x86_64)と `server-image-arm64`(公開リポジトリのみ)。シークレットと依存の脆弱性は `.github/workflows/security.yml` の `security-scan`(PR・main・週 1 回。必須チェックに入れない。除外の期限 `osv-scanner.toml` の `ignoreUntil` は 2027-02-28) |
 | 契約 | OpenAPI 3(`protocol/openapi.yaml`)、テストベクタ(`protocol/vectors/`) |
 | 配備 | Docker(gilkaxad と Tailscale サイドカーの 2 コンテナ。`server/compose.yaml`) |
 
