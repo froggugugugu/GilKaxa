@@ -193,6 +193,8 @@
 | QR の読み取りが、中身が空の QR で「読めた」として先へ進む | OS(CoreImage)は空の文字列の QR も検出して返す | 読み取り側で、空の文字列は「読めなかった」に倒す(`QRFileReader` の `nonEmpty`) |
 | XCUITest で、sheet の中の画面の「戻る」を押しても戻らない | `app.navigationBars.buttons.element(boundBy: 0)` は、sheet の後ろの画面のナビゲーションバーのボタンに当たる | バーを名前で指定する(`app.navigationBars["家族リカバリー"].buttons…`) |
 | XCUITest で、`confirmationDialog` を付けたボタンを識別子で数えると、確認が出ているあいだ数が増える | ボタンの識別子が、確認の中のボタンにも付く(推測。数が 1 → 3 になった) | 識別子に加えて文言でも絞る(`identifier BEGINSWITH … AND label == …`)。確認の中のボタンは文言で押す |
+| XCUITest が CI の最初のテストで「Neither element nor any descendant has keyboard focus」で落ちる(手元では通る) | 起動した直後のシミュレータでは、欄を押しても入力先にならないことがある | 入力は `replaceText` / `focus(in:)`(`UITests/Support/UITestSupport.swift`。入力先になるまで待ち、ならなければ押し直す)を通す。欄を押してすぐ `typeText` を呼ばない |
+| 手元では通る Swift のテストが CI でコンパイルできない(`function is unused`) | 関数を返す関数の結果を捨てる呼び出しは、CI の古い Swift では `@discardableResult` を付けてもエラーになる | 結果を使わない口と使う口に分ける(`BridgeTests` の `send` / `sendKeepingDisconnect`) |
 | Chrome 拡張の zip にファイルが入っていない | zip に入れるファイルは一覧で決めている | `apps/extensions/chrome/scripts/package.sh` の一覧に足す |
 
 ## 9. shared の規約
