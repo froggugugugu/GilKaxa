@@ -1,4 +1,5 @@
-# T64: CI。プルリクエストと main への push で実行する。
+# T64: CI。プルリクエストと main への push に加えて、週 1 回 main で実行する
+# (ランナーの Xcode・SDK・Docker イメージ・Go の脆弱性の公開は、コードの変更と無関係に変わるため。失敗は GitHub の通知で届く)。
 # 必須チェックの名前(ブランチ保護 H6 で指定する): server / shared-ios / lockfiles
 # 方針: 権限は contents: read のみ、シークレットなし、Action はコミット SHA 固定(コメントにタグ)。
 name: ci
@@ -7,6 +8,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "47 21 * * 0" # 毎週月曜 06:47(JST)。security.yml の 30 分後
+  workflow_dispatch:
 
 permissions:
   contents: read

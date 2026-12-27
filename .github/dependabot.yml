@@ -1,0 +1,46 @@
+# 依存の更新の PR を週 1 回出す(版の更新)。脆弱性の修正の PR(セキュリティ更新)は、リポジトリの設定
+# 「Dependabot alerts」「Dependabot security updates」を有効にすると、曜日に関係なく出る(下の設定のうち、場所とラベルを使う)。
+# 読まれるのは既定のブランチ(main)に有るこのファイルだけ。
+# PR は必ず CI を通してから入れる。Gradle の依存はロックファイル(*.lockfile)と対なので、`lockfiles` のジョブが落ちたら
+# `make ci-lock-gradle` で作り直してコミットを足す。
+version: 2
+
+updates:
+  # サーバー(Go)。govulncheck(make server-vet)と osv-scanner(make deps-scan)が脆弱性を見る
+  - package-ecosystem: gomod
+    directory: /server
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Asia/Tokyo }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: build, include: scope }
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  # 共通部(Kotlin Multiplatform。版は gradle/libs.versions.toml)
+  - package-ecosystem: gradle
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Asia/Tokyo }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: build, include: scope }
+    groups:
+      gradle-minor-patch:
+        update-types: [minor, patch]
+
+  # GitHub Actions(コミット SHA 固定。Dependabot は SHA とコメントのタグを一緒に上げる)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Asia/Tokyo }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: ci }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # サーバーのイメージの土台(golang。digest 固定)。この PR は知らせとして使う: Go の版は 4 か所
+  # (Makefile の GO_IMAGE・tools/check-layers.sh・server/Dockerfile・server/go.mod の toolchain)をそろえる必要があるので、
+  # 残りの 3 か所を同じ PR に足してから入れる(docs/development-patterns.md §8)
+  - package-ecosystem: docker
+    directory: /server
+    schedule: { interval: weekly, day: monday, time: "07:00", timezone: Asia/Tokyo }
+    open-pull-requests-limit: 2
+    commit-message: { prefix: build, include: scope }
