@@ -47,6 +47,7 @@ import gkx.sync.SignedCaller
 import gkx.app.vault.FamilyMember
 import gkx.app.vault.SharingError
 import gkx.app.vault.SharingResult
+import gkx.app.vault.VaultAppearance
 import gkx.app.vault.VaultSharing
 import gkx.app.vault.VaultSummary
 import gkx.app.vault.ConflictChoice
@@ -807,6 +808,20 @@ class UnlockedVault internal constructor(
 
     /** 共有の保管庫を作る(自分が持ち主)。成功なら保管庫の ID。 */
     suspend fun createSharedVault(name: String): SharingResult<String> = sharing.createSharedVault(name).afterSharing()
+
+    /**
+     * 共有の保管庫を、色とアイコンを選んで作る(FR-021 の 1 つ目)。[color] は [vaultColorChoices]、[icon] は [vaultIconChoices] の
+     * 値か null(選ばない)。一覧に無い値は `SharingError.InvalidInput`(`color` / `icon`)。選んだ値は保管庫の情報(暗号文)に入り、
+     * メンバー全員の端末で同じに見える([VaultSummary] の `color` / `icon`)。作成の後からは変えられない。
+     */
+    suspend fun createSharedVault(name: String, color: String?, icon: String?): SharingResult<String> =
+        sharing.createSharedVault(name, color, icon).afterSharing()
+
+    /** 共有の保管庫の作成で選べる色の ID(並びは表示の順。画面は ID から実際の色を決める。知らない ID は選択肢に出さない)。 */
+    fun vaultColorChoices(): List<String> = VaultAppearance.colors
+
+    /** 共有の保管庫の作成で選べるアイコンの ID(並びは表示の順。画面は ID から絵を決める。知らない ID は選択肢に出さない)。 */
+    fun vaultIconChoices(): List<String> = VaultAppearance.icons
 
     /** 保管庫にメンバーを足す(持ち主だけ)。[canEdit] が false なら見るだけ。名簿で有効な人にだけ鍵を包む。 */
     suspend fun addVaultMember(vaultId: String, memberId: String, canEdit: Boolean): SharingResult<Unit> =

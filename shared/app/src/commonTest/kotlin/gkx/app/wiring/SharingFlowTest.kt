@@ -360,6 +360,43 @@ class SharingFlowTest {
         f.close()
     }
 
+    /** FR-021 の 1 つ目: 持ち主が作成のときに選んだ色とアイコンが、メンバーの端末でも同じに見え、鍵の作り直しの後も残る。 */
+    @Test
+    fun colorAndIconChosenAtCreationAreSeenByMembersAndSurviveRekeying() {
+        val f = family()
+        val (a, b, c) = Triple(f.a, f.b, f.c)
+        assertTrue("green" in a.vaultColorChoices() && "money" in a.vaultIconChoices())
+        // 一覧に無い値では作れない(サーバーへ送る前に断る)
+        assertEquals(SharingError.InvalidInput("color"), runSync { a.createSharedVault("家計", "ultraviolet", "money") }.err())
+        assertEquals(SharingError.InvalidInput("icon"), runSync { a.createSharedVault("家計", "green", "rocket") }.err())
+        assertTrue(a.shared().isEmpty())
+
+        val styled = runSync { a.createSharedVault("家計", "green", "money") }.ok()
+        val half = runSync { a.createSharedVault("旅行", null, "travel") }.ok()
+        val plain = runSync { a.createSharedVault("そのほか") }.ok()
+        for (v in listOf(styled, half, plain)) {
+            runSync { a.addVaultMember(v, b.memberId, canEdit = true) }.ok()
+            runSync { a.addVaultMember(v, c.memberId, canEdit = false) }.ok()
+        }
+        a.sync(); b.sync(); c.sync()
+        fun UnlockedVault.look(id: String) = vault(id)!!.let { Triple(it.name, it.color, it.icon) }
+        for (m in listOf(a, b, c)) {
+            assertEquals(Triple("家計", "green", "money"), m.look(styled), m.memberId)
+            assertEquals(Triple("旅行", null, "travel"), m.look(half))
+            assertEquals(Triple("そのほか", null, null), m.look(plain))
+        }
+        val personal = a.vault(assertNotNull(a.personalVaultIdOrNull()))!!
+        assertEquals(null to null, personal.color to personal.icon)
+
+        // B を外して鍵を作り直しても、色とアイコンは残る
+        runSync { a.removeVaultMember(styled, b.memberId) }.ok()
+        a.sync(); c.sync()
+        assertEquals(2, c.vault(styled)!!.keyGeneration)
+        assertEquals(Triple("家計", "green", "money"), a.look(styled))
+        assertEquals(Triple("家計", "green", "money"), c.look(styled))
+        f.close()
+    }
+
     /** 管理者の画面の入口(FR-022 / FR-023): 削除できる相手かの判定・確認に出す数・削除・持ち主の居ない保管庫・指名。 */
     @Test
     fun adminRemovesAFamilyMemberAndAppointsOwnersThroughTheScreenEntryPoints() {

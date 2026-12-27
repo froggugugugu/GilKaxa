@@ -111,29 +111,73 @@ class VaultSummary(
     val ownerChanged: Boolean,
     val previousOwnerId: String?,
     val members: List<VaultMemberView>,
+    /**
+     * 持ち主が作成のときに選んだ色とアイコンの ID([VaultAppearance] の一覧の値)。選んでいない・個人の保管庫・開けない・
+     * この版が知らない値は null(画面は今までどおり保管庫 ID から決める)。
+     */
+    val color: String? = null,
+    val icon: String? = null,
 )
+
+/**
+ * 共有の保管庫の色とアイコンの一覧(FR-021 の 1 つ目。2026-12-27 の人間の決定: 作成のときに持ち主が選ぶ)。値は保管庫の情報
+ * (暗号文の中)に入る ID で、**変えない・消さない**(足すのは末尾に)。実際の色と絵は画面が ID から決める。
+ * 一覧に無い値は、読むときは「指定なし」、作るときは拒む。
+ */
+object VaultAppearance {
+    val colors: List<String> = listOf("red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink", "brown")
+    val icons: List<String> = listOf("home", "money", "shopping", "school", "work", "travel", "health", "subscription", "family", "key")
+
+    internal fun colorOrNull(id: String?): String? = id?.takeIf { it in colors }
+    internal fun iconOrNull(id: String?): String? = id?.takeIf { it in icons }
+}
 
 /** 名簿の 1 人(共有の相手を選ぶ画面用)。 */
 class FamilyMember(val memberId: String, val displayName: String, val active: Boolean, val isSelf: Boolean)
 
-/** 保管庫の情報(名前)の暗号化。保管庫の鍵(今の世代)で封じる(Q-13。AD は導入の個人の保管庫と同じ形)。 */
+/** 保管庫の情報の中身。[color] と [icon] は [VaultAppearance] の一覧の値か null(指定なし・知らない値)。 */
+internal class VaultMetaContent(val name: String, val color: String?, val icon: String?)
+
+/**
+ * 保管庫の情報(名前と、任意の色・アイコン)の暗号化。保管庫の鍵(今の世代)で封じる(Q-13。AD は導入の個人の保管庫と同じ形)。
+ * 平文は JSON のオブジェクト `{"name":…,"color":…,"icon":…}`(`color` / `icon` は選んだときだけ入れる)。
+ */
 internal object VaultMeta {
     const val MAX_NAME_CHARS = 100
 
     private fun ad(vaultId: String): ByteArray = ("GKX-VAULTMETA-v1$vaultId").encodeToByteArray()
 
-    fun seal(vk: VaultKey, vaultId: String, name: String, random: RandomSource): ByteArray =
-        Aead.seal(vk.bytes, "{\"name\":${Json.quote(name)}}".encodeToByteArray(), ad(vaultId), random)
-
-    /** 開けない・形が違えば null。 */
-    fun openName(vk: VaultKey, vaultId: String, metaBlob: ByteArray): String? {
-        val plain = Aead.open(vk.bytes, metaBlob, ad(vaultId)) ?: return null
-        return try {
-            Json.parse(plain.decodeToString()).obj("meta").strOrNull("name")
-        } catch (e: Exception) {
-            null
+    fun seal(vk: VaultKey, vaultId: String, name: String, random: RandomSource, color: String? = null, icon: String? = null): ByteArray {
+        val json = buildString {
+            append("{\"name\":").append(Json.quote(name))
+            if (color != null) append(",\"color\":").append(Json.quote(color))
+            if (icon != null) append(",\"icon\":").append(Json.quote(icon))
+            append('}')
         }
+        return Aead.seal(vk.bytes, json.encodeToByteArray(), ad(vaultId), random)
     }
+
+    /** 開けない・形が違えば null。色とアイコンは、欠けている・文字列でない・一覧に無い値なら null(読むのは止めない)。 */
+    fun open(vk: VaultKey, vaultId: String, metaBlob: ByteArray): VaultMetaContent? = openPlain(vk, vaultId, metaBlob)?.let(::parse)
+
+    fun openName(vk: VaultKey, vaultId: String, metaBlob: ByteArray): String? = open(vk, vaultId, metaBlob)?.name
+
+    private fun parse(plain: ByteArray): VaultMetaContent? = try {
+        val o = Json.parse(plain.decodeToString()).obj("meta")
+        o.strOrNull("name")?.let { VaultMetaContent(it, VaultAppearance.colorOrNull(o.strOrNull("color")), VaultAppearance.iconOrNull(o.strOrNull("icon"))) }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 平文のまま取り出す(鍵の作り直し用)。開けない・名前を読めない形なら null。 */
+    fun openPlain(vk: VaultKey, vaultId: String, metaBlob: ByteArray): ByteArray? =
+        Aead.open(vk.bytes, metaBlob, ad(vaultId))?.takeIf { parse(it) != null }
+
+    /**
+     * [openPlain] の平文を、そのまま新しい鍵で封じる(鍵の作り直し)。作り直さずに写すので、色・アイコンも、この版が知らない
+     * キーや値(新しい版のアプリが足したもの)も落とさない。
+     */
+    fun sealPlain(vk: VaultKey, vaultId: String, plain: ByteArray, random: RandomSource): ByteArray = Aead.seal(vk.bytes, plain, ad(vaultId), random)
 }
 
 /**
@@ -185,8 +229,12 @@ class VaultSharing(
     private fun summary(v: VaultRecord, roster: Map<String, RosterMemberRecord>): VaultSummary {
         val memberships = db.listMemberships(v.id)
         val mine = memberships.firstOrNull { it.memberId == self }
-        val name = session.vaultKeyFor(db, v.id)?.let { VaultMeta.openName(it, v.id, v.metaBlob) }
+        val meta = session.vaultKeyFor(db, v.id)?.let { VaultMeta.open(it, v.id, v.metaBlob) }
+        val name = meta?.name
+        val shared = v.kind == VaultKind.Shared
         return VaultSummary(
+            color = meta?.color.takeIf { shared },
+            icon = meta?.icon.takeIf { shared },
             id = v.id,
             isPersonal = v.kind == VaultKind.Personal,
             name = name,
@@ -215,17 +263,22 @@ class VaultSharing(
 
     // ---- 書き込み ----
 
-    /** 共有の保管庫を作る。自分が持ち主・編集者になる。成功なら保管庫の ID。 */
-    suspend fun createSharedVault(name: String): SharingResult<String> = guarded {
+    /**
+     * 共有の保管庫を作る。自分が持ち主・編集者になる。成功なら保管庫の ID。[color] と [icon] は [VaultAppearance] の一覧の値か
+     * null(選ばない)。一覧に無い値は拒む([SharingError.InvalidInput] の `color` / `icon`)。作成の後からは変えられない。
+     */
+    suspend fun createSharedVault(name: String, color: String? = null, icon: String? = null): SharingResult<String> = guarded {
         session.touch()
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed.length > VaultMeta.MAX_NAME_CHARS) return@guarded err(SharingError.InvalidInput("name"))
+        if (color != null && color !in VaultAppearance.colors) return@guarded err(SharingError.InvalidInput("color"))
+        if (icon != null && icon !in VaultAppearance.icons) return@guarded err(SharingError.InvalidInput("icon"))
         // 自分宛ての包みも、名簿の自分の公開鍵で開く(持ち主 = 送り主)。名簿に自分が居なければ、作っても開けない
         val me = activeRosterMember(self) ?: return@guarded rosterError(self)
         val vaultId = newId()
         val vk = keys.newVaultKey()
         val (meta, wrap) = try {
-            VaultMeta.seal(vk, vaultId, trimmed, random) to session.withPersonalKeys { keys.wrapVaultKeyV2(vk, vaultId, 1, me.personalPk, it) }
+            VaultMeta.seal(vk, vaultId, trimmed, random, color, icon) to session.withPersonalKeys { keys.wrapVaultKeyV2(vk, vaultId, 1, me.personalPk, it) }
         } finally {
             vk.wipe()
         }
@@ -323,7 +376,7 @@ class VaultSharing(
         for (m in remove) if (members.none { it.memberId == m }) return@guarded err(SharingError.NotMember)
         refreshRoster()?.let { return@guarded err(it) }
         val current = session.vaultKeyFor(db, vaultId, vault.keyGeneration) ?: return@guarded err(SharingError.KeyUnavailable)
-        val name = VaultMeta.openName(current, vaultId, vault.metaBlob) ?: return@guarded err(SharingError.KeyUnavailable)
+        val metaPlain = VaultMeta.openPlain(current, vaultId, vault.metaBlob) ?: return@guarded err(SharingError.KeyUnavailable)
         val remaining = members.filter { it.memberId !in remove }
         val newGeneration = vault.keyGeneration + 1
         val vk = keys.newVaultKey()
@@ -332,7 +385,7 @@ class VaultSharing(
         try {
             // 残る全員が名簿で active であること(検証できない公開鍵には包まない)
             val recipients = remaining.map { m -> activeRosterMember(m.memberId) ?: return@guarded rosterError(m.memberId) }
-            meta = VaultMeta.seal(vk, vaultId, name, random)
+            meta = VaultMeta.sealPlain(vk, vaultId, metaPlain, random)
             wraps = recipients.map { r ->
                 MemberWrap(r.memberId, session.withPersonalKeys { keys.wrapVaultKeyV2(vk, vaultId, newGeneration, r.personalPk, it) })
             }
