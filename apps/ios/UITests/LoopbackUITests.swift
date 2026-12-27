@@ -459,13 +459,102 @@ final class LoopbackUITests: XCTestCase {
         app.tapHittable(id: "admin.family.remove.confirm", orLabel: "「子」を削除")
 
         app.element("admin.family.removed").wait(UIWait.slow, "削除の結果が出る")
+        app.element("admin.family.removed.hint").wait(UIWait.normal, "共有の保管庫のパスワードの変更を案内する")
         remove.waitForDisappearance(UIWait.slow)
+        // 結果と案内のぶん、削除した人の行は画面の下へ出る(List は画面の外の行を作らない)
+        app.swipeUp()
         app.element(containing: "家族から削除済み").wait(UIWait.slow, "一覧で「削除済み」になる")
 
         // 削除された人の端末は同期できない
         var secondSync = ""
         panel.with { secondSync = $0.syncSecondDevice() }
         XCTAssertNotEqual(secondSync, "同期済み", "削除された人の端末は同期できない: \(secondSync)")
+    }
+
+    /// 共有の保管庫の「パスワード変更を促す一覧」(FR-022): メンバーを外すと、その保管庫に前からあったログインが一覧に出て、
+    /// パスワードを変えると消える。
+    func testRemovingAMemberFromASharedVaultListsItsLoginsUntilThePasswordChanges() {
+        onboardAsAdmin()
+        let items = ItemsScreen(app: app)
+        let panel = LoopbackPanel(app: app)
+        items.list.wait()
+        var secondId = ""
+        panel.with { secondId = $0.enrollSecondDevice() }
+        XCTAssertFalse(secondId.isEmpty)
+        let admin = items.openAdmin()
+        admin.approvePending(named: "子")
+        app.navigationBars["管理"].buttons.element(boundBy: 0).tap()
+
+        let edit = items.add()
+        edit.fillLogin(name: "家族の銀行", username: "hanako", password: "first-pw", url: "https://bank.example")
+        edit.save()
+
+        // 共有の保管庫を作り、子を足す
+        func openFamilyVault() {
+            app.buttons["items.menu"].wait().tap()
+            app.buttons["保管庫を管理"].wait().tap()
+            app.button(prefix: "vaults.row.", containing: "家族").wait(UIWait.slow).tap()
+            app.element("vault.members").wait(UIWait.slow)
+        }
+        func backToItems() {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.element("vaults.list").wait()
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            items.list.wait()
+        }
+        app.buttons["items.menu"].wait().tap()
+        app.buttons["保管庫を管理"].wait().tap()
+        app.buttons["vaults.create"].wait().tap()
+        app.textFields["vaults.create.name"].wait().tap()
+        app.typeText("家族")
+        app.buttons["vaults.create.confirm"].waitForEnabled()
+        app.buttons["vaults.create.confirm"].tap()
+        app.button(prefix: "vaults.row.", containing: "家族").wait(UIWait.slow).tap()
+        app.buttons["vault.addMember"].wait(UIWait.slow).tap()
+        app.buttons["子"].wait(UIWait.slow).tap()
+        app.buttons["vault.add.confirm"].waitForEnabled()
+        app.buttons["vault.add.confirm"].tap()
+        app.element(containing: "メンバー(2 人)").wait(UIWait.slow, "子がメンバーに入る")
+        backToItems()
+
+        // ログインを共有の保管庫へ移す。メンバーが外れる前は、入口は出ない
+        _ = items.open(named: "家族の銀行")
+        app.buttons["detail.move"].tapVisible(in: app)
+        app.button(prefix: "move.to.", containing: "家族").wait().tap()
+        app.element("move.confirm.title").wait()
+        app.buttons["move.confirm"].tapVisible(in: app)
+        items.list.wait()
+        items.row(named: "家族の銀行").wait()
+        XCTAssertEqual(app.count(prefix: "items.vaultReview."), 0, "メンバーが外れる前は出さない")
+
+        // 子を外す → 保管庫の画面と、アイテムの一覧の上に入口が出る
+        openFamilyVault()
+        XCTAssertFalse(app.element("vault.passwordReview").exists)
+        app.button(prefix: "vault.member.", containing: "子").wait().tap()
+        app.buttons["保管庫から外す"].wait().tap()
+        app.tapHittable(id: "vault.member.remove.confirm", orLabel: "外す")
+        app.element(containing: "メンバー(1 人)").wait(UIWait.slow, "子が外れる")
+        app.element("vault.passwordReview").wait(UIWait.slow, "保管庫の画面に入口が出る")
+        backToItems()
+        let entry = app.button(prefix: "items.vaultReview.", containing: "「家族」の")
+        entry.wait(UIWait.slow, "一覧の上に、保管庫ごとの入口が出る")
+        XCTAssertTrue(entry.label.contains("1 件"), entry.label)
+        entry.tap()
+
+        // 一覧にはその保管庫のログインが出る。詳細でパスワードを変えると消える
+        app.element("vaultReview.list").wait()
+        let row = app.button(prefix: "vaultReview.row.", containing: "家族の銀行")
+        row.wait(UIWait.slow).tap()
+        let editing = ItemDetailScreen(app: app).edit()
+        editing.setPassword("second-pw")
+        editing.save()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.element("vaultReview.list").wait()
+        row.waitForDisappearance(UIWait.slow)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        items.list.wait()
+        entry.waitForDisappearance(UIWait.slow)
+        items.row(named: "家族の銀行").wait()
     }
 
     // MARK: 家族リカバリー(T129)

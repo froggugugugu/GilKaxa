@@ -274,6 +274,106 @@ final class VaultsTests: XCTestCase {
             XCTAssertEqual(e, .personalVault)
         }
     }
+
+    // MARK: 共有の保管庫の「パスワード変更を促す一覧」(FR-022)
+
+    private func reviewItem(_ id: String, name: String, passkey: Bool = false, username: String = "hanako", site: String? = "https://bank.example") -> VaultReviewItemModel {
+        VaultReviewItemModel(vaultId: "s1", itemId: id, isPasskey: passkey, name: name, username: username, site: site)
+    }
+
+    private func review(_ items: [VaultReviewItemModel], pending: Bool = false, canEdit: Bool = true, name: String? = "家族") -> VaultReviewModel {
+        VaultReviewModel(vaultId: "s1", vaultName: name, rotationPending: pending, canEdit: canEdit, items: items)
+    }
+
+    func testItemListShowsOneEntryPerSharedVaultWithItemsToReviewAndHidesThemWhileSearching() {
+        let vaults = InMemoryVaultsGateway(vaults: [InMemoryVaultsGateway.personal, shared()])
+        let list = ItemListViewModel(gateway: InMemoryItemsGateway(), vaults: vaults)
+        list.reload()
+        XCTAssertTrue(list.shownVaultReviews.isEmpty, "促すアイテムが無ければ入口を出さない")
+
+        vaults.reviews = [review([reviewItem("i1", name: "銀行"), reviewItem("i2", name: "通販")])]
+        list.reload()
+        XCTAssertEqual(list.shownVaultReviews.map(\.vaultId), ["s1"])
+        XCTAssertEqual(list.shownVaultReviews.first?.items.count, 2)
+        list.query = "銀"
+        XCTAssertTrue(list.shownVaultReviews.isEmpty, "検索中は入口を隠す")
+        list.query = ""
+
+        // 変更が済んだ保管庫(items が空)は、入口に出ない
+        vaults.reviews = [review([])]
+        list.reload()
+        XCTAssertTrue(list.shownVaultReviews.isEmpty)
+    }
+
+    func testVaultReviewIsReadAgainWhenTheSyncStateChangesSoAChangedPasswordDropsOut() {
+        let vaults = InMemoryVaultsGateway(vaults: [InMemoryVaultsGateway.personal, shared()])
+        vaults.reviews = [review([reviewItem("i1", name: "銀行"), reviewItem("i2", name: "通販")])]
+        let source = ManualSyncSource()
+        let model = VaultPasswordReviewViewModel(vaultId: "s1", gateway: vaults, source: source)
+        model.start()
+        XCTAssertEqual(model.items.map(\.name), ["銀行", "通販"])
+
+        // パスワードを変えた(Kotlin が行を外す)→ 同期の状態が変わると読み直す
+        vaults.reviews = [review([reviewItem("i2", name: "通販")])]
+        source.emit(.idle(lastSyncedAt: Date()))
+        XCTAssertEqual(model.items.map(\.name), ["通販"])
+
+        // 止めた後は読み直さない
+        model.stop()
+        vaults.reviews = []
+        source.emit(.idle(lastSyncedAt: Date()))
+        XCTAssertEqual(model.items.count, 1)
+
+        // 対象でない保管庫は nil(空の状態を出す)
+        let other = VaultPasswordReviewViewModel(vaultId: "personal", gateway: vaults)
+        other.reload()
+        XCTAssertNil(other.review)
+        XCTAssertTrue(other.loaded)
+    }
+
+    func testVaultReviewNoticesFollowTheValuesKotlinDecided() {
+        let plain = review([reviewItem("i1", name: "銀行")])
+        XCTAssertEqual(plain.notices.count, 1)
+        XCTAssertTrue(plain.notices[0].contains("パスワードを変えると、この一覧から消えます"))
+
+        let pending = review([reviewItem("i1", name: "銀行")], pending: true)
+        XCTAssertTrue(pending.notices.contains { $0.contains("まだ作り直されていません") && $0.contains("持ち主の端末") })
+
+        let viewOnly = review([reviewItem("i1", name: "銀行")], canEdit: false)
+        XCTAssertTrue(viewOnly.notices.contains { $0.contains("編集できる人に頼んでください") })
+        XCTAssertFalse(plain.notices.contains { $0.contains("編集できる人") })
+
+        let withPasskey = review([reviewItem("p1", name: "example.com", passkey: true, username: "", site: "example.com")])
+        XCTAssertTrue(withPasskey.notices.contains { $0.contains("サイトの設定で登録し直し") })
+        XCTAssertFalse(plain.notices.contains { $0.contains("パスキー") })
+        XCTAssertEqual(withPasskey.items[0].subtitle, "example.com", "ユーザー名が無ければサイトを出す")
+        XCTAssertEqual(review([], name: nil).title, "(開けない保管庫)")
+    }
+
+    func testVaultDetailOffersTheReviewOnlyWhileThereAreItemsToChange() {
+        let vaults = InMemoryVaultsGateway(vaults: [InMemoryVaultsGateway.personal, shared()])
+        let detail = VaultDetailViewModel(vaultId: "s1", gateway: vaults)
+        detail.reload()
+        XCTAssertNil(detail.review)
+        vaults.reviews = [review([reviewItem("i1", name: "銀行")], pending: true)]
+        detail.reload()
+        XCTAssertEqual(detail.review?.items.count, 1)
+        vaults.reviews = [review([])]
+        detail.reload()
+        XCTAssertNil(detail.review, "変更が済んだら入口を出さない")
+    }
+
+    func testKotlinReviewIsCopiedAsIs() {
+        let k = VaultPasswordReview(
+            vaultId: "v1", vaultName: "家族", rotationPending: true, canEdit: false,
+            items: [VaultReviewItem(vaultId: "v1", itemId: "i1", isPasskey: true, name: "example.com", username: "taro", site: "example.com")]
+        )
+        let m = KotlinVaultsGateway.review(from: k)
+        XCTAssertEqual(m, VaultReviewModel(
+            vaultId: "v1", vaultName: "家族", rotationPending: true, canEdit: false,
+            items: [VaultReviewItemModel(vaultId: "v1", itemId: "i1", isPasskey: true, name: "example.com", username: "taro", site: "example.com")]
+        ))
+    }
 }
 
 private extension VaultMemberModel {
