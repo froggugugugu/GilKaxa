@@ -253,7 +253,7 @@ Mac の QR の読み取りの画面(`MacQRScannerView`):
 - 色の名前(システムの色): 赤 `red`・オレンジ `orange`・黄 `yellow`・緑 `green`・青緑 `teal`・青 `blue`・藍 `indigo`・紫 `purple`・ピンク `pink`・茶 `brown`
 - アイコンの名前(SF Symbols): 家 `home` = `house.fill`・お金 `money` = `banknote.fill`・買い物 `shopping` = `cart.fill`・学校 `school` = `graduationcap.fill`・仕事 `work` = `briefcase.fill`・旅行 `travel` = `airplane`・健康 `health` = `cross.case.fill`・定期の支払い `subscription` = `repeat.circle.fill`・家族 `family` = `figure.2.and.child.holdinghands`・鍵 `key` = `key.fill`
 - 選択中は右下にチェックの印を重ねる(色だけに頼らない)。読み上げは名前と「選択中」。見本の読み上げは「見本: 色 緑、アイコン 家」
-- 保管庫の印を出す場所(保管庫の一覧の行・保管庫の画面の題・アイテムの一覧の行の共有の印・保管庫のメニュー・詳細の「保管庫」の行・移す先の一覧・「パスワード変更を促す一覧」の入口・Mac の左のペイン)は、どれも `Theme.VaultStyle.symbol` / `tint` で決める(場所ごとに決め方を書かない)。指定なしは今までどおり(共有の印 `person.2.fill`、色は保管庫の ID から決まる)。個人の保管庫は変わらない。メニューの中は絵だけ(色は付かない)
+- 保管庫の印を出す場所(保管庫の一覧の行・保管庫の画面の題・アイテムの一覧の行の共有の印・保管庫のメニュー・詳細の「保管庫」の行・移す先の一覧・Mac の左のペイン)は、どれも `Theme.VaultStyle.symbol` / `tint` で決める(場所ごとに決め方を書かない)。指定なしは今までどおり(共有の印 `person.2.fill`、色は保管庫の ID から決まる)。個人の保管庫は変わらない。メニューの中は絵だけ(色は付かない)。「パスワード変更を促す一覧」の入口は、個人の一覧の入口と同じ注意の印のまま(保管庫の印にしない)
 
 ### 家族のだれかの復旧の知らせ(`RecoveryBanner` の行。ADR-004 判断 8)
 
