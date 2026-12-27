@@ -87,13 +87,14 @@ jobs:
         env:
           GKX_SMOKE_REQUIRE_NATIVE: "1"
 
-  # 目安: 25〜45 分(macOS)。shared(Kotlin/Native のシミュレータテスト)と ios は
+  # 目安: 70〜90 分(macOS。XCUITest が 27 件に増え、make ios-test だけで 60 分を超える。2026-12-27 に 75 分の上限で打ち切られた)。
+  # shared(Kotlin/Native のシミュレータテスト)と ios は
   # libsodium のビルドと Gradle の成果物を共有するため 1 ジョブにまとめる(macOS 分の課金とビルドの重複を減らす)。
   # macOS ランナーには Docker が無いので、minisign は brew で入れる(build-libsodium.sh は minisign があれば Docker を使わない。
   # tarball の sha256 固定と公式公開鍵の検証はスクリプト側にあるので、検証の強さは変わらない)。
   shared-ios:
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
