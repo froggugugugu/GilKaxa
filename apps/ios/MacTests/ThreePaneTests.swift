@@ -96,6 +96,19 @@ final class ThreePaneTests: XCTestCase {
         VaultModel(id: id, isPersonal: false, name: name, isOwner: true, canEdit: true, rotationPending: false, ownerChanged: false, previousOwnerId: nil, members: [])
     }
 
+    func testSidebarShowsTheIconChosenForASharedVault() {
+        var chosen = sharedVault("s1", "家族")
+        chosen.icon = "home"
+        chosen.color = "orange"
+        XCTAssertEqual(SidebarItem.vault(SidebarVault(chosen)).symbol, "house.fill")
+        XCTAssertEqual(SidebarVault(chosen).color, "orange")
+        XCTAssertEqual(SidebarItem.vault(SidebarVault(sharedVault("s2", "仕事"))).symbol, Theme.VaultStyle.sharedSymbol, "選んでいなければ共有の印")
+        var unknown = sharedVault("s3", "旅")
+        unknown.icon = "rocket"
+        XCTAssertEqual(SidebarItem.vault(SidebarVault(unknown)).symbol, Theme.VaultStyle.sharedSymbol, "知らない ID は指定なしと同じ")
+        XCTAssertEqual(SidebarItem.vault(SidebarVault(InMemoryVaultsGateway.personal)).symbol, Theme.VaultStyle.personalSymbol)
+    }
+
     func testVaultsAreListedInTheSidebarAndFilterTheList() {
         let vaults = [InMemoryVaultsGateway.personal, sharedVault("s1", "家族")]
         let sections = ThreePane.sidebar(isAdmin: true, vaults: vaults)

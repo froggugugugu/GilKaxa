@@ -234,14 +234,31 @@ final class VaultsTests: XCTestCase {
         XCTAssertTrue(personal.canEdit)
 
         do {
-            _ = try await gateway.createSharedVault(name: "  ")
+            _ = try await gateway.createSharedVault(name: "  ", color: nil, icon: nil)
             XCTFail("空の名前は作れない")
         } catch let e as VaultsError {
             XCTAssertEqual(e, .invalidName)
         }
 
-        let sharedId = try await gateway.createSharedVault(name: "家族")
+        // 選べる一覧は Kotlin から来る。選んだ色とアイコンは、作った保管庫に付いて戻る
+        XCTAssertEqual(gateway.vaultColorChoices(), VaultAppearance.shared.colors)
+        XCTAssertEqual(gateway.vaultIconChoices(), VaultAppearance.shared.icons)
+        do {
+            _ = try await gateway.createSharedVault(name: "家族", color: "no-such-color", icon: nil)
+            XCTFail("一覧に無い色では作れない")
+        } catch let e as VaultsError {
+            XCTAssertEqual(e, .invalidName)
+        }
+        let sharedId = try await gateway.createSharedVault(name: "家族", color: "green", icon: "home")
         let made = try XCTUnwrap(gateway.vault(id: sharedId))
+        XCTAssertEqual(made.color, "green")
+        XCTAssertEqual(made.icon, "home")
+        XCTAssertNil(personal.color, "個人の保管庫には付かない")
+        XCTAssertNil(personal.icon)
+        let plainId = try await gateway.createSharedVault(name: "指定なし", color: nil, icon: "key")
+        let plain = try XCTUnwrap(gateway.vault(id: plainId))
+        XCTAssertNil(plain.color, "片方だけ選べる")
+        XCTAssertEqual(plain.icon, "key")
         XCTAssertEqual(made.title, "家族")
         XCTAssertTrue(made.isOwner)
         XCTAssertTrue(made.canEdit)
@@ -373,6 +390,67 @@ final class VaultsTests: XCTestCase {
             vaultId: "v1", vaultName: "家族", rotationPending: true, canEdit: false,
             items: [VaultReviewItemModel(vaultId: "v1", itemId: "i1", isPasskey: true, name: "example.com", username: "taro", site: "example.com")]
         ))
+    }
+
+    // MARK: 色とアイコン(FR-021 の 1 つ目)
+
+    func testEveryColorAndIconKotlinOffersHasALookAndAName() {
+        // Kotlin の一覧の ID は、すべて画面が対応(色・アイコン・読み上げの名前)を持つ。順は Kotlin のまま
+        let colors = Theme.VaultStyle.colorChoices(from: VaultAppearance.shared.colors)
+        let icons = Theme.VaultStyle.iconChoices(from: VaultAppearance.shared.icons)
+        XCTAssertEqual(colors.map(\.id), VaultAppearance.shared.colors)
+        XCTAssertEqual(icons.map(\.id), VaultAppearance.shared.icons)
+        XCTAssertEqual(colors.first?.name, "赤")
+        XCTAssertEqual(icons.first?.name, "家")
+        XCTAssertEqual(Set(colors.map(\.name)).count, colors.count, "名前が重ならない")
+        XCTAssertEqual(Set(icons.map(\.name)).count, icons.count)
+        XCTAssertEqual(Set(icons.compactMap { Theme.VaultStyle.chosenSymbol($0.id) }).count, icons.count, "絵が重ならない")
+        for c in colors { XCTAssertNotNil(Theme.VaultStyle.chosenColor(c.id), c.id) }
+    }
+
+    func testChoicesComeFromTheGatewayAndUnknownIdsAreNotOffered() {
+        let gateway = InMemoryVaultsGateway()
+        gateway.colorChoices = ["blue", "ultraviolet", "red"]
+        gateway.iconChoices = ["rocket", "key"]
+        let model = VaultListViewModel(gateway: gateway)
+        XCTAssertEqual(model.colorChoices.map(\.id), ["blue", "red"], "画面が対応を知らない ID は出さない。順は口のまま")
+        XCTAssertEqual(model.colorChoices.map(\.name), ["青", "赤"])
+        XCTAssertEqual(model.iconChoices.map(\.id), ["key"])
+        gateway.colorChoices = []
+        XCTAssertTrue(model.colorChoices.isEmpty, "一覧を Swift に持たない(口が空なら空)")
+    }
+
+    func testLookFallsBackWhenNothingOrAnUnknownIdIsChosen() {
+        typealias Style = Theme.VaultStyle
+        // 指定なし・知らない ID は、今までの決め方(共有の印・保管庫 ID から決まる色)
+        XCTAssertEqual(Style.symbol(isPersonal: false, icon: nil), Style.sharedSymbol)
+        XCTAssertEqual(Style.symbol(isPersonal: false, icon: "rocket"), Style.sharedSymbol)
+        XCTAssertEqual(Style.symbol(isPersonal: false, icon: "home"), "house.fill")
+        let derived = Style.tint(vaultId: "s1", isPersonal: false, color: nil)
+        XCTAssertEqual(Style.tint(vaultId: "s1", isPersonal: false, color: "ultraviolet"), derived)
+        XCTAssertEqual(Style.tint(vaultId: "s1", isPersonal: false, color: "red"), .red)
+        XCTAssertEqual(Style.tint(vaultId: "s2", isPersonal: false, color: "red"), .red, "選んだ色は保管庫 ID に依らない")
+        // 片方だけ選んだとき、もう片方は今までの決め方
+        XCTAssertEqual(Style.symbol(isPersonal: false, icon: nil), Style.sharedSymbol)
+        // 個人の保管庫は、値が有っても今のまま
+        XCTAssertEqual(Style.symbol(isPersonal: true, icon: "home"), Style.personalSymbol)
+        XCTAssertEqual(Style.tint(vaultId: "p", isPersonal: true, color: "red"), Theme.Palette.accent)
+    }
+
+    func testCreatingPassesTheChosenColorAndIconAndNothingByDefault() async {
+        let gateway = InMemoryVaultsGateway()
+        let model = VaultListViewModel(gateway: gateway)
+        let chosenId = await model.create(name: "家族", color: "orange", icon: "home")
+        let chosen = gateway.vault(id: chosenId ?? "")
+        XCTAssertEqual(chosen?.color, "orange")
+        XCTAssertEqual(chosen?.icon, "home")
+        let plainId = await model.create(name: "仕事")
+        let plain = gateway.vault(id: plainId ?? "")
+        XCTAssertNotNil(plain)
+        XCTAssertNil(plain?.color, "選ばなければ指定なし")
+        XCTAssertNil(plain?.icon)
+        XCTAssertEqual(model.vaults.count, 3)
+        XCTAssertEqual(VaultLookText.preview(color: "オレンジ", icon: nil), "見本: 色 オレンジ、アイコン 指定なし")
     }
 }
 
